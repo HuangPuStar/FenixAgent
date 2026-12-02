@@ -457,6 +457,8 @@ export interface SessionRenameCapabilities {
 
 export interface SessionCapabilities {
   _meta?: Record<string, unknown> | null;
+  /** Agent 支持显式关闭当前连接的会话 attachment。 */
+  close?: Record<string, unknown> | null;
   fork?: SessionForkCapabilities | null;
   list?: SessionListCapabilities | null;
   resume?: SessionResumeCapabilities | null;

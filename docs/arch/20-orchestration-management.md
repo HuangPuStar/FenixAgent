@@ -208,6 +208,12 @@ sequenceDiagram
 
 同一入口按实例注入观测变量 `LANGFUSE_USER_ID` 与 `LANGFUSE_METADATA`，无需声明部署环境变量。`LANGFUSE_METADATA` 是 JSON 字符串，默认内容为 `{"agent_config_id":"<Environment 绑定的 Agent 配置 ID>"}`；未绑定配置时 `agent_config_id` 为空字符串。观测变量沿用现有 `extraEnv` 同名覆盖语义。
 
+Peri 会话策略由 `@fenix/peri` 的 `PeriSessionLifecycle` 持有，本地 process manager 与远端 handler 显式注入到 `acp-link` 的通用 `SessionOperations` 接口。未注入的引擎保持 SDK 直通，不自动串行、close 或 resume，也不解析 Peri 私有状态。Peri 声明 `sessionCapabilities.close` 时，完整 prompt 与新建、加载、恢复操作共用物理连接内的串行队列；切换前等待当前回复结束，再关闭旧 attachment。交错请求中的 prompt 自动以原工作目录 resume 目标会话，不回放历史；同会话 load/resume 不关闭 attachment。Peri 4.6.5 与 5.6.1 都声明 close，因此同一实例上的并发调用会排队，不同实例仍可并行。
+
+排队 prompt 的取消在本地立即返回 `cancelled`，不发送 SDK cancel，也不清理其他活动任务的权限等待；活动 prompt 的取消仍直接发送，不进入队列。队首操作重新校验连接与客户端，断线或替换连接的旧请求不得产生新的切换副作用；失败恢复绑定以实际执行时的会话为准。关闭失败不继续目标操作，队列仍释放以允许重试。
+
+Peri 的自主 steer 运行不经过 prompt 请求，由物理连接的 `PeriSessionActivity` 合并队列快照、run_started 与匹配 requestId 的终态通知。模型、模式与输入队列控制按需恢复目标会话；当前活动会话的控制直接投递，切换等待其回执。后台活动由 live bg-task 快照及增量维护；有后台任务时跨会话切换在 close 前明确拒绝并释放队列，保留原会话继续控制，任务结束后可重试，避免关闭取消任务或长驻任务造成队头死锁。
+
 `LaunchSpec` 是启动 Agent 实例所需的全部静态信息聚合视图，构建后不可变：
 
 | 内容 | 说明 |

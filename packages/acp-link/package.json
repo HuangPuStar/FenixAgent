@@ -40,6 +40,10 @@
       "import": "./src/spawn-env.ts",
       "types": "./src/spawn-env.ts"
     },
+    "./session-operations": {
+      "import": "./src/session-operations.ts",
+      "types": "./src/session-operations.ts"
+    },
     "./types": {
       "import": "./src/types.ts",
       "types": "./src/types.ts"

@@ -12,6 +12,7 @@ export class AcpSessionCancellation {
   constructor(
     private readonly state: AcpSessionState,
     private readonly send: (message: unknown) => void,
+    private readonly cancelQueued?: (sessionId: string) => boolean,
   ) {}
 
   /** A new prompt replaces only its own delivery state; stale completions cannot clear its successor. */
@@ -33,6 +34,10 @@ export class AcpSessionCancellation {
     const connection = this.state.connection;
     if (!connection || !sessionId) {
       if (id !== undefined) this.send(createSuccessResponse(id, { cancelled: false }));
+      return;
+    }
+    if (this.cancelQueued?.(sessionId)) {
+      if (id !== undefined) this.send(createSuccessResponse(id, { cancelled: true }));
       return;
     }
     cancelPendingPermissions(this.state);

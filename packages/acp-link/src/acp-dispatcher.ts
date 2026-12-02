@@ -2,6 +2,11 @@ import type * as acp from "@agentclientprotocol/sdk";
 import { AcpSessionCancellation } from "./acp-session-cancellation.js";
 import { type AcpSessionState, cancelPendingPermissions } from "./acp-session-state.js";
 import { forwardUserInputQueueRequest } from "./acp-user-input-request.js";
+import {
+  createSessionOperations,
+  type SessionOperations,
+  type SessionOperationsFactory,
+} from "./session-operations.js";
 
 export { type AcpSessionState, createAcpSessionState } from "./acp-session-state.js";
 export { forwardUserInputQueueRequest, type UserInputQueueForwardContext } from "./acp-user-input-request.js";
@@ -18,21 +23,14 @@ import {
 import { readPlatformMcpServers } from "./mcp-servers.js";
 import type { ContentBlock, PermissionResponsePayload } from "./types.js";
 
-/**
- * ACP 消息分发器。接收 JSON-RPC 请求，调用 ClientSideConnection SDK，
- * 通过 send 回调返回 JSON-RPC 响应/通知。
- * server mode 和 client mode 的 relay 共用此逻辑。
- */
+/** 本地与远端 relay 共用的 ACP 请求分发配置。 */
 export interface AcpDispatcherOptions {
+  createSessionOperations?: SessionOperationsFactory;
   send: (message: unknown) => void;
   workspace?: string;
   /** 处理来自前端的 control_response / permission_response */
   onControlResponse?: (requestId: string, approved: boolean, extra?: Record<string, unknown>) => void;
-  /**
-   * 处理来自前端的权限响应 outcome，用于 opencode/ccb 的 requestPermission 回调。
-   * 前端 respondToPermission 发送的 JSON-RPC 响应会被解析为 outcome 对象，
-   * 然后通过此回调路由回 spawnAcpAgent 中 requestPermission 的待决 Promise。
-   */
+  /** 将前端权限选择送回 spawnAcpAgent 中等待的 requestPermission。 */
   onPermissionOutcome?: (
     requestId: string,
     outcome: { outcome: "cancelled" } | { outcome: "selected"; optionId: string },
@@ -42,6 +40,7 @@ export interface AcpDispatcherOptions {
 export class AcpDispatcher {
   private workspace: string;
   private readonly cancellations: AcpSessionCancellation;
+  private readonly sessionLifecycle: SessionOperations;
   private send: (message: unknown) => void;
   private onControlResponse?: (requestId: string, approved: boolean, extra?: Record<string, unknown>) => void;
   private onPermissionOutcome?: (
@@ -54,7 +53,10 @@ export class AcpDispatcher {
     options: AcpDispatcherOptions,
   ) {
     this.send = options.send;
-    this.cancellations = new AcpSessionCancellation(state, options.send);
+    this.sessionLifecycle = createSessionOperations(() => this.state, options.createSessionOperations);
+    this.cancellations = new AcpSessionCancellation(state, options.send, (sessionId) =>
+      this.sessionLifecycle.cancelQueued(sessionId),
+    );
     this.workspace = options.workspace ?? process.cwd();
     this.onControlResponse = options.onControlResponse;
     this.onPermissionOutcome = options.onPermissionOutcome;
@@ -93,8 +95,7 @@ export class AcpDispatcher {
       if (respId.startsWith("perm_")) {
         const result = msg.result as Record<string, unknown>;
         const rawOutcome = (result?.outcome as Record<string, unknown>) ?? {};
-        // outcome.outcome === "selected" 只表示用户选择了某个选项，
-        // 需要根据 optionId 判断究竟是 allow 还是 reject
+        // selected 仅表示选项被选中，批准或拒绝仍由 optionId 决定。
         const optionId = (rawOutcome.optionId as string) ?? "";
         const selected = rawOutcome.outcome === "selected";
         const approved = selected && (optionId.startsWith("allow_") || optionId === "allow");
@@ -147,12 +148,10 @@ export class AcpDispatcher {
         break;
       }
       case "cancel_pending_permissions": {
-        // 前端 relay 全部断开时，主服务通过 relay handle 发送此消息，
-        // 通知 dispatcher 立即取消所有待决权限请求。
+        // relay 全部断开后取消权限等待，避免旧客户端无法再回复。
         cancelPendingPermissions(this.state);
         if (this.onPermissionOutcome) {
-          // "__cancel_all__" 哨兵 requestId 告诉 spawnAcpAgent
-          // 的 resolvePermissionOutcome 批量取消所有 pending 权限请求。
+          // 哨兵让 spawnAcpAgent 一并解除它持有的权限等待。
           this.onPermissionOutcome("__cancel_all__", { outcome: "cancelled" });
         }
         break;
@@ -199,15 +198,21 @@ export class AcpDispatcher {
         case ACP_METHOD.SESSION_INPUT_SNAPSHOT:
         case ACP_METHOD.SESSION_INPUT_ENQUEUE:
         case ACP_METHOD.SESSION_INPUT_DISPATCH:
-        case ACP_METHOD.SESSION_INPUT_TAKEBACK:
+        case ACP_METHOD.SESSION_INPUT_TAKEBACK: {
+          const sessionId = (params as { sessionId?: unknown } | undefined)?.sessionId;
           await forwardUserInputQueueRequest({
             connection: this.state.connection,
             send: this.send,
             id,
             method,
             params,
+            run:
+              typeof sessionId === "string" && sessionId.length > 0
+                ? (operation) => this.sessionLifecycle.withSession(sessionId, operation, this.sessionOperationOptions())
+                : undefined,
           });
           break;
+        }
         default:
           this.send(createErrorResponse(id, -32601, `Method not found: ${method}`));
       }
@@ -229,16 +234,26 @@ export class AcpDispatcher {
     this.send({ type: "status", payload: { connected: false } });
   }
 
+  private sessionOperationOptions() {
+    return {
+      cwd: this.workspace,
+      onResume: (resumed: acp.ResumeSessionResponse) => {
+        this.state.modelState = extractModelState(resumed.configOptions);
+        this.state.modeState = resumed.modes ?? extractModeState(resumed.configOptions);
+      },
+    };
+  }
+
   private async handleNewSession(id: number | string, params: Record<string, unknown>): Promise<void> {
     if (!this.state.connection) {
       this.send(createErrorResponse(id, -32000, "Not connected to agent"));
       return;
     }
     try {
-      const result = await this.state.connection.newSession({
-        cwd: this.workspace,
-        mcpServers: readPlatformMcpServers(params.mcpServers),
-      });
+      const mcpServers = readPlatformMcpServers(params.mcpServers);
+      const result = await this.sessionLifecycle.run(null, (connection) =>
+        connection.newSession({ cwd: this.workspace, mcpServers }),
+      );
       this.state.sessionId = result.sessionId;
       this.state.modelState = extractModelState(result.configOptions);
       this.state.modeState = result.modes ?? extractModeState(result.configOptions);
@@ -256,12 +271,7 @@ export class AcpDispatcher {
     }
   }
 
-  /**
-   * 处理 session/prompt。params.sessionId 透传 RPC 中的目标会话（与 cancel 对称）：
-   * 多会话共享同一 relay 时连接级 state.sessionId 是单值，可能已被其他会话的
-   * 最后一次操作改写，prompt 不带 sessionId 会落到错误会话且不报错——前端表现为
-   * 当前 turn 永久 loading。旧客户端不携带时 fallback 当前会话（向后兼容）。
-   */
+  /** 显式会话 ID 防止共享 relay 串会话；旧客户端仍使用连接当前会话。 */
   private async handlePrompt(
     id: number | string,
     params: { content: ContentBlock[]; sessionId?: string },
@@ -271,17 +281,22 @@ export class AcpDispatcher {
       this.send(createErrorResponse(id, -32000, "No active session"));
       return;
     }
-    const complete = this.cancellations.beginPrompt(sessionId);
     try {
-      const result = await this.state.connection.prompt({
+      const result = await this.sessionLifecycle.prompt(
         sessionId,
-        prompt: params.content as acp.ContentBlock[],
-      });
+        async (connection) => {
+          const complete = this.cancellations.beginPrompt(sessionId);
+          try {
+            return await connection.prompt({ sessionId, prompt: params.content as acp.ContentBlock[] });
+          } finally {
+            complete();
+          }
+        },
+        this.sessionOperationOptions(),
+      );
       this.send(createSuccessResponse(id, result));
     } catch (error) {
       this.send(createForwardedErrorResponse(id, error, `Prompt failed: ${(error as Error).message}`));
-    } finally {
-      complete();
     }
   }
 
@@ -296,7 +311,8 @@ export class AcpDispatcher {
   }
 
   private async handleSetSessionModel(id: number | string, params: { modelId: string }): Promise<void> {
-    if (!this.state.connection || !this.state.sessionId) {
+    const sessionId = this.state.sessionId;
+    if (!this.state.connection || !sessionId) {
       this.send(createErrorResponse(id, -32000, "No active session"));
       return;
     }
@@ -316,11 +332,16 @@ export class AcpDispatcher {
         return;
       }
 
-      await this.state.connection.setSessionConfigOption?.({
-        sessionId: this.state.sessionId,
-        configId: "model",
-        value: params.modelId,
-      });
+      await this.sessionLifecycle.withSession(
+        sessionId,
+        async (connection) =>
+          connection.setSessionConfigOption?.({
+            sessionId,
+            configId: "model",
+            value: params.modelId,
+          }),
+        this.sessionOperationOptions(),
+      );
       this.state.modelState = { ...this.state.modelState, currentModelId: params.modelId };
       this.send(createSuccessResponse(id, { modelId: params.modelId }));
     } catch (error) {
@@ -329,7 +350,8 @@ export class AcpDispatcher {
   }
 
   private async handleSetSessionMode(id: number | string, params: { modeId: string }): Promise<void> {
-    if (!this.state.connection || !this.state.sessionId) {
+    const sessionId = this.state.sessionId;
+    if (!this.state.connection || !sessionId) {
       this.send(createErrorResponse(id, -32000, "No active session"));
       return;
     }
@@ -338,10 +360,15 @@ export class AcpDispatcher {
       return;
     }
     try {
-      await this.state.connection.setSessionMode({
-        sessionId: this.state.sessionId,
-        modeId: params.modeId,
-      });
+      await this.sessionLifecycle.withSession(
+        sessionId,
+        (connection) =>
+          connection.setSessionMode({
+            sessionId,
+            modeId: params.modeId,
+          }),
+        this.sessionOperationOptions(),
+      );
       this.state.modeState = { ...this.state.modeState, currentModeId: params.modeId };
       this.send(createSuccessResponse(id, { modeId: params.modeId }));
     } catch (error) {
@@ -394,11 +421,14 @@ export class AcpDispatcher {
       return;
     }
     try {
-      const result = await this.state.connection.loadSession({
-        sessionId: params.sessionId,
-        cwd: this.workspace,
-        mcpServers: readPlatformMcpServers(params.mcpServers),
-      });
+      const mcpServers = readPlatformMcpServers(params.mcpServers);
+      const result = await this.sessionLifecycle.run(params.sessionId, (connection) =>
+        connection.loadSession({
+          sessionId: params.sessionId,
+          cwd: this.workspace,
+          mcpServers,
+        }),
+      );
       this.state.sessionId = params.sessionId;
       this.state.modelState = extractModelState(result.configOptions);
       this.state.modeState = result.modes ?? extractModeState(result.configOptions);
@@ -426,10 +456,9 @@ export class AcpDispatcher {
       return;
     }
     try {
-      const result = await this.state.connection.resumeSession({
-        sessionId: params.sessionId,
-        cwd: this.workspace,
-      });
+      const result = await this.sessionLifecycle.run(params.sessionId, (connection) =>
+        connection.resumeSession({ sessionId: params.sessionId, cwd: this.workspace }),
+      );
       this.state.sessionId = params.sessionId;
       this.state.modelState = extractModelState(result.configOptions);
       this.state.modeState = result.modes ?? extractModeState(result.configOptions);
@@ -454,6 +483,7 @@ export class AcpDispatcher {
     }
     try {
       await this.state.connection.deleteSession({ sessionId: params.sessionId });
+      this.sessionLifecycle.forget(params.sessionId);
       this.send(createSuccessResponse(id, { deleted: true, sessionId: params.sessionId }));
     } catch (error) {
       this.send(createErrorResponse(id, -32603, `Failed to delete session: ${(error as Error).message}`));

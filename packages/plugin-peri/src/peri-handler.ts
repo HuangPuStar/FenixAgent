@@ -3,6 +3,7 @@ import { AcpDispatcher } from "acp-link/acp-dispatcher";
 import { spawnAcpAgent } from "acp-link/client/acp-spawn-helper";
 import type { EngineHandler, EngineStartContext } from "acp-link/client/instance-manager";
 import { resolveExecutable } from "acp-link/client/resolve-executable";
+import { createPeriSessionPolicy } from "./acp/peri-session-policy";
 import { prepareLaunchWorkspace, prepareWorkspaceEnvironment, writePeriSettings } from "./runtime/environment-preparer";
 import { buildPeriMcpConfig, buildPeriRuntimeConfig } from "./runtime/runtime-config";
 import { installSkills } from "./runtime/skill-installer";
@@ -55,14 +56,26 @@ export function createPeriHandler(
       const { state, instanceId, send } = ctx;
 
       const resolved = resolveExecutable(binaryName);
+      const sessionPolicy = createPeriSessionPolicy();
 
       const {
         process: proc,
-        connection,
+        connection: rawConnection,
         capabilities,
         resolvePermissionOutcome,
         resolveQuestionAnswer,
-      } = await spawnAcpAgent(resolved, args, state.workspace, state.launchSpec.env, send);
+      } = await spawnAcpAgent(resolved, args, state.workspace, state.launchSpec.env, (message) => {
+        const notification = message as { method?: unknown; params?: unknown };
+        if (
+          typeof notification?.method === "string" &&
+          typeof notification.params === "object" &&
+          notification.params !== null
+        ) {
+          sessionPolicy.onAgentNotification(notification.method, notification.params as Record<string, unknown>);
+        }
+        send(message);
+      });
+      const connection = sessionPolicy.adaptConnection(rawConnection);
 
       // biome-ignore lint/suspicious/noExplicitAny: Bun.ChildProcess 不继承 EventEmitter，需 cast 监听 exit
       (proc as any).on("exit", (code: number | null) => {
@@ -87,6 +100,7 @@ export function createPeriHandler(
         : null;
       state.sessionState.promptCapabilities = (caps?.promptCapabilities as Record<string, unknown> | null) ?? null;
       state.dispatcher = new AcpDispatcher(state.sessionState, {
+        createSessionOperations: sessionPolicy.createSessionOperations,
         send,
         workspace: state.workspace,
         onPermissionOutcome: resolvePermissionOutcome,

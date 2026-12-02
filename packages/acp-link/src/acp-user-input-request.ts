@@ -8,6 +8,8 @@ export interface UserInputQueueForwardContext {
   id: number | string;
   method: string;
   params: unknown;
+  /** 生命周期协调器可恢复目标会话；活动会话的插话仍直接投递。 */
+  run?: (operation: (connection: acp.ClientSideConnection) => Promise<unknown>) => Promise<unknown>;
 }
 
 /**
@@ -28,7 +30,9 @@ export async function forwardUserInputQueueRequest(context: UserInputQueueForwar
     return;
   }
   try {
-    const result = await connection.extMethod(method, (params ?? {}) as Record<string, unknown>);
+    const operation = (target: acp.ClientSideConnection) =>
+      target.extMethod(method, (params ?? {}) as Record<string, unknown>);
+    const result = await (context.run ? context.run(operation) : operation(connection));
     send(createSuccessResponse(id, result));
   } catch (error) {
     console.error(

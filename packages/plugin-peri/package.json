@@ -17,5 +17,8 @@
     "build": "bun build src/index.ts --outdir dist --format esm",
     "typecheck": "tsc-rs -p tsconfig.json --noEmit --incremental false",
     "test": "bun test"
+  },
+  "devDependencies": {
+    "@agentclientprotocol/sdk": "^1.2.0"
   }
 }

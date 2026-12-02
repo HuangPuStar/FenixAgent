@@ -560,6 +560,9 @@
         "@fenix/plugin-sdk": "workspace:*",
         "acp-link": "workspace:*",
       },
+      "devDependencies": {
+        "@agentclientprotocol/sdk": "^1.2.0",
+      },
     },
     "packages/plugin-sdk": {
       "name": "@fenix/plugin-sdk",

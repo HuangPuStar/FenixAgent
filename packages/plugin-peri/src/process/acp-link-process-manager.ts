@@ -1,4 +1,5 @@
 import { type AcpServerHandle, createAcpServer } from "acp-link";
+import { createPeriSessionPolicy } from "../acp/peri-session-policy";
 import { resolveExecutable } from "./executable";
 
 const DEFAULT_HOST = "127.0.0.1";
@@ -61,6 +62,7 @@ export class AcpLinkProcessManager {
     const executable = this.resolveExecutableImpl(this.command);
 
     const handle = this.createServer({
+      ...createPeriSessionPolicy(),
       port: input.port,
       host: DEFAULT_HOST,
       command: executable,

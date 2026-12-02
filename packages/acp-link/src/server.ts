@@ -29,6 +29,7 @@ import { readPlatformMcpServers } from "./mcp-servers.js";
 import { buildPeriCapabilityMeta, isPeriTaskNotificationMethod } from "./peri-task-capability.js";
 import { createReconnectScheduler } from "./reconnect-scheduler.js";
 import { ServerRelayRouter } from "./server-relay-router.js";
+import { createSessionOperations, type SessionOperationsFactory } from "./session-operations.js";
 import { buildAgentProcessEnv } from "./spawn-env.js";
 import { stopAgentProcess } from "./stop-agent-process.js";
 import type { AgentCapabilities, ContentBlock, PromptCapabilities, SessionModelState } from "./types.js";
@@ -87,6 +88,10 @@ export interface ServerConfig {
   env?: Record<string, string>;
   /** 可选的连接适配入口；未设置时直接使用原始 SDK 连接。 */
   adaptConnection?: AcpConnectionAdapter;
+  /** 由引擎注入会话准入规则；默认保持 SDK 直通。 */
+  createSessionOperations?: SessionOperationsFactory;
+  /** 引擎观察协议扩展通知，relay 不持有厂商私有状态。 */
+  onAgentNotification?: (method: string, params: Record<string, unknown>) => void;
   rcsUrl?: string;
   rcsSecret?: string;
   tenantId?: string;
@@ -924,6 +929,7 @@ export function createAcpServer(config: ServerConfig): AcpServerHandle {
     modeState: null,
   };
   let agentInfo: unknown = { name: command };
+  const sessionLifecycle = createSessionOperations(() => state, config.createSessionOperations);
   let connecting: Promise<void> | null = null;
   let stopped = false;
   let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
@@ -945,6 +951,22 @@ export function createAcpServer(config: ServerConfig): AcpServerHandle {
   function bindSession(ws: AcpWs, sessionId: string): void {
     socketSessions.set(ws, sessionId);
     relayRouter.bind(sessionId, ws);
+  }
+
+  function assertClientConnected(ws: AcpWs): void {
+    if (!clients.has(ws)) throw new Error("Client disconnected during session operation");
+  }
+
+  function sessionOperationOptions(ws: AcpWs, sessionId: string) {
+    return {
+      cwd,
+      assertCurrent: () => assertClientConnected(ws),
+      beforeResume: () => bindSession(ws, sessionId),
+      onResume: (resumed: acp.ResumeSessionResponse) => {
+        state.modelState = extractModelState(resumed.configOptions);
+        state.modeState = resumed.modes ?? extractModeState(resumed.configOptions);
+      },
+    };
   }
 
   function restoreSession(ws: AcpWs, previousSessionId: string | undefined, attemptedSessionId: string): void {
@@ -1035,6 +1057,7 @@ export function createAcpServer(config: ServerConfig): AcpServerHandle {
       // SDK 扩展 notification 入口：把 peri/* 通知经现有 WS 帧转发到 relay
       // （同一 NDJSON/WS 输入流，不创建第二套连接），只放行已知两个 method
       extNotification: async (method: string, params: Record<string, unknown>) => {
+        config.onAgentNotification?.(method, params);
         if (isPeriTaskNotificationMethod(method)) {
           console.log(`[acp-link] forwarding Peri notification: method=${method}`);
           relayRouter.sendSession(params.sessionId as string | undefined, createNotification(method, params));
@@ -1127,6 +1150,7 @@ export function createAcpServer(config: ServerConfig): AcpServerHandle {
     }
     try {
       await state.connection.deleteSession({ sessionId });
+      sessionLifecycle.forget(sessionId);
       sendMsg(ws, createSuccessResponse(id, { deleted: true, sessionId }));
     } catch (error) {
       console.error("session delete failed:", error instanceof Error ? error.name : typeof error);
@@ -1348,10 +1372,15 @@ export function createAcpServer(config: ServerConfig): AcpServerHandle {
 
     try {
       const sessionCwd = (params.cwd as string) || cwd;
-      const result = await state.connection.newSession({
-        cwd: sessionCwd,
-        mcpServers: readPlatformMcpServers(params.mcpServers),
-      });
+      const mcpServers = readPlatformMcpServers(params.mcpServers);
+      const result = await sessionLifecycle.run(
+        null,
+        (connection) => {
+          if (!clients.has(ws)) throw new Error("Client disconnected during session switch");
+          return connection.newSession({ cwd: sessionCwd, mcpServers });
+        },
+        { cwd: sessionCwd, assertCurrent: () => assertClientConnected(ws) },
+      );
 
       // 创建期间连接被关闭：会话已产生但无客户端接收，绑定它会永久留在 socketSessions。
       if (!clients.has(ws)) {
@@ -1447,15 +1476,26 @@ export function createAcpServer(config: ServerConfig): AcpServerHandle {
       sendMsg(ws, createErrorResponse(id, -32602, "Invalid sessionId"));
       return;
     }
-    const previousSessionId = socketSessions.get(ws);
-    bindSession(ws, sessionId);
+    let previousSessionId: string | undefined;
+    let bindingChanged = false;
     try {
       const sessionCwd = (params.cwd as string) || cwd;
-      const result = await state.connection.loadSession({
+      const mcpServers = readPlatformMcpServers(params.mcpServers);
+      const result = await sessionLifecycle.run(
         sessionId,
-        cwd: sessionCwd,
-        mcpServers: readPlatformMcpServers(params.mcpServers),
-      });
+        (connection) => {
+          if (!clients.has(ws)) throw new Error("Client disconnected during session switch");
+          previousSessionId = socketSessions.get(ws);
+          bindingChanged = true;
+          bindSession(ws, sessionId);
+          return connection.loadSession({
+            sessionId,
+            cwd: sessionCwd,
+            mcpServers,
+          });
+        },
+        { cwd: sessionCwd, assertCurrent: () => assertClientConnected(ws) },
+      );
 
       state.modelState = extractModelState(result.configOptions);
       state.modeState = result.modes ?? extractModeState(result.configOptions);
@@ -1473,7 +1513,7 @@ export function createAcpServer(config: ServerConfig): AcpServerHandle {
       );
       sendReplayComplete(ws, sessionId);
     } catch (error) {
-      restoreSession(ws, previousSessionId, sessionId);
+      if (bindingChanged) restoreSession(ws, previousSessionId, sessionId);
       console.error("session load failed:", (error as Error).message);
       sendMsg(ws, createErrorResponse(id, -32603, `Failed to load session: ${(error as Error).message}`));
     }
@@ -1498,14 +1538,21 @@ export function createAcpServer(config: ServerConfig): AcpServerHandle {
       sendMsg(ws, createErrorResponse(id, -32602, "Invalid sessionId"));
       return;
     }
-    const previousSessionId = socketSessions.get(ws);
-    bindSession(ws, sessionId);
+    let previousSessionId: string | undefined;
+    let bindingChanged = false;
     try {
       const sessionCwd = (params.cwd as string) || cwd;
-      const result = await state.connection.resumeSession({
+      const result = await sessionLifecycle.run(
         sessionId,
-        cwd: sessionCwd,
-      });
+        (connection) => {
+          if (!clients.has(ws)) throw new Error("Client disconnected during session switch");
+          previousSessionId = socketSessions.get(ws);
+          bindingChanged = true;
+          bindSession(ws, sessionId);
+          return connection.resumeSession({ sessionId, cwd: sessionCwd });
+        },
+        { cwd: sessionCwd, assertCurrent: () => assertClientConnected(ws) },
+      );
 
       state.modelState = extractModelState(result.configOptions);
       state.modeState = result.modes ?? extractModeState(result.configOptions);
@@ -1523,7 +1570,7 @@ export function createAcpServer(config: ServerConfig): AcpServerHandle {
       );
       sendReplayComplete(ws, sessionId);
     } catch (error) {
-      restoreSession(ws, previousSessionId, sessionId);
+      if (bindingChanged) restoreSession(ws, previousSessionId, sessionId);
       console.error("session resume failed:", (error as Error).message);
       sendMsg(ws, createErrorResponse(id, -32603, `Failed to resume session: ${(error as Error).message}`));
     }
@@ -1538,8 +1585,13 @@ export function createAcpServer(config: ServerConfig): AcpServerHandle {
       return;
     }
 
-    const previousSessionId = socketSessions.get(ws);
-    bindSession(ws, promptSessionId);
+    let previousSessionId: string | undefined;
+    let bindingChanged = false;
+    const bindPrompt = () => {
+      if (!bindingChanged) previousSessionId = socketSessions.get(ws);
+      bindingChanged = true;
+      bindSession(ws, promptSessionId);
+    };
 
     try {
       const content = params.content as ContentBlock[];
@@ -1553,15 +1605,27 @@ export function createAcpServer(config: ServerConfig): AcpServerHandle {
         textLength: promptText.length,
         blocks: content.length,
       });
-      const result = await state.connection.prompt({
-        sessionId: promptSessionId,
-        prompt: content as acp.ContentBlock[],
-      });
+      const result = await sessionLifecycle.prompt(
+        promptSessionId,
+        (connection) => {
+          bindPrompt();
+          return connection.prompt({ sessionId: promptSessionId, prompt: content as acp.ContentBlock[] });
+        },
+        {
+          cwd,
+          assertCurrent: () => assertClientConnected(ws),
+          beforeResume: bindPrompt,
+          onResume: (resumed) => {
+            state.modelState = extractModelState(resumed.configOptions);
+            state.modeState = resumed.modes ?? extractModeState(resumed.configOptions);
+          },
+        },
+      );
 
       console.log("[acp-server] prompt completed:", { sessionId: promptSessionId, id });
       sendMsg(ws, createSuccessResponse(id, result));
     } catch (error) {
-      restoreSession(ws, previousSessionId, promptSessionId);
+      if (bindingChanged) restoreSession(ws, previousSessionId, promptSessionId);
       console.error("prompt failed:", (error as Error).message);
       sendMsg(ws, createForwardedErrorResponse(id, error, `Prompt failed: ${(error as Error).message}`));
     }
@@ -1585,6 +1649,10 @@ export function createAcpServer(config: ServerConfig): AcpServerHandle {
     }
 
     console.log("cancel requested, sessionId:", sessionId);
+    if (sessionLifecycle.cancelQueued(sessionId)) {
+      sendMsg(ws, createSuccessResponse(id, { cancelled: true }));
+      return;
+    }
     cancelPendingPermissions(state, ws);
     elicitations.get(ws)?.cancelAll();
 
@@ -1626,11 +1694,16 @@ export function createAcpServer(config: ServerConfig): AcpServerHandle {
       }
 
       console.log("setting model, sessionId:", sessionId, "modelId:", modelId);
-      await state.connection.setSessionConfigOption?.({
+      await sessionLifecycle.withSession(
         sessionId,
-        configId: "model",
-        value: modelId,
-      });
+        async (connection) =>
+          connection.setSessionConfigOption?.({
+            sessionId,
+            configId: "model",
+            value: modelId,
+          }),
+        sessionOperationOptions(ws, sessionId),
+      );
       state.modelState = { ...state.modelState, currentModelId: modelId };
       sendMsg(ws, createSuccessResponse(id, { modelId }));
       console.log("model changed:", modelId);
@@ -1655,10 +1728,15 @@ export function createAcpServer(config: ServerConfig): AcpServerHandle {
 
     try {
       const modeId = params.modeId as string;
-      await state.connection.setSessionMode({
+      await sessionLifecycle.withSession(
         sessionId,
-        modeId,
-      });
+        (connection) =>
+          connection.setSessionMode({
+            sessionId,
+            modeId,
+          }),
+        sessionOperationOptions(ws, sessionId),
+      );
       state.modeState = { ...state.modeState, currentModeId: modeId };
       sendMsg(ws, createSuccessResponse(id, { modeId }));
       console.log("mode changed:", modeId);
@@ -1750,15 +1828,22 @@ export function createAcpServer(config: ServerConfig): AcpServerHandle {
         case ACP_METHOD.SESSION_INPUT_SNAPSHOT:
         case ACP_METHOD.SESSION_INPUT_ENQUEUE:
         case ACP_METHOD.SESSION_INPUT_DISPATCH:
-        case ACP_METHOD.SESSION_INPUT_TAKEBACK:
+        case ACP_METHOD.SESSION_INPUT_TAKEBACK: {
+          const sessionId = p.sessionId;
           await forwardUserInputQueueRequest({
             connection: clients.get(ws)?.connection ?? null,
             send: (message) => sendMsg(ws, message),
             id,
             method,
             params: p,
+            run:
+              typeof sessionId === "string" && sessionId.length > 0
+                ? (operation) =>
+                    sessionLifecycle.withSession(sessionId, operation, sessionOperationOptions(ws, sessionId))
+                : undefined,
           });
           break;
+        }
         default:
           sendMsg(ws, createErrorResponse(id, -32601, `Method not found: ${method}`));
       }
