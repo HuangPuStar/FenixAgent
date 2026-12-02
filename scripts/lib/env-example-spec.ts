@@ -120,6 +120,16 @@ export const HOST_ENV_NOTES: Readonly<Record<string, { readonly description: str
   RCS_REDIS_URL: { description: "Redis 连接串；未设置时缓存回退为进程内 Map。", secret: true },
   RCS_REDIS_PASSWORD: { description: "Redis 密码。", secret: true },
   RCS_REDIS_CLUSTER: { description: "Redis Cluster 取值；设置后优先于单实例模式。" },
+  RCS_S3_ENDPOINT: {
+    description:
+      "浏览器、主服务与机器均可达的 HTTPS S3 origin；四项 RCS_S3_* 连接配置必须同时提供，纯源码全无配置时禁用大文件中转。",
+  },
+  RCS_S3_ACCESS_KEY_ID: {
+    description: "S3 应用访问 key；仅授权临时桶 workspace 前缀的 GetObject 和 PutObject。",
+    secret: true,
+  },
+  RCS_S3_SECRET_ACCESS_KEY: { description: "S3 应用随机密钥；不得使用 OSS 管理员凭据。", secret: true },
+  RCS_S3_REGION: { description: "S3 签名 region；主栈 Compose 默认 us-east-1，源码运行需显式配置。" },
   RCS_DB_POOL_MAX: { description: "PostgreSQL 连接池上限。" },
   RCS_DB_IDLE_TIMEOUT_SECONDS: { description: "连接空闲多久被回收（秒）。" },
   RCS_DB_CONNECT_TIMEOUT_SECONDS: { description: "建立连接的超时（秒）。" },
@@ -152,6 +162,21 @@ export const LOGGER_UNDECLARED: readonly UndeclaredKey[] = [
  */
 export const BASE_SERVICE_UNDECLARED: readonly UndeclaredKey[] = [
   {
+    key: "OSS_ROOT_ACCESS_KEY",
+    description: "主栈 RustFS 管理员访问 key；必须随机生成且与应用 key 不同，仅供 OSS 与初始化 job 使用。",
+    consumer: "docker-compose.yml（dev）、docker/main/docker-compose.yml（生产）",
+  },
+  {
+    key: "OSS_ROOT_SECRET_KEY",
+    description: "主栈 RustFS 管理员随机密钥，至少 32 字符；建议 openssl rand -hex 32，不得提交。",
+    consumer: "docker-compose.yml（dev）、docker/main/docker-compose.yml（生产）",
+  },
+  {
+    key: "OSS_CORS_ORIGINS",
+    description: "OSS 精确控制台 origin，逗号分隔；缺省使用 RCS_BASE_URL，Vite 开发可另加 http://localhost:5173。",
+    consumer: "docker/main/init-oss.sh",
+  },
+  {
     key: "POSTGRES_PASSWORD",
     description: "基础服务 PostgreSQL 的口令；编排用它拼容器内连接串，改这里也要改已初始化数据库的口令。",
     consumer: "docker-compose.yml（dev）、docker/main/docker-compose.yml（生产）",
@@ -176,6 +201,15 @@ export const DEPLOY_INTERPOLATION_KEYS: readonly string[] = [
   "FENIX_HTTP_PORT",
   "POSTGRES_PASSWORD",
   "POSTGRES_PORT",
+  "OSS_ROOT_ACCESS_KEY",
+  "OSS_ROOT_SECRET_KEY",
+  "OSS_HTTP_PORT",
+  "OSS_CORS_ORIGINS",
+  "RCS_S3_ENDPOINT",
+  "RCS_S3_ACCESS_KEY_ID",
+  "RCS_S3_SECRET_ACCESS_KEY",
+  "RCS_S3_REGION",
+  "RCS_FILE_TRANSFER_S3_BUCKET",
   "RCS_API_KEYS",
   "RCS_BASE_URL",
   "RCS_DISABLE_SCHEDULER",

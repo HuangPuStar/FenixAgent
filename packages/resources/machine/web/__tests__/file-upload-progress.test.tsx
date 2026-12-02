@@ -291,15 +291,15 @@ test("卸载终止上传并拒绝旧回调继续写入", async () => {
 });
 
 // 超过安全容量的文件应在浏览器直接拒绝，并显示与后端一致的上限。
-test("文件选择拒绝92MiB加1字节并提示92MB", async () => {
-  const file = { name: "over.bin", size: 92 * 1024 * 1024 + 1 } as File;
+test("文件选择拒绝1GiB加1字节并提示1GiB", async () => {
+  const file = { name: "over.bin", size: 1024 * 1024 * 1024 + 1 } as File;
   await act(async () =>
     uploads.handleFileInputChange({ target: { files: [file], value: "" } } as unknown as Parameters<
       typeof uploads.handleFileInputChange
     >[0]),
   );
   expect(UploadRequest.requests).toHaveLength(0);
-  expect(errors[0]).toContain("92MB");
+  expect(errors[0]).toContain("1GiB");
   expect(state().uploading).toBe(false);
   expect(operations.busy).toBe(false);
 });
@@ -381,17 +381,29 @@ test("切换环境取消上传并忽略旧进度", async () => {
 // 保存失败必须结束进度并显示服务端错误，不得把发送完成误报为成功。
 test("保存失败清理进度并报告错误", async () => {
   act(() => {
-    pending = uploads.uploadFiles([new File(["hello"], "test.txt")]);
+    pending = uploads.uploadFiles(["a.txt", "test.txt", "b.txt", "c.txt"].map((name) => new File(["x"], name)));
   });
   const request = UploadRequest.requests[0];
   request.status = 503;
-  request.responseText = JSON.stringify({ success: false, error: { message: "Remote disconnected" } });
+  request.responseText = JSON.stringify({
+    success: false,
+    error: { message: "Remote disconnected" },
+    data: {
+      completedFiles: [{ name: "a.txt", path: "a.txt", size: 1 }],
+      failedFile: "test.txt",
+      remainingFiles: ["b.txt", "c.txt"],
+    },
+  });
   await act(async () => {
     request.onload?.();
     await pending;
   });
   expect(state()).toEqual({ uploading: false, progress: null });
   expect(errors[0]).toContain("Remote disconnected");
+  expect(errors[0]).toContain("test.txt");
+  expect(errors[0]).toContain("Uploaded 1 file(s)");
+  expect(errors[0]).toContain("2 not attempted");
+  expect(errors[0]).not.toContain("unknown");
   expect(operations.busy).toBe(false);
   act(() => {
     pending = uploads.uploadFiles([new File(["retry"], "retry.txt")]);
@@ -402,4 +414,86 @@ test("保存失败清理进度并报告错误", async () => {
     await pending;
   });
   expect(operations.busy).toBe(false);
+});
+
+// 大文件先完成浏览器 PUT，再在 complete 期间保持 saving，只有落盘响应可以结束任务。
+test("大文件 PUT 后持续保存状态直到 complete 成功", async () => {
+  const saved = Promise.withResolvers<Response>();
+  const controls: string[] = [];
+  const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (input: RequestInfo | URL) => {
+    const url = String(input);
+    controls.push(url);
+    if (url.endsWith("/complete")) return saved.promise;
+    return Response.json({
+      success: true,
+      data: { uploadId: "upload", uploadUrl: "https://storage.test/put", expiresAt: "later" },
+    });
+  }) as typeof fetch);
+  try {
+    await act(async () => {
+      pending = uploads.uploadFiles([
+        Object.defineProperty(new File(["x"], "large.bin"), "size", { value: 20 * 1024 * 1024 + 1 }),
+      ]);
+    });
+    act(() => UploadRequest.requests[0].progress(100));
+    expect(state().progress).toMatchObject({ percent: 100, saving: true });
+    expect(controls).toHaveLength(1);
+    await act(async () => {
+      UploadRequest.requests[0].onload?.();
+    });
+    expect(controls).toHaveLength(2);
+    expect(completed).toBe(0);
+    expect(state().uploading).toBe(true);
+    await act(async () => {
+      saved.resolve(Response.json({ success: true, data: { files: [] } }));
+      await pending;
+    });
+    expect(completed).toBe(1);
+    expect(state()).toEqual({ uploading: false, progress: null });
+  } finally {
+    fetchSpy.mockRestore();
+  }
+});
+
+// complete 的迟到成功不能影响新环境上传，旧任务不得刷新或释放新任务锁。
+test("大文件保存中切环境隔离旧 complete 响应", async () => {
+  const saved = Promise.withResolvers<Response>();
+  const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (input: RequestInfo | URL) =>
+    String(input).endsWith("/complete")
+      ? saved.promise
+      : Response.json({
+          success: true,
+          data: { uploadId: "upload", uploadUrl: "https://storage.test/put", expiresAt: "later" },
+        })) as typeof fetch);
+  try {
+    await act(async () => {
+      pending = uploads.uploadFiles([
+        Object.defineProperty(new File(["x"], "large.bin"), "size", { value: 20 * 1024 * 1024 + 1 }),
+      ]);
+    });
+    await act(async () => {
+      UploadRequest.requests[0].progress(100);
+      UploadRequest.requests[0].onload?.();
+    });
+    const oldPending = pending;
+    render("other");
+    act(() => {
+      pending = uploads.uploadFiles([new File(["new"], "new.txt")]);
+    });
+    await act(async () => {
+      saved.resolve(Response.json({ success: true, data: { files: [] } }));
+      await oldPending;
+    });
+    expect(completed).toBe(0);
+    expect(operations.busy).toBe(true);
+    expect(state().progress.percent).toBe(0);
+    await act(async () => {
+      UploadRequest.requests[1].onload?.();
+      await pending;
+    });
+    expect(completed).toBe(1);
+    expect(errors).toEqual([]);
+  } finally {
+    fetchSpy.mockRestore();
+  }
 });

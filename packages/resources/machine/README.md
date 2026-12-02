@@ -311,10 +311,11 @@ const webFileEvents = createWebFileEventsRoutes({ authenticateRequest });
      越界 400）；`/web` 自 F1 起允许 workspace 根内任意路径（`file-path-validator.assertSafePath`）。
   2. **远程落点**：`/api` 发往机器前剥掉 `user/` 前缀，`/web` 原样下发——同一条逻辑路径在远程机器上落到两个
      不同目录；`/api` 的响应再把机器返回的路径重新标成 `user/...` 掩盖了这个差异。
-  3. **单文件上限**：`/api` 本地 50MB；`/web` 本地 / 远程均为 92MB（`file-types.ts` 的上传容量约束）。
-     远程分支最终都受 `remote-file-service.ts` 的单文件和单次总量 92MiB 约束，本地分支的阈值确实不同。
-     后端 92MiB 是固定硬上限；前端产品上限当前也为 92MiB，后续在该范围内调整仅修改前端。
-     远程单文件与 ZIP 下载也固定为 92MiB，双向 WS 消息预算统一为 128MiB；下载限制需同步更新远程 acp-link。
+  3. **单文件上限**：原有 multipart / Base64 上传维持 92MiB；Web 上传和单文件下载按 20MiB 分流，
+     超过阈值走 S3 中转，最大 1GiB。多个小文件每批合计不超过 20MiB；大文件独占传输，首次发布不覆盖同名目标。
+     `/api/v1`、在线编辑与预览不随 Web 中转扩容；远程 ZIP 仍是 ≤92MiB 整包，WS 消息预算仍为 128MiB。
+     S3 搬运复用 `import_file` / `export_file` 指令和安全流式 SDK，执行端需声明 `s3Transfer`；部署与桶布局见
+     `docs/operations/file-transfer-oss.md` 和 `docs/arch/12-files.md` §7.10。
   4. **授权口径**：`/api` 只按组织 + 属主（`machine-workspace-facade` 不下传角色）；`/web` 下传角色，
      `member` 一律 403（`machine-file-facade`）。这两条口径都是既有行为，收敛时必须先裁定取哪一条。
   5. **幂等与副作用**：`/web` 支持 `opId` 幂等键与 `If-Match` 条件写，并在本地写成功后发布 `file_changed`

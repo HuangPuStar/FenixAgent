@@ -10,14 +10,12 @@
  * 不再持有副本、不保留兼容 shim；`opId` 生成点半随迁入 `../lib/random-uuid`。
  */
 
-import { ApiError, request, UPLOAD_TIMEOUT_MS, unwrap, WRITE_TIMEOUT_MS } from "@fenix/web-runtime/api/request";
+import { ApiError, request, WRITE_TIMEOUT_MS } from "@fenix/web-runtime/api/request";
 import { randomUUID } from "../lib/random-uuid";
+import { encodeWorkspaceUrlPath } from "./file-uploads";
 
-/**
- * 前端单文件上传的产品上限，可独立调整，但不得超过后端固定的 92MiB 硬上限。
- * 文件区各上传入口共用本常量；调整前端策略不修改后端限制。
- */
-export const MAX_UPLOAD_SIZE_BYTES = 92 * 1024 * 1024;
+export * from "./file-downloads";
+export * from "./file-uploads";
 
 /** 目录列表单条记录 */
 interface FileEntry {
@@ -41,11 +39,6 @@ interface FileContent {
   size: number;
   encoding: string;
   version?: string;
-}
-
-/** 文件上传响应 */
-interface FileUploadResponse {
-  files: Array<{ name: string; path: string; size: number; version?: string }>;
 }
 
 /** 文件写入响应 */
@@ -72,151 +65,6 @@ interface RenameResponse {
 /** 创建目录响应 */
 interface MkdirResponse {
   path: string;
-}
-
-/** 「我的文件」作用域在 workspace 内的相对目录。 */
-const USER_UPLOAD_DIRECTORY = "user";
-
-/** 目录上传按批发送，避免多文件 multipart / 远程 base64 WS 帧无界增长。 */
-export const MAX_UPLOAD_BATCH_SIZE_BYTES = 20 * 1024 * 1024;
-
-/** 文件上传请求参数。 */
-export interface UploadFilesOptions {
-  overwrite?: boolean;
-  fileConditions?: Array<{ expectedVersion?: string }>;
-  /** Reuse this ID when retrying a request with the same files and conditions. */
-  opId?: string;
-  targetDir?: string;
-  relativePaths?: string[];
-  onProgress?: (percent: number) => void;
-  signal?: AbortSignal;
-}
-
-/** 构造统一上传表单，文件夹层级仅通过 relativePaths 表达。 */
-export function buildUploadFormData(
-  files: File[],
-  relativePaths?: string[],
-  fileConditions?: Array<{ expectedVersion?: string }>,
-): FormData {
-  const formData = new FormData();
-  for (const file of files) formData.append("files", file);
-  if (relativePaths) formData.append("relativePaths", JSON.stringify(relativePaths));
-  if (fileConditions) formData.append("fileConditions", JSON.stringify(fileConditions));
-  return formData;
-}
-
-/**
- * 统一上传 workspace 文件。普通上传复用 request；需要进度时在 API 层封装 XHR，
- * 组件不得自行拼 URL、FormData、opId 或处理响应协议。
- */
-export async function uploadFiles(
-  environmentId: string,
-  files: File[],
-  options: UploadFilesOptions = {},
-): Promise<FileUploadResponse> {
-  const formData = buildUploadFormData(files, options.relativePaths, options.fileConditions);
-  if (!options.onProgress) {
-    return unwrap(
-      request<FileUploadResponse>(buildUploadUrl(environmentId, options.targetDir, options.overwrite), {
-        method: "POST",
-        body: formData,
-        timeout: UPLOAD_TIMEOUT_MS,
-        opId: options.opId ?? randomUUID(),
-        signal: options.signal,
-      }),
-    );
-  }
-
-  return new Promise<FileUploadResponse>((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    let settled = false;
-    const cleanup = () => options.signal?.removeEventListener("abort", abort);
-    const settle = (callback: () => void) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      callback();
-    };
-    const abort = () => {
-      xhr.abort();
-      settle(() => reject(new DOMException("Upload cancelled", "AbortError")));
-    };
-
-    xhr.upload.onprogress = (event) => {
-      if (event.lengthComputable) options.onProgress?.(Math.round((event.loaded / event.total) * 100));
-    };
-    xhr.onload = () => {
-      let payload: {
-        success?: boolean;
-        data?: FileUploadResponse;
-        error?: { code?: string; type?: string; message?: string };
-      } = {};
-      try {
-        payload = JSON.parse(xhr.responseText) as typeof payload;
-      } catch {
-        settle(() => reject(new ApiError(`请求失败 (${xhr.status})`, xhr.status >= 500 ? "SERVER_ERROR" : "UNKNOWN")));
-        return;
-      }
-      if (xhr.status >= 200 && xhr.status < 300 && payload.success && payload.data) {
-        settle(() => resolve(payload.data!));
-        return;
-      }
-      settle(() =>
-        reject(
-          new ApiError(
-            payload.error?.message ?? `请求失败 (${xhr.status})`,
-            payload.error?.code ?? payload.error?.type ?? "UNKNOWN",
-            payload.data,
-          ),
-        ),
-      );
-    };
-    xhr.onerror = () => settle(() => reject(new ApiError("网络异常，请检查连接", "NETWORK_ERROR")));
-    xhr.onabort = () => settle(() => reject(new DOMException("Upload cancelled", "AbortError")));
-    xhr.timeout = UPLOAD_TIMEOUT_MS;
-    xhr.ontimeout = () => settle(() => reject(new ApiError("请求超时", "NETWORK_ERROR")));
-    xhr.open("POST", buildUploadUrl(environmentId, options.targetDir, options.overwrite));
-    xhr.withCredentials = true;
-    xhr.setRequestHeader("x-file-op-id", options.opId ?? randomUUID());
-    options.signal?.addEventListener("abort", abort, { once: true });
-    if (options.signal?.aborted) {
-      abort();
-      return;
-    }
-    xhr.send(formData);
-  });
-}
-
-/** 目录 ZIP 下载可能包含较多文件，超时与远程 file_op 上限对齐。 */
-const DOWNLOAD_TIMEOUT_MS = 120_000;
-
-/** 下载文件或目录 ZIP；调用方持有 signal 以在组件卸载或切换环境时释放连接。 */
-export async function downloadWorkspacePath(
-  environmentId: string,
-  path: string,
-  directory: boolean,
-  signal?: AbortSignal,
-): Promise<Blob> {
-  const url = directory
-    ? `/web/environments/${encodeURIComponent(environmentId)}/fs/download-zip?${new URLSearchParams({ path })}`
-    : `/web/environments/${encodeURIComponent(environmentId)}/fs/${encodeWorkspaceUrlPath(path)}?mode=binary`;
-  const timeoutSignal = AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS);
-  const requestSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
-  const response = await fetch(url, { credentials: "include", signal: requestSignal });
-  if (!response.ok) {
-    let message: string | undefined;
-    try {
-      const payload = (await response.json()) as { error?: string | { message?: string } };
-      message = typeof payload.error === "string" ? payload.error : payload.error?.message;
-    } catch {
-      // 非 JSON 响应使用本地化的调用方兜底文案。
-    }
-    throw new ApiError(message ?? "", response.status >= 500 ? "SERVER_ERROR" : "UNKNOWN");
-  }
-  if (!directory && response.headers.get("x-file-type") !== "binary") {
-    throw new ApiError("", "INVALID_RESPONSE");
-  }
-  return response.blob();
 }
 
 /** 文件树条件请求结果：304 必须与失败区分开，调用方据此保留上一份可用树。 */
@@ -268,39 +116,10 @@ export async function revalidateWorkspaceTree(
   };
 }
 
-/** 将文件名转换为 Chat 用户文件区域中的 workspace 相对路径。 */
-export function getChatUploadPath(fileName: string): string {
-  return `${USER_UPLOAD_DIRECTORY}/${fileName}`;
-}
-
-/** Chat 三类上传入口的唯一 API：目标目录固定为 workspace 的 user/ 用户文件区域。 */
-export function uploadChatFiles(environmentId: string, files: File[]): Promise<FileUploadResponse> {
-  return uploadFiles(environmentId, files, { targetDir: USER_UPLOAD_DIRECTORY });
-}
-
 /** 批量删除响应 */
 interface BatchDeleteResponse {
   deleted: string[];
   failed: Array<{ path: string; error: string }>;
-}
-
-/** 将 workspace 相对路径编码为 URL path，同时保留目录分隔符。 */
-export function encodeWorkspaceUrlPath(path: string): string {
-  return path.split("/").map(encodeURIComponent).join("/");
-}
-
-/**
- * 拼接文件上传 URL（/web/environments/:id/fs 子路径）。
- *
- * Elysia splat 路由不匹配空段：targetDir 为空（上传到 workspace 根）时必须保留尾斜杠
- * （以 /fs/ 结尾而非 /fs），否则后端返回 404。非空路径逐段编码，避免 `#` 等合法
- * 文件名字符被浏览器解释为 URL fragment；路径是否合法仍由服务端统一校验。
- * @param id - 环境 ID
- * @param targetDir - 目标目录（相对于 workspace 根），缺省或空串表示 workspace 根
- */
-export function buildUploadUrl(id: string, targetDir?: string, overwrite?: boolean): string {
-  const dir = targetDir ? encodeWorkspaceUrlPath(targetDir.replace(/^\/+/, "")) : "";
-  return `/web/environments/${encodeURIComponent(id)}/fs/${dir}${overwrite !== undefined ? `?overwrite=${overwrite}` : ""}`;
 }
 
 /**

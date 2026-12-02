@@ -153,9 +153,9 @@ function imageFile(name: string, bytes = [1, 2, 3]): File {
   return new window.File([new Uint8Array(bytes)], name, { type: "image/png" }) as unknown as File;
 }
 
-/** 只做体积/名字判定的超大文件替身，避免真的分配 100MB 内存。 */
+/** 只做体积/名字判定的超大文件替身，避免分配 1GiB 内存。 */
 function oversizedImage(name: string): File {
-  return { name, type: "image/png", size: 101 * 1024 * 1024 } as unknown as File;
+  return { name, type: "image/png", size: 1024 * 1024 * 1024 + 1 } as unknown as File;
 }
 
 /** 无文件名的剪贴板图片（浏览器只给 MIME 类型、不给文件名的来源）。 */
@@ -336,7 +336,7 @@ describe("ChatComposer 粘贴图片", () => {
 
   // 业务意图：体积校验失败要在**发起上传前**拦截并报出上限（与拖拽上传/文件选择同一条校验），
   // 不能让用户等一次注定失败的大文件上传。
-  test("超过 100MB 的图片：上传前拦截并提示体积上限", async () => {
+  test("超过 1GiB 的图片附件：上传前拦截并提示体积上限", async () => {
     const { calls, upload } = recordingUpload();
     mounted = mountComposer({ supportsImages: false, uploadFiles: upload });
     const { container, notices } = mounted;

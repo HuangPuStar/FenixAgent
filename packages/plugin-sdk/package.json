@@ -4,6 +4,8 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./file-transfer-contract": "./src/file-transfer-contract.ts",
+    "./workspace-file-transfer": "./src/workspace-file-transfer.ts",
     ".": {
       "types": "./src/index.ts",
       "default": "./src/index.ts"

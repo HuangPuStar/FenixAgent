@@ -1,10 +1,11 @@
 import type { ServerRouteHost } from "@fenix/platform-sdk/server";
-import type { AnyElysia } from "elysia";
+import Elysia, { type AnyElysia } from "elysia";
 import { createApiWorkspaceRoutes } from "./routes/api/workspaces";
 import type { WebFileEventsRouteDependencies, WebMachineRouteDependencies } from "./routes/dependencies";
 import { createOfficeProtocolRoutes } from "./routes/protocols/office";
 import { createWebFileEditingRoutes } from "./routes/web/file-editing";
 import { createWebFileEventsRoutes } from "./routes/web/file-events";
+import { createWebFileTransferRoutes } from "./routes/web/file-transfer";
 import { createWebFsRoutes } from "./routes/web/fs";
 import { createWebRegistryRoutes } from "./routes/web/registry";
 
@@ -27,7 +28,10 @@ function routeDependencies(host: ServerRouteHost): WebMachineRouteDependencies {
 
 /** `/web/environments/:id/files/*` 文件浏览与读写（挂宿主 `web` 聚合槽）。 */
 export function createMachineWebFsRoutes(host: ServerRouteHost) {
-  return createWebFsRoutes(routeDependencies(host));
+  const dependencies = routeDependencies(host);
+  return new Elysia({ name: "machine-web-files" })
+    .use(createWebFsRoutes(dependencies))
+    .use(createWebFileTransferRoutes(dependencies));
 }
 
 /** Authenticated editing sessions reuse Machine's web protocol authentication. */

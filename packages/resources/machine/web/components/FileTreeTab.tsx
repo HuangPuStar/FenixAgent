@@ -1,6 +1,7 @@
 import {
   collectDirectoryPaths,
   filterFileTree,
+  findFileNode,
   getVisibleFileTreePaths,
   type ParsedFileNode,
   parsePathsToTree,
@@ -12,7 +13,7 @@ import { useRequest } from "ahooks";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { downloadWorkspacePath, fsApi } from "../api/fs";
+import { fsApi, startWorkspaceDownload } from "../api/fs";
 import { useFileMutationLock } from "../hooks/use-file-mutation-lock";
 import { useFileTreeEvents } from "../hooks/use-file-tree-events";
 import { useFileTreeInputDialog } from "../hooks/use-file-tree-input-dialog";
@@ -67,7 +68,12 @@ export function FileTreeTab({
   const [download, setDownload] = useState<{ path: string; isDir: boolean; error: boolean } | null>(null);
   const cancelEventsRef = useRef<(() => void) | null>(null);
   const downloadControllerRef = useRef<AbortController | null>(null);
-  useEffect(() => () => downloadControllerRef.current?.abort(), []);
+  // 切换环境或卸载时丢弃旧准备结果，避免在新文件树触发旧文件下载。
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 环境换代需取消旧下载并清理状态。
+  useEffect(() => {
+    setDownload(null);
+    return () => downloadControllerRef.current?.abort();
+  }, [envId]);
 
   const applyTree = useCallback(
     (paths: string[], mtimes?: Record<string, number>, sizes?: Record<string, number>) => {
@@ -188,24 +194,19 @@ export function FileTreeTab({
       downloadControllerRef.current = controller;
       setDownload({ path: nodePath, isDir, error: false });
       try {
-        const blob = await downloadWorkspacePath(envId, nodePath, isDir, controller.signal);
-        if (controller.signal.aborted) return;
-        const blobUrl = URL.createObjectURL(blob);
-        const anchor = document.createElement("a");
-        try {
-          anchor.href = blobUrl;
-          anchor.download = isDir
-            ? `${nodePath.split("/").filter(Boolean).pop() ?? "download"}.zip`
-            : (nodePath.split("/").pop() ?? "file");
-          document.body.appendChild(anchor);
-          anchor.click();
-        } finally {
-          anchor.remove();
-          URL.revokeObjectURL(blobUrl);
-        }
+        toast.info(t("fileTree.preparingDownload"));
+        const kind = await startWorkspaceDownload(
+          envId,
+          nodePath,
+          isDir,
+          controller.signal,
+          findFileNode(treeDataRef.current, nodePath)?.size,
+        );
+        if (controller.signal.aborted || downloadControllerRef.current !== controller) return;
         setDownload(null);
+        if (kind === "native") toast.success(t("fileTree.downloadStarted"));
       } catch (error) {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || downloadControllerRef.current !== controller) return;
         setDownload({ path: nodePath, isDir, error: true });
         console.error("Download failed:", error);
         toast.error(error instanceof Error && error.message ? error.message : t("fileTree.downloadFailed"));

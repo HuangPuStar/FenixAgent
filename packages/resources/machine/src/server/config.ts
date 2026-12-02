@@ -24,6 +24,14 @@ export interface MachineModuleConfig {
   readonly fileEventsMaxClients: number;
   /** Optional Office deployment; only URL and shared JWT secret are new deployment inputs. */
   readonly fileEditing?: MachineEditingConfig;
+  /** 共享 S3 的受限应用凭据与 Machine 临时桶；未配置时禁用大文件中转。 */
+  readonly fileTransfer?: {
+    readonly endpoint: string;
+    readonly accessKeyId: string;
+    readonly secretAccessKey: string;
+    readonly region: string;
+    readonly bucket: string;
+  };
 }
 
 /**
@@ -37,6 +45,15 @@ const MachineModuleConfigSchema: z.ZodType<MachineModuleConfig> = z.strictObject
   fileWsIdentityStrict: z.boolean(),
   fileEventsMaxClients: z.number().int().positive(),
   fileEditing: z.object({ publicUrl: z.string(), jwtSecret: z.string(), baseUrl: z.string() }).optional(),
+  fileTransfer: z
+    .strictObject({
+      endpoint: z.string().url(),
+      accessKeyId: z.string().min(1),
+      secretAccessKey: z.string().min(1),
+      region: z.string().min(1),
+      bucket: z.string().min(3).max(63),
+    })
+    .optional(),
 });
 
 /**

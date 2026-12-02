@@ -290,7 +290,7 @@ describe("machine web 入口浏览器可达面", () => {
   // 取用的是 registryApi 与它的类型；2026-09-24 起宿主文件域消费方取用的是 fs 客户端、上传 hook、
   // 事件通道与 Files 编排 hook；完整工作台由宿主从独立出口装配。
   // 导出面缩水会让消费方退回深层路径（那些路径不在 exports 里）。
-  test("入口转出 registryApi、文件域客户端与上传 hook", () => {
+  test("入口转出 registryApi、文件域客户端与上传 hook", async () => {
     const source = stripComments(readFileSync(WEB_ENTRY, "utf8"));
     expect(source).toContain('from "./api/registry"');
     expect(source).toContain('from "./api/fs"');
@@ -305,10 +305,12 @@ describe("machine web 入口浏览器可达面", () => {
     for (const name of ["registryApi", "MachineRecord", "RegistryEvent", "MachineDetail"]) {
       expect(registrySource).toContain(name);
     }
-    const fsSource = stripComments(readFileSync(join(WEB_ROOT, "api", "fs.ts"), "utf8"));
-    for (const name of ["fsApi", "uploadFiles", "uploadChatFiles", "buildPreviewSourceUrl", "readPreviewSource"]) {
-      expect(fsSource).toContain(name);
-    }
+    const client = await import("../index");
+    expect(typeof client.fsApi.tree).toBe("function");
+    expect(typeof client.uploadFiles).toBe("function");
+    expect(typeof client.uploadChatFiles).toBe("function");
+    expect(typeof client.buildPreviewSourceUrl).toBe("function");
+    expect(typeof client.readPreviewSource).toBe("function");
     const fileEventsSource = stripComments(readFileSync(join(WEB_ROOT, "api", "file-events.ts"), "utf8"));
     for (const name of ["buildFileEventsUrl", "openFileEventsConnection", "FileEventsFrame"]) {
       expect(fileEventsSource).toContain(name);

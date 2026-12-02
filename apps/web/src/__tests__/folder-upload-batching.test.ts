@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { createUploadBatches, MAX_UPLOAD_BATCH_SIZE_BYTES, uploadFiles } from "@fenix/resource-machine/web";
 
 describe("目录上传分批", () => {
+  // 同名文件来自不同子目录时，分批不得丢失对应的目标路径。
   test("大目录按字节分批且保持相对路径与同名文件对应", () => {
     const files = [
       new File([new Uint8Array(12)], "same.txt"),
@@ -19,6 +20,7 @@ describe("目录上传分批", () => {
     expect(batches[1]?.relativePaths).toEqual(relativePaths.slice(2));
   });
 
+  // 大文件由独立传输处理，后续小文件不能混入同一批次。
   test("单文件超过分批阈值时独占批次而不被丢弃", () => {
     const large = new File([new Uint8Array(MAX_UPLOAD_BATCH_SIZE_BYTES + 1)], "large.bin");
     const small = new File(["ok"], "small.txt");
@@ -29,10 +31,12 @@ describe("目录上传分批", () => {
     expect(batches.map((batch) => batch.relativePaths)).toEqual([["folder/large.bin"], ["folder/small.txt"]]);
   });
 
-  test("XHR 对预先 aborted signal 不发送请求且只清理一次 listener", async () => {
+  // 预先取消的任务不应申请连接或挂载监听器。
+  test("预先 aborted signal 不发送请求或安装 listener", async () => {
     const originalXhr = globalThis.XMLHttpRequest;
     let sends = 0;
     let removes = 0;
+    let adds = 0;
     class FakeXhr {
       upload = {};
       responseText = "";
@@ -53,6 +57,11 @@ describe("目录上传分批", () => {
     const controller = new AbortController();
     controller.abort();
     const originalRemove = controller.signal.removeEventListener.bind(controller.signal);
+    const originalAdd = controller.signal.addEventListener.bind(controller.signal);
+    controller.signal.addEventListener = ((...args: Parameters<AbortSignal["addEventListener"]>) => {
+      adds++;
+      return originalAdd(...args);
+    }) as AbortSignal["addEventListener"];
     controller.signal.removeEventListener = ((...args: Parameters<AbortSignal["removeEventListener"]>) => {
       removes++;
       return originalRemove(...args);
@@ -66,7 +75,8 @@ describe("目录上传分批", () => {
         }),
       ).rejects.toMatchObject({ name: "AbortError" });
       expect(sends).toBe(0);
-      expect(removes).toBe(1);
+      expect(adds).toBe(0);
+      expect(removes).toBe(0);
     } finally {
       globalThis.XMLHttpRequest = originalXhr;
     }

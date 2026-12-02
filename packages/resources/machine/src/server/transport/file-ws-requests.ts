@@ -23,6 +23,7 @@ const MAX_PENDING_PER_CONNECTION = 64;
 const MAX_PENDING_GLOBAL = 1024;
 const MAX_ZIP_PENDING_PER_CONNECTION = 1;
 const MAX_ZIP_PENDING_GLOBAL = 4;
+const CANCELLABLE_OPERATIONS = new Set(["zip", "upload", "write", "import_file", "export_file"]);
 
 /**
  * 背压拒绝错误（P0-2）。code 恒为 "busy"。
@@ -106,7 +107,7 @@ export function rejectPendingForWsId(wsId: string, err: Error): void {
   for (const [requestId, pending] of pendingRequests) {
     if (pending.wsId !== wsId) continue;
     removePending(requestId);
-    if (["zip", "upload", "write"].includes(pending.operation)) {
+    if (CANCELLABLE_OPERATIONS.has(pending.operation)) {
       const entry = connections.get(wsId);
       if (entry) sendToWs(entry.ws, { type: "file_op_cancel", request_id: requestId });
     }
@@ -123,6 +124,10 @@ export function rejectAllPendingRequests(err: Error): void {
   for (const [requestId] of pendingRequests) {
     const pending = removePending(requestId);
     if (pending) {
+      if (CANCELLABLE_OPERATIONS.has(pending.operation)) {
+        const entry = connections.get(pending.wsId);
+        if (entry) sendToWs(entry.ws, { type: "file_op_cancel", request_id: requestId });
+      }
       pending.reject(err);
     }
   }
@@ -240,8 +245,7 @@ function sendFileOpOnce(
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       removePending(requestId);
-      if (["zip", "upload", "write"].includes(operation))
-        sendToWs(entry.ws, { type: "file_op_cancel", request_id: requestId });
+      if (CANCELLABLE_OPERATIONS.has(operation)) sendToWs(entry.ws, { type: "file_op_cancel", request_id: requestId });
       reject(new Error(`file_op timeout: operation=${operation} requestId=${requestId}`));
     }, timeoutMs);
 
@@ -259,7 +263,7 @@ function sendFileOpOnce(
       const signal = options.signal;
       const abort = () => {
         if (!removePending(requestId)) return;
-        if (["zip", "upload", "write"].includes(operation))
+        if (CANCELLABLE_OPERATIONS.has(operation))
           sendToWs(entry.ws, { type: "file_op_cancel", request_id: requestId });
         reject(new DOMException("File operation cancelled", "AbortError"));
       };

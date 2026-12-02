@@ -13,13 +13,16 @@
 // （搜索 / 上传 / 空态）与注入契约；目录切换、竞态丢弃、上传体积校验等交互级断言需要 DOM 环境，
 // 属面板 owner `@fenix/ui-components` 的测试职责（见报告「遗留」）。
 //
-// i18n 说明：资源包自带 i18n 单例会被宿主注册流程覆盖，本包 web 测试不初始化 i18next，`t()` 回退为
-// key 本身；这里的断言因此锚在**键名**上（面板向宿主请求哪条文案），文案内容由 owner 包的
-// `web/i18n/locales/*/uiComponents.json` 保证。
+// 独立的空字典让消费方契约断言锚在键名上，不受同进程其他用例初始化的 i18n 单例影响。
 import { describe, expect, test } from "bun:test";
 import type { FileInfo, FilePickerPanelProps } from "@fenix/ui-components";
 import { FilePickerPanel } from "@fenix/ui-components";
+import { createInstance } from "i18next";
 import ReactDOMServer from "react-dom/server";
+import { I18nextProvider } from "react-i18next";
+
+const i18n = createInstance();
+await i18n.init({ lng: "en", initAsync: false, resources: {} });
 
 /** 面板契约的最小注入：目录列表与上传均由调用方提供，面板自身不碰网络层。 */
 function pickerProps(overrides: Partial<FilePickerPanelProps> = {}): FilePickerPanelProps {
@@ -34,7 +37,11 @@ function pickerProps(overrides: Partial<FilePickerPanelProps> = {}): FilePickerP
 
 /** 渲染面板首屏；仅断言结构，不做交互模拟。 */
 function renderPicker(overrides: Partial<FilePickerPanelProps> = {}): string {
-  return ReactDOMServer.renderToString(<FilePickerPanel {...pickerProps(overrides)} />);
+  return ReactDOMServer.renderToString(
+    <I18nextProvider i18n={i18n}>
+      <FilePickerPanel {...pickerProps(overrides)} />
+    </I18nextProvider>,
+  );
 }
 
 describe("文件选择面板（消费方契约）", () => {
@@ -72,7 +79,7 @@ describe("文件选择面板（消费方契约）", () => {
 
     expect(list.entries[0].path).toBe("user/brief.md");
     expect(upload.files.map((file) => file.name)).toEqual(["brief.md"]);
-    expect(ReactDOMServer.renderToString(<FilePickerPanel {...props} />)).toContain("chat.components.filePicker");
+    expect(renderPicker(props)).toContain("chat.components.filePicker");
   });
 
   // 选中项以 `FileInfo` 形状回传：路径是 workspace 相对路径（服务端按该口径校验），相对路径不得带前导斜杠。

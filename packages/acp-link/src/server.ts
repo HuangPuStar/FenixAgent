@@ -423,7 +423,7 @@ export function createAcpClient(config: ServerConfig): AcpServerHandle {
                     JSON.stringify({
                       type: "register",
                       machine_id: msg.machine_id,
-                      capabilities: { uploadOverwrite: true, contentVersion: true },
+                      capabilities: { uploadOverwrite: true, contentVersion: true, s3Transfer: true },
                     }),
                   );
                 }
@@ -442,7 +442,9 @@ export function createAcpClient(config: ServerConfig): AcpServerHandle {
                 try {
                   const fmsg = JSON.parse(event.data as string);
                   if (fmsg.type === "file_op") {
-                    const result = await handleFileOp(fmsg);
+                    const result = await handleFileOp(fmsg, (change) => {
+                      if (fileWs === nextFileWs && nextFileWs.readyState === 1) nextFileWs.send(JSON.stringify(change));
+                    });
                     if (fileWs === nextFileWs && nextFileWs.readyState === 1) {
                       nextFileWs.send(JSON.stringify(result));
                     }

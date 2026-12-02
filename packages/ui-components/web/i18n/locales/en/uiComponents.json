@@ -99,8 +99,8 @@
         "contextUsed": "{{count}} / {{limit}} tokens used",
         "contextUsedUnknownLimit": "{{count}} tokens used; context limit unknown",
         "fileButton": "File",
-        "fileTooLarge": "A file cannot exceed 92 MB",
-        "filesTooLarge": "The total upload cannot exceed 92 MB",
+        "fileTooLarge": "A file cannot exceed 1GiB",
+        "renameRequired": "The file cannot be overwritten. Rename it and try again.",
         "hint": "Enter to send, Shift+Enter for newline · Paste image or type @ to reference file",
         "newSession": "New Thread",
         "pastingImages": "Processing {{count}} pasted images…",
@@ -209,10 +209,12 @@
         "loadFailed": "Failed to load files",
         "noFiles": "No files",
         "searchPlaceholder": "Search files...",
-        "totalTooLarge": "Total file size {{total}} exceeds the {{max}} single upload limit, please upload in multiple batches",
         "uploadFailed": "Upload failed",
         "uploadFile": "Upload file",
-        "uploadTooLarge": "Upload failed: file size exceeds the 92MB limit"
+        "uploadTooLarge": "Upload failed: a file cannot exceed 1GiB",
+        "renameRequired": "The file cannot be overwritten. Rename it and try again.",
+        "uploadPartialFailed": "{{message}} Failed file: {{failedFile}}. Uploaded {{completedCount}} file(s); {{remainingCount}} not attempted.",
+        "uploadPartialUnknown": "{{message}} {{uncertainFile}}: the save result is unknown. Confirmed uploaded {{completedCount}} file(s); {{remainingCount}} not attempted. Refresh the file list to confirm before retrying."
       },
       "fileTree": {
         "openFile": "Open {{name}}"

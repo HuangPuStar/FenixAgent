@@ -11,6 +11,7 @@
  * - i18n 收敛到 `UI_COMPONENTS_NS`（键前缀 `chat.components.`）。
  */
 
+import type { TFunction } from "i18next";
 import { ArrowLeft, ChevronRight, Folder, Upload } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -21,6 +22,7 @@ import { formatFileSize } from "../../lib/format";
 import { Button } from "../../ui/button";
 import { Input } from "../../ui/input";
 import { Spinner } from "../../ui/spinner";
+import { MAX_ATTACHMENT_SIZE_BYTES } from "../composer/internal/attachment-limits";
 
 /**
  * 文件条目。逐字复制宿主 `apps/web/src/types/index.ts` 的 `FileInfo`
@@ -62,13 +64,48 @@ export interface FilePickerPanelProps {
  * 结构判定宿主 `ApiError`（`apps/web/src/api/request.ts`（旧路径，已于 2026-09-21 由 6679b4648 删除） 的实例携带 `code`）。
  * 包内不 import 宿主错误类，仅按 `code` 存在性区分"服务端错误"与"未知错误"。
  */
-function isApiErrorLike(error: unknown): error is { code?: string; message: string } {
+function isApiErrorLike(error: unknown): error is { code?: string; message: string; data?: unknown } {
   return typeof error === "object" && error !== null && "code" in error;
 }
 
 /** 读取错误文案，非 Error 时返回空串（调用方用 i18n 兜底）。 */
 function readErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "";
+}
+
+/** UI 包只消费上传端口的错误明细，确定结果与待核实文件分别展示。 */
+function getUploadErrorMessage(error: unknown, t: TFunction<typeof UI_COMPONENTS_NS>): string {
+  const code = isApiErrorLike(error) ? error.code : undefined;
+  const message =
+    code === "path_conflict" || code === "large_file_overwrite"
+      ? t("chat.components.filePicker.renameRequired")
+      : code === "payload_too_large"
+        ? t("chat.components.filePicker.uploadTooLarge")
+        : readErrorMessage(error) || t("chat.components.filePicker.uploadFailed");
+  const details = isApiErrorLike(error) ? error.data : undefined;
+  if (
+    typeof details === "object" &&
+    details !== null &&
+    "completedFiles" in details &&
+    Array.isArray(details.completedFiles) &&
+    details.completedFiles.every(
+      (file: unknown) => typeof file === "object" && file !== null && "path" in file && typeof file.path === "string",
+    ) &&
+    "remainingFiles" in details &&
+    Array.isArray(details.remainingFiles) &&
+    details.remainingFiles.every((path: unknown) => typeof path === "string")
+  ) {
+    const counts = {
+      message,
+      completedCount: details.completedFiles.length,
+      remainingCount: details.remainingFiles.length,
+    };
+    if ("uncertainFile" in details && typeof details.uncertainFile === "string" && details.uncertainFile.length > 0)
+      return t("chat.components.filePicker.uploadPartialUnknown", { ...counts, uncertainFile: details.uncertainFile });
+    if ("failedFile" in details && typeof details.failedFile === "string" && details.failedFile.length > 0)
+      return t("chat.components.filePicker.uploadPartialFailed", { ...counts, failedFile: details.failedFile });
+  }
+  return message;
 }
 
 /**
@@ -167,11 +204,7 @@ export function FilePickerPanel({ listDir, uploadFiles, onSelect, onClose, class
         setCurrentDir(targetDir);
         await loadDir(targetDir);
       } catch (err) {
-        if (isApiErrorLike(err) && err.code === "payload_too_large") {
-          setUploadError(t("chat.components.filePicker.uploadTooLarge"));
-        } else {
-          setUploadError(readErrorMessage(err) || t("chat.components.filePicker.uploadFailed"));
-        }
+        setUploadError(getUploadErrorMessage(err, t));
       } finally {
         setUploadLoading(false);
       }
@@ -188,25 +221,12 @@ export function FilePickerPanel({ listDir, uploadFiles, onSelect, onClose, class
       const files = Array.from(e.target.files);
 
       // 客户端提前校验单文件大小
-      const maxSize = 92 * 1024 * 1024;
       for (const file of files) {
-        if (file.size > maxSize) {
-          setUploadError(t("chat.components.filePicker.fileTooLarge", { name: file.name, max: "92MB" }));
+        if (file.size > MAX_ATTACHMENT_SIZE_BYTES) {
+          setUploadError(t("chat.components.filePicker.fileTooLarge", { name: file.name, max: "1GiB" }));
           if (fileInputRef.current) fileInputRef.current.value = "";
           return;
         }
-      }
-
-      // 校验总上传量，超过 92MB 全局限制时给出明确提示
-      const totalSize = files.reduce((sum, f) => sum + f.size, 0);
-      if (totalSize > maxSize) {
-        const sizeStr =
-          totalSize > 1024 * 1024 * 1024
-            ? `${(totalSize / (1024 * 1024 * 1024)).toFixed(1)} GB`
-            : `${(totalSize / (1024 * 1024)).toFixed(1)} MB`;
-        setUploadError(t("chat.components.filePicker.totalTooLarge", { total: sizeStr, max: "92MB" }));
-        if (fileInputRef.current) fileInputRef.current.value = "";
-        return;
       }
 
       void runUpload(files);

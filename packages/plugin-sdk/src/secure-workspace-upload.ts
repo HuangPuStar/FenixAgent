@@ -46,7 +46,7 @@ export function workspaceContentVersion(content: Uint8Array): string {
 }
 
 /** Apply the new file-operation path policy without changing the original exclusive-create contract. */
-function assertFileOperationPath(workspace: string, path: string): void {
+export function assertFileOperationPath(workspace: string, path: string): void {
   const local = relative(resolve(workspace), resolve(workspace, path));
   if (
     !local ||
@@ -104,6 +104,7 @@ async function nativeFilesystem() {
     openat: { args: [FFIType.i32, FFIType.ptr, FFIType.i32, FFIType.i32], returns: FFIType.i32 },
     mkdirat: { args: [FFIType.i32, FFIType.ptr, FFIType.i32], returns: FFIType.i32 },
     renameat: { args: [FFIType.i32, FFIType.ptr, FFIType.i32, FFIType.ptr], returns: FFIType.i32 },
+    linkat: { args: [FFIType.i32, FFIType.ptr, FFIType.i32, FFIType.ptr, FFIType.i32], returns: FFIType.i32 },
     unlinkat: { args: [FFIType.i32, FFIType.ptr, FFIType.i32], returns: FFIType.i32 },
     close: { args: [FFIType.i32], returns: FFIType.i32 },
     [process.platform === "darwin" ? "__error" : "__errno_location"]: { args: [], returns: FFIType.ptr },
@@ -140,19 +141,24 @@ function conflict(): Error {
   return Object.assign(new Error("File content or target type has changed"), { code: "VERSION_CONFLICT" });
 }
 
+/** Filesystem operations anchored to an opened, confined parent directory. */
+export interface WorkspaceFileParent {
+  directory: number;
+  name: string;
+  open: (name: string, flags: number) => number;
+  close: (fd: number) => void;
+  rename: (from: string, to: string) => void;
+  linkFrom: (sourceDirectory: number, sourceName: string) => void;
+  linkDescriptor: (fd: number) => void;
+  unlink: (name: string) => void;
+}
+
 /** Walk every component using O_NOFOLLOW; the callback never reopens a checked string path. */
-async function withParent<T>(
+export async function withWorkspaceFileParent<T>(
   workspace: string,
   path: string,
   create: boolean,
-  run: (io: {
-    directory: number;
-    name: string;
-    open: (name: string, flags: number) => number;
-    close: (fd: number) => void;
-    rename: (from: string, to: string) => void;
-    unlink: (name: string) => void;
-  }) => Promise<T>,
+  run: (io: WorkspaceFileParent) => Promise<T>,
 ): Promise<T> {
   const local = relative(resolve(workspace), resolve(workspace, path));
   if (!local || isAbsolute(path) || local === ".." || local.startsWith(`..${sep}`) || path.includes("\0"))
@@ -174,6 +180,11 @@ async function withParent<T>(
             17: "EEXIST",
             20: "ENOTDIR",
             21: "EISDIR",
+            22: "EINVAL",
+            13: "EACCES",
+            18: "EXDEV",
+            1: "EPERM",
+            [process.platform === "darwin" ? 45 : 95]: "ENOTSUP",
             [process.platform === "darwin" ? 62 : 40]: "ELOOP",
           } as Record<number, string>
         )[value] ?? "EIO",
@@ -217,6 +228,17 @@ async function withParent<T>(
           b = Buffer.from(`${to}\0`);
         if (api.renameat(directory, ptr(a), directory, ptr(b)) < 0) throw failure();
       },
+      linkFrom: (sourceDirectory, from) => {
+        const a = Buffer.from(`${from}\0`),
+          b = Buffer.from(`${parts.at(-1)!}\0`);
+        if (api.linkat(sourceDirectory, ptr(a), directory, ptr(b), 0) < 0) throw failure();
+      },
+      linkDescriptor: (fd) => {
+        // Linux O_TMPFILE publication follows the descriptor, never a workspace-controlled name.
+        const a = Buffer.from(`/proc/self/fd/${fd}\0`),
+          b = Buffer.from(`${parts.at(-1)!}\0`);
+        if (api.linkat(-100, ptr(a), directory, ptr(b), 0x400) < 0) throw failure();
+      },
       unlink: (name) => {
         const encoded = Buffer.from(`${name}\0`);
         if (api.unlinkat(directory, ptr(encoded), 0) < 0 && errno() !== 2) throw failure();
@@ -232,7 +254,7 @@ export async function readWorkspaceFileSnapshot(
   workspace: string,
   path: string,
 ): Promise<{ content: Buffer; version: string; modifiedAt: number }> {
-  return withParent(workspace, await resolveWorkspaceFileParent(workspace, path), false, async (io) => {
+  return withWorkspaceFileParent(workspace, await resolveWorkspaceFileParent(workspace, path), false, async (io) => {
     const fd = io.open(io.name, constants.O_RDONLY | constants.O_NONBLOCK);
     try {
       const info = await statFd(fd);
@@ -263,7 +285,7 @@ export async function uploadWorkspaceFile(
   const bytes = Buffer.from(content);
   const version = workspaceContentVersion(bytes);
   return runWorkspaceUpload(resolve(workspace, path), options, version, () =>
-    withParent(workspace, path, true, async (io) => {
+    withWorkspaceFileParent(workspace, path, true, async (io) => {
       options.signal?.throwIfAborted();
       if (!options.overwrite) {
         await beforeCommit?.();
@@ -365,7 +387,7 @@ export async function uploadWorkspaceFileExclusive(
   beforeOpen?: () => Promise<void>,
 ): Promise<void> {
   // 旧公开接口只承诺排他创建和路径隔离，不继承新增编辑原语的容量、版本或重试策略。
-  await withParent(workspace, path, true, async (io) => {
+  await withWorkspaceFileParent(workspace, path, true, async (io) => {
     await beforeOpen?.();
     const fd = io.open(io.name, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL);
     try {

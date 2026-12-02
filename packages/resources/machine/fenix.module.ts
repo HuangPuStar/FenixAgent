@@ -64,6 +64,20 @@ export const moduleManifest = {
   envDefinitions: [
     {
       moduleId: "machine",
+      key: "RCS_FILE_TRANSFER_S3_BUCKET",
+      schema: z
+        .string()
+        .min(3)
+        .max(63)
+        .regex(/^[a-z0-9][a-z0-9-]*[a-z0-9]$/)
+        .default("fenix-transfers"),
+      defaultValue: "fenix-transfers",
+      secret: false,
+      restartRequired: true,
+      description: "workspace 大文件中转的私有临时桶；主栈默认创建 fenix-transfers，整桶对象 1 天过期。",
+    },
+    {
+      moduleId: "machine",
       key: "ONLYOFFICE_PUBLIC_URL",
       schema: z.string().default(""),
       defaultValue: "",

@@ -75,6 +75,15 @@ export function buildModuleConfigs(env: ServerEnv, config: AppConfig): Readonly<
       defaultMachineId: config.defaultMachineId,
       fileWsIdentityStrict: config.fileWsIdentityStrict,
       fileEventsMaxClients: config.fileEventsMaxClients,
+      fileTransfer: env.RCS_S3_ENDPOINT
+        ? {
+            endpoint: env.RCS_S3_ENDPOINT.replace(/\/$/, ""),
+            accessKeyId: env.RCS_S3_ACCESS_KEY_ID,
+            secretAccessKey: env.RCS_S3_SECRET_ACCESS_KEY,
+            region: env.RCS_S3_REGION,
+            bucket: readDeclaredEnv<string>(env, "RCS_FILE_TRANSFER_S3_BUCKET"),
+          }
+        : undefined,
       fileEditing:
         parseMachineEditingConfig({
           publicUrl: readDeclaredEnv<string | undefined>(env, "ONLYOFFICE_PUBLIC_URL"),

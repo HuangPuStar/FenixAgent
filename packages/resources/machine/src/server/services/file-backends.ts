@@ -3,6 +3,13 @@
 import { Readable } from "node:stream";
 import type { FileOpOptions } from "../transport/file-ws-requests";
 import { assertVersionMatch } from "./file-preconditions";
+import type {
+  FileExportParams,
+  FileExportResult,
+  FileImportParams,
+  FileImportResult,
+  FileTransferOptions,
+} from "./file-transfer-types";
 import {
   type FileReadOptions,
   type FileUploadOptions,
@@ -31,6 +38,7 @@ import {
   remoteWriteFile,
   remoteZip,
 } from "./remote-file-service";
+import { assertRemoteTransferCapability, remoteExportFile, remoteImportFile } from "./remote-file-transfer";
 import { type FileEntry, shouldHideEntry, shouldHidePath } from "./workspace-fs";
 
 export { setLocalUploadBeforeWriteHookForTest } from "./local-file-backend";
@@ -39,6 +47,12 @@ export { setLocalUploadBeforeWriteHookForTest } from "./local-file-backend";
 export interface BackEnd {
   /** 能力上限显式声明（§2.4 能力不对称条款）；W8b 实施检查 */
   readonly uploadMaxBytes: number;
+  /** 在签发上传 URL 前验证执行端具备流式搬运能力。 */
+  assertFileTransfer(): Promise<void>;
+  /** 从经服务端核验的临时对象安全导入单个新文件。 */
+  importFile(envId: string, params: FileImportParams, options?: FileTransferOptions): Promise<FileImportResult>;
+  /** 把安全打开的工作区文件流式导出到临时对象。 */
+  exportFile(envId: string, params: FileExportParams, options?: FileTransferOptions): Promise<FileExportResult>;
   tree(envId: string, path?: string, connectionWaitDeadline?: number): Promise<TreeResult>;
   list(envId: string, path: string): Promise<FileEntry[]>;
   read(envId: string, path: string, mode: ReadMode, options?: FileReadOptions): Promise<ReadResult>;
@@ -55,6 +69,19 @@ export interface BackEnd {
 class RemoteBackend implements BackEnd {
   readonly uploadMaxBytes = REMOTE_UPLOAD_MAX_BYTES;
   constructor(private machineId: string) {}
+
+  /** 能力与当前连接绑定，不能沿用已断开节点的声明。 */
+  async assertFileTransfer(): Promise<void> {
+    assertRemoteTransferCapability(this.machineId);
+  }
+  /** 导入下发复用既有 file_op 生命周期。 */
+  async importFile(envId: string, params: FileImportParams, options?: FileTransferOptions): Promise<FileImportResult> {
+    return remoteImportFile(this.machineId, envId, params, options);
+  }
+  /** 导出下发复用既有 file_op 生命周期。 */
+  async exportFile(envId: string, params: FileExportParams, options?: FileTransferOptions): Promise<FileExportResult> {
+    return remoteExportFile(this.machineId, envId, params, options);
+  }
 
   /** options → file_op 帧参数（opId/actorId/source 透传，§7.2 / P2-18）；ifMatch 不
    *  进帧（机器端执行点无版本概念），比对在服务端经 remoteStat 完成 */

@@ -214,10 +214,20 @@ apply_dep_runtime_env() {
 # 校验将要启动的全部项目（主服务 + 已启用依赖）；返回 1 表示有未填写的必填项（报告写到 stderr）。
 # 基础服务（postgres / redis）内联在主服务编排里，随 PROJECT 一并校验。
 validate_required_env() {
-    local name
+    local name key value
     MISSING_REQUIRED=0
     REQUIRED_REPORT=""
     check_compose_requirements "主服务 docker/main/docker-compose.yml" "$TOP_COMPOSE" "$SCRIPT_DIR/main"
+    # OSS 的空插值允许旧部署 ps/logs/down 与单起 postgres；只有实际启动主栈才强制要求这组新配置。
+    if grep -qE '^[[:space:]]+oss:$' "$TOP_COMPOSE"; then
+        for key in OSS_ROOT_ACCESS_KEY OSS_ROOT_SECRET_KEY RCS_S3_ENDPOINT RCS_S3_ACCESS_KEY_ID RCS_S3_SECRET_ACCESS_KEY RCS_BASE_URL; do
+            value="${!key:-}"
+            [[ -n "$value" ]] || value="$(env_file_value "$SCRIPT_DIR/main/.env" "$key" || true)"
+            [[ -z "$value" ]] || continue
+            MISSING_REQUIRED=$((MISSING_REQUIRED + 1))
+            REQUIRED_REPORT="${REQUIRED_REPORT}[deploy] 主栈 OSS："$'\n'"    - ${key} → 填在 docker/main/.env（仅 init/validate/up/deploy 校验；OSS 不使用默认生产凭据）"$'\n'
+        done
+    fi
     # 镜像 tag 必须显式提供：compose 的缺省值只服务 down / ps 等不启动容器的命令，
     # 否则发布审查里的旧 tag 会被静默部署（up / deploy 会拉错镜像）。
     if [[ -z "${RCS_IMAGE_TAG:-}" ]]; then

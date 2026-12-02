@@ -1,10 +1,10 @@
 import type { TFunction } from "i18next";
 import { type ChangeEvent, useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { MAX_UPLOAD_BATCH_SIZE_BYTES, MAX_UPLOAD_SIZE_BYTES, uploadFiles as uploadWorkspaceFiles } from "../api/fs";
+import { MAX_UPLOAD_SIZE_BYTES, uploadFiles as uploadWorkspaceFiles } from "../api/fs";
 import { MACHINE_NS } from "../i18n/namespace";
 import { collectDroppedUpload } from "../lib/dropped-files";
-import { getFileOperationErrorMessage } from "../lib/file-operation-errors";
+import { getFileUploadErrorMessage } from "../lib/file-operation-errors";
 import { type FileMutationLock, type FileMutationTask, useFileMutationLock } from "./use-file-mutation-lock";
 
 /**
@@ -16,7 +16,7 @@ import { type FileMutationLock, type FileMutationTask, useFileMutationLock } fro
  * （键的最终所在地 = 包的 owner），调用方不再注入 `t`——旧签名要求调用方传同 NS 的 `t`，
  * 迁包后那是跨包隐式契约。
  */
-const MAX_FILE_UPLOAD_SIZE_LABEL = `${MAX_UPLOAD_SIZE_BYTES / (1024 * 1024)}MB`;
+const MAX_FILE_UPLOAD_SIZE_LABEL = "1GiB";
 
 interface UseFileUploadsOptions {
   envId: string | null;
@@ -38,33 +38,6 @@ function validateFiles(files: File[], t: TFunction<typeof MACHINE_NS>): string |
 
 function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === "AbortError";
-}
-
-interface UploadBatch {
-  files: File[];
-  relativePaths?: string[];
-  size: number;
-}
-
-/** 按总字节数切分，保留 files 与 relativePaths 的索引对应关系。 */
-export function createUploadBatches(files: File[], relativePaths?: string[]): UploadBatch[] {
-  const batches: UploadBatch[] = [];
-  for (let index = 0; index < files.length; index++) {
-    const file = files[index];
-    const last = batches.at(-1);
-    if (!last || (last.size > 0 && last.size + file.size > MAX_UPLOAD_BATCH_SIZE_BYTES)) {
-      batches.push({
-        files: [file],
-        relativePaths: relativePaths ? [relativePaths[index] ?? file.name] : undefined,
-        size: file.size,
-      });
-      continue;
-    }
-    last.files.push(file);
-    last.relativePaths?.push(relativePaths?.[index] ?? file.name);
-    last.size += file.size;
-  }
-  return batches;
 }
 
 /**
@@ -129,45 +102,29 @@ export function useFileUploads({
       setUploading(true);
       setUploadProgress({ percent: 0, saving: false, targetDir: uploadTargetDir });
       try {
-        const batches = createUploadBatches(files, relativePaths);
-        const totalSize = Math.max(
-          1,
-          files.reduce((sum, file) => sum + file.size, 0),
-        );
-        let uploadedSize = 0;
-        for (const batch of batches) {
-          if (controller.signal.aborted) return;
-          setUploadProgress({
-            percent: Math.round((uploadedSize / totalSize) * 100),
-            saving: false,
-            targetDir: uploadTargetDir,
-          });
-          await uploadWorkspaceFiles(envId, batch.files, {
-            targetDir: uploadTargetDir,
-            relativePaths: batch.relativePaths,
-            signal: controller.signal,
-            onProgress: (percent) => {
-              if (uploadControllerRef.current !== controller || controller.signal.aborted) return;
-              const overall = Math.round(((uploadedSize + (batch.size * percent) / 100) / totalSize) * 100);
-              // XHR 只确认浏览器到主服务的字节传输；落盘结果以 HTTP 响应为准。
-              setUploadProgress({ percent: overall, saving: percent === 100, targetDir: uploadTargetDir });
-              onProgress?.(overall);
-            },
-          });
-          uploadedSize += batch.size;
-        }
+        await uploadWorkspaceFiles(envId, files, {
+          targetDir: uploadTargetDir,
+          relativePaths,
+          signal: controller.signal,
+          onProgress: (percent) => {
+            if (uploadControllerRef.current !== controller || controller.signal.aborted) return;
+            setUploadProgress((previous) => ({
+              percent,
+              saving: previous?.saving ?? false,
+              targetDir: uploadTargetDir,
+            }));
+            onProgress?.(percent);
+          },
+          onSaving: (saving) => {
+            if (uploadControllerRef.current !== controller || controller.signal.aborted) return;
+            setUploadProgress((previous) => ({ percent: previous?.percent ?? 0, saving, targetDir: uploadTargetDir }));
+          },
+        });
         if (mutationLock.isCurrent(task)) onUploaded();
       } catch (error) {
         if (controller.signal.aborted || isAbortError(error)) return;
-        // 上屏的失败原因取服务端 message（`uploadWorkspaceFiles` 抛的 `ApiError.message` 即错误信封原文），
-        // 只有 `path_conflict` 这类稳定码换成字典文案、message 为空时才退回 `fileTree.uploadFailed`；
-        // 「部分文件可能已上传、确切数量未知」这句必须继续跟在失败原因后面。
         console.error("Workspace upload failed:", error);
-        onError(
-          t("fileTree.uploadPartialIndeterminate", {
-            message: getFileOperationErrorMessage(error, t, t("fileTree.uploadFailed")),
-          }),
-        );
+        onError(getFileUploadErrorMessage(error, t));
         if (envIdRef.current === envId) onUploaded();
       } finally {
         if (uploadControllerRef.current === controller) {

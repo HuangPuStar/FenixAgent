@@ -11,11 +11,17 @@
 // 文案断言取包内英文字典的译文，字典缺失时回落 key，两种状态下都能发现回归。
 
 import { describe, expect, test } from "bun:test";
+import { Window } from "happy-dom";
 import { createInstance } from "i18next";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
 import ReactDOMServer from "react-dom/server";
+import { I18nextProvider } from "react-i18next";
 import { initReactI18next } from "react-i18next/initReactI18next";
+import { FilePickerPanel } from "../chat/shell/FilePickerPanel";
 import en from "../i18n/locales/en/uiComponents.json";
 import { UI_COMPONENTS_NS } from "../i18n/namespace";
+import { initializeHappyDomWindow } from "../testing";
 
 const i18n = createInstance();
 void i18n.use(initReactI18next).init({
@@ -102,4 +108,140 @@ describe("FilePickerPanel", () => {
     );
     expect(html).toContain("custom-panel");
   });
+});
+
+// 文件选择器应接受多个合计超过旧预算的附件，仅拒绝单文件超过 1GiB。
+test("选择器接受 1GiB 附件且无合计大小门槛", async () => {
+  const win = initializeHappyDomWindow(new Window());
+  const globals = globalThis as Record<string, unknown>;
+  const values = {
+    window: win,
+    document: win.document,
+    navigator: win.navigator,
+    HTMLElement: win.HTMLElement,
+    customElements: win.customElements,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  const originals = new Map(Object.keys(values).map((key) => [key, globals[key]]));
+  Object.assign(globals, values);
+  const host = win.document.createElement("div");
+  const root = createRoot(host as unknown as HTMLElement);
+  const uploads: string[][] = [];
+  try {
+    await act(async () => {
+      root.render(
+        <I18nextProvider i18n={i18n}>
+          <FilePickerPanel
+            listDir={async () => ({ entries: [] })}
+            uploadFiles={async (files) => {
+              uploads.push(files.map((file) => file.name));
+              return { files: files.map((file) => ({ name: file.name, path: `user/${file.name}`, size: file.size })) };
+            }}
+            onSelect={() => {}}
+            onClose={() => {}}
+          />
+        </I18nextProvider>,
+      );
+    });
+    const input = host.querySelector('input[type="file"]');
+    if (!input) throw new Error("Missing file input");
+    Object.defineProperty(input, "files", {
+      configurable: true,
+      value: [
+        { name: "a.bin", size: 1024 * 1024 * 1024 },
+        { name: "b.bin", size: 1024 * 1024 * 1024 },
+      ],
+    });
+    await act(async () => {
+      input.dispatchEvent(new win.Event("change", { bubbles: true }));
+    });
+    expect(uploads).toEqual([["a.bin", "b.bin"]]);
+    Object.defineProperty(input, "files", {
+      configurable: true,
+      value: [{ name: "over.bin", size: 1024 * 1024 * 1024 + 1 }],
+    });
+    await act(async () => {
+      input.dispatchEvent(new win.Event("change", { bubbles: true }));
+    });
+    expect(uploads).toHaveLength(1);
+    expect(host.textContent).toContain("1GiB");
+  } finally {
+    act(() => root.unmount());
+    for (const [key, value] of originals) {
+      if (value === undefined) delete globals[key];
+      else globals[key] = value;
+    }
+  }
+});
+
+// 选择器必须保留部分成功与未知落盘结果，不能只显示冲突码对应的改名提示。
+test.each([false, true])("选择器显示部分结果并区分未知落盘 %s", async (uncertain) => {
+  const win = initializeHappyDomWindow(new Window());
+  const globals = globalThis as Record<string, unknown>;
+  const values = {
+    window: win,
+    document: win.document,
+    navigator: win.navigator,
+    HTMLElement: win.HTMLElement,
+    customElements: win.customElements,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  const originals = new Map(Object.keys(values).map((key) => [key, globals[key]]));
+  Object.assign(globals, values);
+  const host = win.document.createElement("div");
+  const root = createRoot(host as unknown as HTMLElement);
+  try {
+    await act(async () => {
+      root.render(
+        <I18nextProvider i18n={i18n}>
+          <FilePickerPanel
+            listDir={async () => ({ entries: [] })}
+            uploadFiles={async () => {
+              throw Object.assign(new Error("upload request failed"), {
+                code: uncertain ? "NETWORK_ERROR" : "path_conflict",
+                data: {
+                  completedFiles: [{ name: "a.txt", path: "user/a.txt", size: 1 }],
+                  ...(uncertain ? { uncertainFile: "user/b.bin" } : { failedFile: "user/b.bin" }),
+                  remainingFiles: ["user/c.txt"],
+                },
+              });
+            }}
+            onSelect={() => {}}
+            onClose={() => {}}
+          />
+        </I18nextProvider>,
+      );
+    });
+    const input = host.querySelector('input[type="file"]');
+    if (!input) throw new Error("Missing file input");
+    Object.defineProperty(input, "files", {
+      value: [
+        { name: "a.txt", size: 1 },
+        { name: "b.bin", size: 2 },
+        { name: "c.txt", size: 1 },
+      ],
+    });
+    await act(async () => {
+      input.dispatchEvent(new win.Event("change", { bubbles: true }));
+    });
+    const message = host.textContent ?? "";
+    expect(message).toContain("user/b.bin");
+    expect(message).toContain("1 not attempted");
+    if (uncertain) {
+      expect(message).toContain("result is unknown");
+      expect(message).toContain("Confirmed uploaded 1 file(s)");
+      expect(message).toContain("Refresh");
+      expect(message).not.toContain("Failed file");
+    } else {
+      expect(message).toContain("Rename");
+      expect(message).toContain("Uploaded 1 file(s)");
+      expect(message).not.toContain("result is unknown");
+    }
+  } finally {
+    act(() => root.unmount());
+    for (const [key, value] of originals) {
+      if (value === undefined) delete globals[key];
+      else globals[key] = value;
+    }
+  }
 });

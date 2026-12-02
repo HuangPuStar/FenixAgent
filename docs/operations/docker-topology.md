@@ -1,5 +1,7 @@
 # Docker 编排体系
 
+主栈 `oss` / `oss-init` 恒随根开发与 main 编排启动，使用独立的 RustFS 1.0.1 实例；首版只创建私有 `fenix-transfers` 临时桶，不接管 Workflow / RAGFlow 的对象存储。`oss` 健康且初始化成功后才启动 RCS，凭据、HTTPS 入口、CORS 与一天过期配置见[文件中转 OSS](./file-transfer-oss.md)。主栈服务名 `oss` / `oss-init` 同样属于 `fenix-server` 保留名，不新增 feature/profile。
+
 > **本文是 FenixAgent Docker 编排实现（目录契约自检、组合机制细则、feature 开关键表、env 规范、启动脚本用法、交付面）的权威文档**；
 > 部署结构、方式与拓扑见 [Docker 部署架构与拓扑](../arch/26-deployment-topology.md)。
 > 旧体系（`docker/prod/README.md`、`deploy/compose/README.md`、`docs/operations/deployment.md` §2.2–2.4 的描述）
@@ -56,7 +58,7 @@
 | dev / prod 分离 | 两份文件同项目名 `fenix`、同网络 `fenix-server`，**二选一运行**；生产入口是 `./docker/deploy.sh`（操作 docker/main 那份），dev 用根文件的裸 `docker compose` 命令 |
 | 镜像 | 第三方依赖固定版本、写在 compose；主服务 `rcs` 的 tag 由生产 env 的 `RCS_IMAGE_TAG` 显式提供（CI `sha-<commit>`），dev 根编排固定 `main` 滚动 tag；发布只更新生产 tag（§4.2） |
 | 网络 | 两层：依赖各自的**项目内网络** + 唯一的**主服务网络 `fenix-server`**（只让必要服务接入，§3） |
-| 基础服务 | `postgres`（必需）+ `redis`（`FENIX_FEATURE_REDIS`）：**内联在主服务编排里**，dev 与生产各一份（数据落各自目录），不再有 `docker/common/`；其余依赖（MySQL / 对象存储等）由**每个组件自带实例**、互不影响（§5） |
+| 基础服务 | `postgres` / `oss` / `oss-init`（恒启动）+ `redis`（`FENIX_FEATURE_REDIS`）：**内联在主服务编排里**，dev 与生产各一份（数据落各自目录），不再有 `docker/common/`；其余依赖（MySQL / 对象存储等）由**每个组件自带实例**、互不影响（§5） |
 | feature 开关 | 配置文件 `docker/deploy.env` 驱动；一个开关对应一个依赖目录（即“sub 插件 docker”），另有主服务编排里的可选服务开关（只有 `REDIS`） |
 | 一键启动 | `./docker/deploy.sh up`：任意机器，只需要 docker + bash + 一份配置 |
 | env 规范 | **每份编排的 env 就是它自己目录下的 `.env`**（主服务：生产 `docker/main/.env`、dev 仓库根 `.env`），模板 `.env.example` 与它同目录；文件内按「必需 → 可调 → 默认」三段排序；主服务自己的部署键与基础服务凭据在主服务 env，各依赖自带实例的凭据在该目录 `.env`（§8） |
@@ -117,11 +119,11 @@
 | 层 | 网络 | 成员 | 可见性 |
 | --- | --- | --- | --- |
 | ① 项目内层 | 各 compose 项目的默认网络（Compose 自动创建，随项目名隔离） | 项目声明的全部服务 | 仅同项目内的服务互相可见 |
-| ② 主服务层 | `fenix-server`（具名网络，主服务项目创建） | 主服务 `rcs`、主服务自带的 `postgres` / `redis`、各依赖中**需要与主服务互通**的服务 | 网络内全部容器互相可见（跨项目） |
+| ② 主服务层 | `fenix-server`（具名网络，主服务项目创建） | 主服务 `rcs`、主服务自带的 `postgres` / `redis` / `oss` / `oss-init`、各依赖中**需要与主服务互通**的服务 | 网络内全部容器互相可见（跨项目） |
 
 成员判定标准（唯一）：**这个服务是否需要与主服务（或需要访问主服务的执行节点）直接通信。**
 
-- 必须接入 ②：`rcs`；主服务自带的两个基础服务 `postgres` / `redis`（它们的服务名是 `fenix-server` 上的跨项目 DNS 名）；
+- 必须接入 ②：`rcs`；主服务自带的基础服务与 job `postgres` / `redis` / `oss` / `oss-init`（它们的服务名是 `fenix-server` 上的跨项目 DNS 名）；
   依赖的对外出口服务——RAGFlow 的 API 服务与同栈的 `gotenberg`、`litellm`、`hindsight`、`npm-registry`、`agent-sites`、
   平台观测入口 `otel-collector`（应用 OTLP 接收）和 `openobserve`（Collector 的存储出口，应用不直连）、
   观测服务 `peri-fuse`（上报方是 Agent 进程：本地执行在 `rcs` 容器内、沙箱节点在各自容器内，按服务名直连它）、
@@ -146,14 +148,14 @@
 5. ② 由主服务项目定义并创建；依赖项目只引用。`up` 先起主项目的 `postgres` 创建网络，再起依赖（观测依赖可在 rcs 前启动，见 §9）。
 6. 需要宿主直连的入口（调试端口、管理 UI）用端口发布表达，不通过网络表达。
 7. **同名歧义**：一个容器同时挂在 ① 与 ② 上时，若两边都有同名服务，Docker 的容器 DNS 没有优先级约定（两个网络各自的
-   记录都会被返回，取哪条取决于返回顺序）。所以：**`fenix-server` 上的保留名只有 `postgres` 与 `redis`**
+   记录都会被返回，取哪条取决于返回顺序）。所以：**`fenix-server` 上的保留名包括 `postgres`、`redis`、`oss` 与 `oss-init`**
    （由内联它们的主服务编排声明：dev 是仓库根 `docker-compose.yml`、生产是 `docker/main/docker-compose.yml`），
-   依赖栈不得在自己的项目网络里占用这两个名字。规则是「**同一个服务名不得同时出现在 ① 与 ② 上**」，
+   依赖栈不得在自己的项目网络里占用这些名字。规则是「**同一个服务名不得同时出现在 ① 与 ② 上**」，
    而不是某些名字本身被禁止：
    - `mysql` / `rustfs` **不是保留名**。`docker/workflow/` 的实例就叫 `mysql` / `rustfs`，它们只在项目默认网络内、
      从不出现在 `fenix-server` 上，因此与主服务的 `postgres` / `redis` 不构成冲突。
    - `docker/ragflow/` 的栈内实例一律带前缀（`ragflow-mysql` / `ragflow-redis` / `ragflow-rustfs`）：它是同时挂在
-     两张网上的那一个（出口 `ragflow`），带前缀既避开两个保留名，也避开与后续组件同名。
+     两张网上的那一个（出口 `ragflow`），带前缀既避开主栈保留名，也避开与后续组件同名。
 
 ## 4. 主服务编排（dev：仓库根 `docker-compose.yml`；生产：`docker/main/docker-compose.yml`）
 
@@ -198,7 +200,7 @@ services:
   `docker/<依赖>/` 下的只读配置文件（`../ragflow/infinity_conf.toml`、`../opensandbox-cluster/frps.toml`），
   因为 dev 编排本来就只在仓库内使用、不随交付面外发。用过 `include` 的编排需要注意它需要 Compose ≥ 2.20.0，
   且被包含文件的相对路径**相对其自身目录**解析（Docker 官方语义）；脚本启动前检查 Compose 版本。
-- 保留名只有 `postgres` / `redis`（§3 规则 7）：它们由本文件声明，依赖栈不得在 `fenix-server` 上同名。
+- 保留名包括 `postgres` / `redis` / `oss` / `oss-init`（§3 规则 7）：它们由本文件声明，依赖栈不得在 `fenix-server` 上同名。
 
 ### 4.2 dev / prod 分离机制
 
@@ -254,14 +256,14 @@ services:
 - **`redis` 的消费方只有 `rcs`**；两个依赖栈各自的缓存实例留在它们自己的项目里（见下）。
 
 **其余依赖由每个组件自带实例，互不影响**：库 / 桶 / 缓存都随该目录的 compose 启动、只在该目录的网络内被访问，
-一个栈的口令轮换、库空间占用与版本升级都不会外溢到别的组件。因此不再有「共享实例」这类东西，也没有与之配套的
+一个栈的口令轮换、库空间占用与版本升级都不会外溢到别的组件。这些组件不共用实例，也没有与之配套的
 `FENIX_FEATURE_S3` / `FENIX_FEATURE_MYSQL` 开关，也没有跨项目等待（§6）。
 - **对象存储**：仓库里只有一套 S3 实现（RustFS，团队现网实现、S3 协议兼容），**不引入 MinIO**——两者都提供
   9000/9001 端口与同名 SDK 协议，同时存在只会让「用哪套」变成部署环境的隐性问题。RustFS 服务端 9000、控制台 9001；
   健康检查用 `curl -f http://localhost:9000/health`（本机已实测 200，`/health/ready`、`/health/live` 同样可用）。
-  现有两份实例：`docker/workflow/` 的 `rustfs`（服务名就叫 `rustfs`）与 `docker/ragflow/` 的 `ragflow-rustfs`
+  另两份组件自有实例：`docker/workflow/` 的 `rustfs`（服务名就叫 `rustfs`）与 `docker/ragflow/` 的 `ragflow-rustfs`
   （带前缀，避开 `rustfs` 与后续组件同名）。两栈原先自带的 MinIO 都已在改造中删除（栈内 `mc` 初始化随之退场，
-  建桶改由各自的一次性 `s3-init` 承担，见 §6）；现有实例都**只在本项目网络内**——不接 `fenix-server`、不发布宿主端口，
+  建桶改由各自的一次性 `s3-init` 承担，见 §6）；这两份实例都**只在本项目网络内**——不接 `fenix-server`、不发布宿主端口，
   因此不构成保留名冲突（§3 规则 7）。
 - **`docker/ragflow/` 的对象存储为什么自带（理由与边界要照抄）**：栈内服务 `ragflow-rustfs`（`rustfs/rustfs:1.0.1`）
   只在 `ragflow-net`、不接 `fenix-server`、不发布宿主端口、服务名带 `ragflow-` 前缀（与栈内 `ragflow-redis` 同一处置）。
@@ -277,12 +279,13 @@ services:
 
 ### 5.1 实例归属与保留名
 
-**保留名只有 `postgres` / `redis`**（主服务编排声明的两个基础服务，§3 规则 7）；`mysql` / `rustfs` **不再是保留名**：
+**保留名包括 `postgres` / `redis` / `oss` / `oss-init`**（主服务编排声明的基础服务与初始化 job，§3 规则 7）；`mysql` / `rustfs` **不再是保留名**：
 它们现在只存在于各依赖自己的 Compose 项目里，从不出现在 `fenix-server` 上。逐项归属如下：
 
 | 实例 | 归属 | 容器内地址（宿主端口） | 消费方 | 数据落点 |
 | --- | --- | --- | --- | --- |
 | `postgres` | 主服务编排，恒启动 | `postgres:5432`（`POSTGRES_PORT`，回环） | `rcs`（`DATABASE_URL`，库 `rcs`） | `docker/main/data/postgres`（dev 形态另有一份：仓库根 `./data/postgres`） |
+| `oss` | 主服务编排，恒启动 | `oss:9000`（`OSS_HTTP_PORT` 缺省 19000，仅回环；对外经 HTTPS） | Machine 文件中转，私有 `fenix-transfers` 桶，由 `oss-init` 初始化；未来业务按 owner 分桶 | `docker/main/data/oss`（dev 为仓库根 `./data/oss`） |
 | `redis` | 主服务编排，`FENIX_FEATURE_REDIS` | `redis:6379`（不发布宿主端口） | 只有 `rcs`（`RCS_REDIS_URL`）；未启用时缓存回退进程内 Map、Y.Doc 快照不持久化 | `docker/main/data/redis`（dev 形态另有一份：仓库根 `./data/redis`） |
 | `litellm-postgres` | `docker/litellm/`，随该目录启动 | `litellm-postgres:5432` | 同目录的 `litellm`（库 `litellm`、角色 `litellm`，由镜像的 `POSTGRES_USER` / `POSTGRES_DB` 首启建好） | `docker/litellm/data/postgres` |
 | `ragflow-mysql` | `docker/ragflow/`，随该目录启动 | `ragflow-mysql:3306` | 同目录的 `ragflow`（库 `rag_flow`、账号 `ragflow`，由镜像的 `MYSQL_DATABASE` / `MYSQL_USER` 首启建好） | `docker/ragflow/data/mysql` |
@@ -315,7 +318,7 @@ services:
    因此文件内的相对路径相对自身目录解析，语义稳定；跨文件叠加会让相对路径基准变成第一个 `-f` 文件的目录，
    这是本体系明确排除的用法。
 3. **网络按 §3 分层**：需要与主服务互通的服务接入 `fenix-server`（`external: true`），且服务名必须全局唯一
-   （保留名只有 `postgres` / `redis`）；项目内部的辅助服务（数据库、缓存、对象存储、消息队列等）**不声明
+   （保留名包括 `postgres` / `redis` / `oss` / `oss-init`）；项目内部的辅助服务（数据库、缓存、对象存储、消息队列等）**不声明
    `networks`**，留在项目默认网络——自带实例正因为留在这里，才可以继续用 `mysql` / `rustfs` 这样的通用名（§3 规则 7）。
 4. 宿主端口只绑回环（`127.0.0.1:<port>:<port>`）或不发布；站点等对外入口一律经主服务反向代理暴露，
    不直接发布依赖服务的宿主端口。
@@ -823,8 +826,8 @@ docker compose up -d
 
 ### 硬约束（评审与实施时逐条核对）
 
-1. 主服务编排（`docker/main/` 与 dev 根文件）是主服务与基础服务（`postgres` / `redis`）的唯一归属，
-   **这两个名字在 `fenix-server` 上是保留名**；`mysql` / `rustfs` 不再是保留名（见 §5.1 / §3 规则 7）。
+1. 主服务编排（`docker/main/` 与 dev 根文件）是主服务与基础服务（`postgres` / `redis` / `oss` / `oss-init`）的唯一归属，
+   **这些名字在 `fenix-server` 上是保留名**；`mysql` / `rustfs` 不再是保留名（见 §5.1 / §3 规则 7）。
    依赖目录可以有同名的服务，但一律**不得接入 `fenix-server`**（同名会造成解析歧义）——`docker/workflow/` 的
    `mysql` / `rustfs` 就是这种形态。要接入 `fenix-server` 的实例必须换名（`docker/litellm/` 的 `litellm-postgres`、
    `docker/ragflow/` 的 `ragflow-mysql` / `ragflow-rustfs`），并同时避开 `postgres` / `redis` 与后续可能出现的同名组件。
@@ -880,7 +883,7 @@ docker compose up -d
 4. **配置文件用 `KEY=VALUE`（`docker/deploy.env`）而非 YAML/JSON**：目标机零解析依赖，与 Compose 插值同源；
    脚本刻意不用 `source` 读取，避免 `$` / 反引号被展开改写密钥。
 5. **对象存储用 RustFS、不用 MinIO**：RustFS 是团队现网实现，两者协议与端口重合，并存只会让「用哪套」变成
-   部署环境的隐性问题。仓库里有**两套 RustFS 实例**，各归各栈：`docker/workflow/` 的 `rustfs`（固定桶
+   部署环境的隐性问题。仓库里有**三套 RustFS 实例**：主栈 `oss`（私有临时传输桶）与两个组件自有实例：`docker/workflow/` 的 `rustfs`（固定桶
    `opencoze` / `milvus`，由它的 `s3-init` 建，只在项目默认网络）与 `docker/ragflow/` 的 `ragflow-rustfs`
    （同一个 `rustfs/rustfs:1.0.1` 镜像、多桶布局，桶按 `kb_id` / `parent_id` 在运行期自建）——理由与边界见 §5。
    2026-10-08 那轮「收敛到共享 `rustfs`」已随 `docker/common/` 一起退役（2026-10-16）。仓库里因此只有一套 S3

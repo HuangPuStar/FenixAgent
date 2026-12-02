@@ -231,7 +231,7 @@ test("下载独立可执行文件并在无 Bun、Node 的 PATH 下连接平台",
     expect(await registered.promise).toEqual({
       type: "register",
       machine_id: machine.id,
-      capabilities: { uploadOverwrite: true, contentVersion: true },
+      capabilities: { uploadOverwrite: true, contentVersion: true, s3Transfer: true },
     });
     expect(machineRegistration).toMatchObject({ type: "register", machine_id: machine.id, protocol_version: 2 });
     expect(await fileOperation("upload", { files: [{ name: "document.bin", content: "" }] })).toMatchObject({
