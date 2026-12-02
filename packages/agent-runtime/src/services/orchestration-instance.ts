@@ -405,6 +405,7 @@ async function buildAgentLaunchSpecForCore(
     // langfuse trace 的 user 维度：与 USER_META_USER_ID 同源（environment 属主优先），
     // peri 的 langfuse tracer 经 LANGFUSE_USER_ID 写入 TraceBody.user_id（动态，按实例注入）
     LANGFUSE_USER_ID: env.userId ?? target.userId,
+    LANGFUSE_METADATA: JSON.stringify({ agent_config_id: env.agentConfigId ?? "" }),
   };
   // 请求者上下文允许覆盖；运行环境身份始终取服务端记录，避免站点归属被调用方改写。
   const mergedExtraEnv = {

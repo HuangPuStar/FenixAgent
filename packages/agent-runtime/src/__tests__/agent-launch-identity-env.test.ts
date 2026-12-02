@@ -98,6 +98,7 @@ describe("Agent 启动身份环境变量", () => {
     expect(launchedSpec?.env).toMatchObject({
       AGENT_CONFIG_ID: "agent-identity",
       ENVIRONMENT_ID: "env-identity",
+      LANGFUSE_METADATA: '{"agent_config_id":"agent-identity"}',
     });
   });
 
@@ -113,6 +114,7 @@ describe("Agent 启动身份环境变量", () => {
       AGENT_CONFIG_ID: "agent-identity",
       ENVIRONMENT_ID: "env-identity",
       USER_META_USER_ID: "request-user",
+      LANGFUSE_METADATA: '{"agent_config_id":"agent-identity"}',
     });
   });
 
@@ -123,6 +125,27 @@ describe("Agent 启动身份环境变量", () => {
       AGENT_CONFIG_ID: "agent-other",
     });
 
-    expect(launchedSpec?.env).toMatchObject({ AGENT_CONFIG_ID: "", ENVIRONMENT_ID: "env-identity" });
+    expect(launchedSpec?.env).toMatchObject({
+      AGENT_CONFIG_ID: "",
+      ENVIRONMENT_ID: "env-identity",
+      LANGFUSE_METADATA: '{"agent_config_id":""}',
+    });
+  });
+
+  // 配置 ID 中的特殊字符必须按 JSON 转义，保证 Agent 能正确解析观测元数据。
+  test("Langfuse 元数据正确序列化配置 ID", async () => {
+    agentConfigId = 'agent-"quoted"\\path';
+    await spawnInstanceViaCore({ environmentId: environment.id, userId: "user-owner" }, "instance-1", "local-default");
+
+    expect(launchedSpec?.env?.LANGFUSE_METADATA).toBe('{"agent_config_id":"agent-\\"quoted\\"\\\\path"}');
+  });
+
+  // 观测元数据与现有观测变量保持相同的调用方覆盖语义。
+  test("extraEnv 可以覆盖 Langfuse 元数据", async () => {
+    await spawnInstanceViaCore({ environmentId: environment.id, userId: "user-owner" }, "instance-1", "local-default", {
+      LANGFUSE_METADATA: '{"agent_config_id":"agent-identity","source":"workflow"}',
+    });
+
+    expect(launchedSpec?.env?.LANGFUSE_METADATA).toBe('{"agent_config_id":"agent-identity","source":"workflow"}');
   });
 });
