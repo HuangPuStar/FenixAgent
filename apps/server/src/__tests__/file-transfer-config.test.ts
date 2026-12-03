@@ -60,13 +60,30 @@ test("完整配置投影至 Machine 并保留默认与自定义桶名", async ()
   });
 });
 
-// 签名入口不得携带用户信息、query 或对象路径，防止签名错位及凭据泄漏。
-test("拒绝无效的公开 S3 入口和桶名", async () => {
+// 内网可以使用 HTTP 域名或 IP，签名入口仍完整穿过宿主装配与 Machine 配置校验。
+test.each([
+  ["http://10.0.0.8:9000", "http://10.0.0.8:9000"],
+  ["http://oss.internal:9000/", "http://oss.internal:9000"],
+  ["http://[fd00::8]:9000", "http://[fd00::8]:9000"],
+])("支持内网 HTTP S3 入口 %s", async (endpoint, expected) => {
+  const projected = await project({ ...connection, RCS_S3_ENDPOINT: endpoint });
+  initializeMachineModuleConfig(projected);
+  expect(getMachineConfig().fileTransfer?.endpoint).toBe(expected);
+});
+
+// HTTP 和 HTTPS 都必须拒绝用户信息、query、fragment 或对象路径，避免签名错位及凭据泄漏。
+test("拒绝无效的 S3 origin 和桶名", async () => {
   for (const endpoint of [
     "ftp://oss.example.test",
+    "ws://oss.internal:9000",
     "https://user:password@oss.example.test",
     "https://oss.example.test/bucket",
     "https://oss.example.test?token=secret",
+    "https://oss.example.test#fragment",
+    "http://user:password@oss.internal:9000",
+    "http://oss.internal:9000/bucket",
+    "http://oss.internal:9000?token=secret",
+    "http://oss.internal:9000#fragment",
   ]) {
     await expect(project({ ...connection, RCS_S3_ENDPOINT: endpoint })).rejects.toThrow();
   }

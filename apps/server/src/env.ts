@@ -151,9 +151,8 @@ const envSchema = databaseConnectionPoolSchema.extend(telemetryEnvSchema.shape).
       .refine((value) => {
         try {
           const url = new URL(value);
-          const localHttp = url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
           return (
-            (url.protocol === "https:" || localHttp) &&
+            ["http:", "https:"].includes(url.protocol) &&
             !url.username &&
             !url.password &&
             !url.search &&
@@ -163,7 +162,7 @@ const envSchema = databaseConnectionPoolSchema.extend(telemetryEnvSchema.shape).
         } catch {
           return false;
         }
-      }, "RCS_S3_ENDPOINT must be an HTTPS origin (loopback HTTP is allowed for development)")
+      }, "RCS_S3_ENDPOINT must be an HTTP or HTTPS origin without credentials, path, query or fragment")
       .optional(),
   ),
   RCS_S3_ACCESS_KEY_ID: z.preprocess((value) => (value === "" ? undefined : value), z.string().min(1).optional()),

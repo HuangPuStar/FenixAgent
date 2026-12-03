@@ -122,7 +122,7 @@ export const HOST_ENV_NOTES: Readonly<Record<string, { readonly description: str
   RCS_REDIS_CLUSTER: { description: "Redis Cluster 取值；设置后优先于单实例模式。" },
   RCS_S3_ENDPOINT: {
     description:
-      "浏览器、主服务与机器均可达的 HTTPS S3 origin；四项 RCS_S3_* 连接配置必须同时提供，纯源码全无配置时禁用大文件中转。",
+      "浏览器、主服务与机器均可达的 HTTP/HTTPS S3 origin，不带用户信息、路径、query 或 fragment；四项 RCS_S3_* 连接配置必须同时提供，纯源码全无配置时禁用大文件中转。",
   },
   RCS_S3_ACCESS_KEY_ID: {
     description: "S3 应用访问 key；仅授权临时桶 workspace 前缀的 GetObject 和 PutObject。",

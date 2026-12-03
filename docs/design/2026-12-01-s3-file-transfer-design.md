@@ -112,13 +112,13 @@ OSS（main 编排中的 oss / RustFS）
 2. `oss-init` 是同一编排中的一次性幂等初始化服务，复用仓库已有初始化方式，负责等待健康、创建私有传输桶、设置 CORS 与生命周期；重复部署不清空桶或用户对象。
 3. `rcs.depends_on` 保留 PostgreSQL 依赖，增加 OSS 健康与初始化成功条件。OSS 不设置独立 feature profile，也不再新增单独的传输服务 Compose。
 4. 仓库根开发 Compose 同步提供同名服务与依赖，数据落自己的 `./data/oss`，保证开发/生产结构一致；真实数据仍按两套编排隔离。
-5. 初始化与健康检查使用容器内地址 `http://oss:9000`；应用生成签名 URL 使用浏览器与机器均可访问的公开 HTTPS endpoint，签名后不改 hostname。管理控制台仅按既有运维方式提供受限入口。
+5. 初始化与健康检查使用容器内地址 `http://oss:9000`；应用生成签名 URL 使用浏览器、主服务与机器均可访问的 HTTP/HTTPS origin，签名后不改 hostname。管理控制台仅按既有运维方式提供受限入口。
 
 现有部署文档中“主服务只内联 postgres/redis”的规则，实施时按本次用户决定同步更新；不把其他组件的私有对象存储并入主服务实例。
 
 | 配置 | 首版值或规则 |
 | --- | --- |
-| S3 地址 | 一个 HTTPS endpoint，浏览器、主服务和所有机器都可访问；签名后不能替换 hostname |
+| S3 地址 | 一个 HTTP/HTTPS origin，浏览器、主服务和所有机器都可访问；不带用户信息、path、query 或 fragment，签名后不能替换 hostname |
 | 桶 | 首版只创建 `fenix-transfers`，关闭版本控制与对象锁，只存临时对象；后续按用途增加业务桶 |
 | URL 有效期 | 每次签发 15 分钟；不是一次性链接，也不即时撤销已签发 URL |
 | 每段传输总时限 | 10 分钟；失败后由用户重新发起，不后台续传 |
@@ -131,7 +131,7 @@ URL 在每个阶段开始时重新签发，因此浏览器上传与机器下载�
 
 OSS 连接是 RCS 的共享部署配置，声明在宿主 `apps/server/src/env.ts`，通过现有装配投影注入 Machine 配置。首版继续由 Machine adapter 使用 Bun S3Client，不另建通用存储模块：
 
-- `RCS_S3_ENDPOINT`：公开 HTTPS endpoint。
+- `RCS_S3_ENDPOINT`：各端均可达的 HTTP/HTTPS origin，支持内网域名、IP 和端口。
 - `RCS_S3_ACCESS_KEY_ID`：应用接入账号。
 - `RCS_S3_SECRET_ACCESS_KEY`：应用接入密钥。
 - `RCS_S3_REGION`：默认 `us-east-1`。
