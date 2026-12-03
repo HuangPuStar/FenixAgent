@@ -206,6 +206,8 @@ sequenceDiagram
 
 运行时桥接从服务端 Environment 记录向 `launchSpec.env` 注入 `AGENT_CONFIG_ID`（绑定的 Agent 配置 ID）与 `ENVIRONMENT_ID`（Environment ID），本地启动、远端启动与环境刷新共用该入口。这两个身份键不接受 `extraEnv` 覆盖；未绑定 Agent 配置的最小启动路径将 `AGENT_CONFIG_ID` 置为空字符串，消费方应在依赖配置身份的操作前明确校验。引擎继续通过现有配置物化与子进程环境传递这两个键，无需额外继承宿主环境变量。
 
+同一入口按实例注入观测变量 `LANGFUSE_USER_ID` 与 `LANGFUSE_METADATA`，无需声明部署环境变量。`LANGFUSE_METADATA` 是 JSON 字符串，默认内容为 `{"agent_config_id":"<Environment 绑定的 Agent 配置 ID>"}`；未绑定配置时 `agent_config_id` 为空字符串。观测变量沿用现有 `extraEnv` 同名覆盖语义。
+
 `LaunchSpec` 是启动 Agent 实例所需的全部静态信息聚合视图，构建后不可变：
 
 | 内容 | 说明 |
