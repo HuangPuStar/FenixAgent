@@ -10,9 +10,11 @@ deploy.env
 # agent-sites 运行期产物（data 目录已由通用规则忽略）
 docker/agent-sites/public/
 # 编排的 bind 挂载点（运行期数据，不进版本控制）：dev 在仓库根；生产在 docker/main/ 下
-# （data / workspaces 由上面的通用规则忽略，workflow 需要单独一条）
+# （data / workspaces 由通用规则忽略，workflow / oss-data 单独列出）
 /workflow/
 docker/main/workflow/
+/oss-data/
+docker/main/oss-data/
 # workflow 的初始化资产展开目录（assets-init 从 server 镜像展开，可随时重建）
 docker/workflow/assets/
 # OnlyOffice 插件安装产物，源文件归 file-editing 包。

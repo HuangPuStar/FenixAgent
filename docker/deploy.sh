@@ -373,12 +373,12 @@ compose_dep() {
 # 为什么需要：rustfs 镜像以 uid/gid `10001` 运行，且**自身不做 chown**（postgres / mysql 镜像的 entrypoint
 # 会 chown 自己的数据目录，rustfs 不会）。bind 目录由 compose 以 root 创建、或数据由 root 拷贝/rsync 而来时，
 # 容器会以 `[FATAL] Io error: Permission denied (os error 13)` 反复重启，错误信息里看不出是属主问题（实测）。
-# 只处理本次要启动的依赖：`WORKFLOW` → 本栈自带的 docker/workflow/data/rustfs；`RAGFLOW` → 自带的
+# 主栈 OSS 恒启动；其他只处理本次要启动的依赖：`WORKFLOW` → 本栈自带的 docker/workflow/data/rustfs；`RAGFLOW` → 自带的
 # docker/ragflow/data/rustfs（共享实例退役后，对象存储已回到各栈自带，见 docker-topology.md §5）。
 # 只改**顶层目录**属主：rustfs 在挂载点下自建的子项天然归 10001；若数据是在别处以 root 递归拷贝来的，
 # 需 `chown -R`（脚本不替部署方递归改写既有数据，只给命令）。非 root 运行时无法 chown，改为告警提示。
 prepare_data_dirs() {
-    local dirs=() dir current
+    local dirs=("$SCRIPT_DIR/main/oss-data") dir current
     if feature_enabled WORKFLOW; then dirs+=("$SCRIPT_DIR/workflow/data/rustfs"); fi
     if feature_enabled RAGFLOW; then dirs+=("$SCRIPT_DIR/ragflow/data/rustfs"); fi
     [[ ${#dirs[@]} -gt 0 ]] || return 0
@@ -405,8 +405,7 @@ cmd_up() {
             warn "必填项校验未通过（干跑继续）：上面的键在真正启动前必须补齐" ||
             die "启动前校验未通过：见上面的必填项清单"
     fi
-    # 只剩 redis 一个：postgres 恒启动，S3 / MYSQL 两个开关已退役——对它们的依赖改由各组件自带实例
-    # （docker/workflow/、docker/ragflow/）满足，不再需要主服务项目提供共享实例。
+    # postgres / oss 恒启动；独立组件的数据库与对象存储继续由各自编排管理。
     if feature_enabled REDIS; then profiles="--profile redis"; fi
 
     # rustfs 的 bind 目录属主（见 prepare_data_dirs）：缺失/错属主会让容器重启循环，必须在起容器前处理。
@@ -446,6 +445,8 @@ cmd_up() {
 
 cmd_deploy() {
     validate_required_env || die "启动前校验未通过：见上面的必填项清单"
+    # compose run 会启动 rcs 的依赖，必须在迁移首次触发 OSS 之前准备其 bind 目录。
+    if [[ "$DRY_RUN" != "1" ]]; then prepare_data_dirs; fi
     log "1/4 拉取主服务镜像（tag 由 docker/main/.env 的 RCS_IMAGE_TAG 指定）"
     compose_top pull rcs
 
@@ -468,7 +469,7 @@ cmd_deploy() {
 # 主服务数据在 docker/main/ 下（与生产编排同目录）；dev 形态（根编排）的数据在仓库根，不归本脚本管。
 data_dirs() {
     local name
-    printf '%s\n' "$SCRIPT_DIR/main/data" "$SCRIPT_DIR/main/workflow" "$SCRIPT_DIR/main/workspaces"
+    printf '%s\n' "$SCRIPT_DIR/main/data" "$SCRIPT_DIR/main/oss-data" "$SCRIPT_DIR/main/workflow" "$SCRIPT_DIR/main/workspaces"
     for name in $(discover_deps); do
         [[ -d "$SCRIPT_DIR/$name/data" ]] && printf '%s\n' "$SCRIPT_DIR/$name/data"
     done

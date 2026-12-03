@@ -18,6 +18,7 @@ import {
   registerStubResetter,
   resetAllStubs,
 } from "@fenix/platform-sdk/testing";
+import { FILE_TRANSFER_MAX_BYTES, FILE_TRANSFER_TIMEOUT_MS } from "../file-transfer-contract";
 import { setMachineAgentConfigPort } from "./agent-config-port";
 import type { MachineModuleConfig } from "./config";
 import { getMachineConfig } from "./config";
@@ -45,6 +46,8 @@ export function createMachineModuleConfig(overrides: Partial<MachineModuleConfig
   return {
     fileWsIdentityStrict: false,
     fileEventsMaxClients: 200,
+    fileTransferMaxBytes: FILE_TRANSFER_MAX_BYTES,
+    fileTransferTimeoutMs: FILE_TRANSFER_TIMEOUT_MS,
     ...overrides,
   };
 }

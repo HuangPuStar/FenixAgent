@@ -48,8 +48,6 @@ export const IMAGE_COMPRESSION_OPTIONS = {
   fileType: "image/jpeg" as const,
 };
 
-const MAX_UPLOAD_BYTES = 92 * 1024 * 1024;
-
 /** Chat 上传文件的 workspace 目标目录（源 `@/src/api/fs.ts` 的 `CHAT_UPLOAD_DIRECTORY`）。 */
 const CHAT_UPLOAD_DIRECTORY = "user";
 
@@ -96,22 +94,19 @@ export async function processImageFiles(files: File[], compress?: CompressImage)
 }
 
 /**
- * 校验并上传普通附件，返回 workspace 相对路径。
- *
- * 体积校验（单个 / 合计 92 MB）保留在本函数，超限时抛出的 `Error.message` 是源命名空间
- * `components` 下的 i18n key（`chatComposer.fileTooLarge` / `chatComposer.filesTooLarge`），
- * 调用方需按包内前缀翻译为 `chat.components.chatComposer.*`。
+ * 上传普通附件并返回 workspace 相对路径；容量与分批由统一上传端口负责。
  */
 export async function uploadComposerFiles(files: File[], upload: UploadComposerFiles): Promise<FileAttachment[]> {
-  if (files.some((file) => file.size > MAX_UPLOAD_BYTES)) {
-    throw new Error("chatComposer.fileTooLarge");
+  try {
+    const uploaded = await upload(files);
+    return uploaded.map(({ name, path }) => ({ name, path }));
+  } catch (error) {
+    const code = typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
+    if (code === "payload_too_large") throw new Error("chatComposer.fileTooLarge", { cause: error });
+    if (code === "path_conflict" || code === "large_file_overwrite")
+      throw new Error("chatComposer.renameRequired", { cause: error });
+    throw error;
   }
-  if (files.reduce((sum, file) => sum + file.size, 0) > MAX_UPLOAD_BYTES) {
-    throw new Error("chatComposer.filesTooLarge");
-  }
-
-  const uploaded = await upload(files);
-  return uploaded.map(({ name, path }) => ({ name, path }));
 }
 
 /**

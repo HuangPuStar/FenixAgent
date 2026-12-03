@@ -187,6 +187,7 @@ export default defineConfig({
             { text: "总览", link: "/operations/" },
             { text: "部署", link: "/operations/deployment" },
             { text: "Docker 编排体系", link: "/operations/docker-topology" },
+            { text: "文件中转 OSS", link: "/operations/file-transfer-oss" },
             { text: "标准观测", link: "/operations/observability" },
             { text: "Workflow V2 部署", link: "/operations/workflow-deployment" },
             { text: "公共 Git（Forgejo）", link: "/operations/common-git" },

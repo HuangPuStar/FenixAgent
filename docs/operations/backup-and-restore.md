@@ -21,6 +21,7 @@
 | RAGFlow 栈自带的 MySQL（随 `docker/ragflow/` 启停） | bind 目录 `docker/ragflow/data/mysql` | RAGFlow 的知识库元数据（库 `rag_flow`、文档与切片记录） | 该栈没有别的副本：这里丢了，知识库元数据不可从别处重建 |
 | 网关库（LiteLLM，本栈自带实例 `litellm-postgres` 内） | bind 目录 `docker/litellm/data/postgres`（库 `litellm`，角色 `litellm`） | Provider 凭据、Virtual Key、预算与用量——模型网关的事实来源 | 网关需要重新配置；已签发的 Virtual Key 与其用量记录丢失 |
 | Workflow 栈自带的对象存储（`docker/workflow/` 的 `rustfs`，恒随该栈启动） | bind 目录 `docker/workflow/data/rustfs` | Workflow 的桶 `opencoze`（画布图片 / 附件）与 `milvus`（向量数据） | 工作流画布产物不可从数据库重建（库里只有元数据与桶内路径） |
+| 主栈 OSS（`oss`，恒启动） | `docker/main/oss-data`（dev 为仓库根 `oss-data`） | 共享实例的对象与 IAM；首版仅私有 `fenix-transfers` 临时桶，整桶对象 1 天过期 | 中转中的请求需要重新发起；已落盘 workspace 文件不受影响。回滚保留实例与数据，不清空共享实例；[运维说明](./file-transfer-oss.md) |
 | RAGFlow 栈自带的对象存储（本栈实例 `ragflow-rustfs`，恒随该栈启动） | bind 目录 `docker/ragflow/data/rustfs` | 知识库的桶（每个知识库 / 文件目录一个，桶名即 `kb_id` / `parent_id`，数量随用户行为增长） | 知识库文档与解析产物不可从数据库重建（库里只有元数据与桶内路径） |
 | Redis（仅在配置了 `RCS_REDIS_URL` 时） | `RCS_REDIS_URL` 指向的实例；用编排自带的 `redis`（`FENIX_FEATURE_REDIS`）时落 bind 目录 `docker/main/data/redis`（dev 形态仓库根 `./data/redis`） | Y.Doc 快照（`chat:{rcsSessionId}` / `session:{rcsSessionId}`，滑动 TTL 默认 7 天）与缓存 | 影响有限：快照是 trailing 节流的尽力而为写入，**权威是 Agent 侧 ACP session 历史**，可经 `load_session` 回放重建 |
 
@@ -36,6 +37,7 @@
 | 卷 / 目录 | 主服务编排（dev 根文件 / 生产 `docker/main/`） | 宿主落点 |
 | --- | --- | --- |
 | `./data`（含 `SKILL_DIR`、口令文件、`peri-home`，以及内联在编排里的基础服务数据 `postgres` / `redis`） | 挂载 | dev `./data`；生产 `docker/main/data` |
+| `./oss-data`（主栈 OSS 的对象与 IAM 状态） | 仅挂载给 `oss`，不挂载给 RCS | dev `./oss-data`；生产 `docker/main/oss-data` |
 | 依赖自带的实例（workflow 的 `mysql` / `rustfs`、litellm 的 `litellm-postgres`、ragflow 的 `ragflow-mysql` / `ragflow-rustfs`） | **不在本编排里**：随各依赖目录启停，相对各自目录解析 | `docker/workflow/data/{mysql,rustfs}`、`docker/litellm/data/postgres`、`docker/ragflow/data/{mysql,rustfs}` |
 | `./workflow` | 挂载 | dev `./workflow`；生产 `docker/main/workflow` |
 | `./workspaces`（`WORKSPACE_ROOT`） | 挂载 | dev `./workspaces`；生产 `docker/main/workspaces` |
@@ -45,7 +47,7 @@
 对应风险：
 
 - 两份主服务编排都未挂 `logs`：容器重建即丢日志。容器形态下如需保留，给 `rcs` 加一条 `./logs:/app/logs` 并把 `LOG_DIR` 指过去。
-- 依赖目录（`docker/<name>/`）的数据一律在自己的 `./data/` 或 `./ragflow_*` 一类同级目录下，随该目录一起备份；`./docker/deploy.sh down --purge-data` 会删掉这些目录（`data_dirs()` 的清单 = `docker/main/{data,workflow,workspaces}` 加各依赖目录的 `./data/`），**不要**在需要保留数据时使用。主服务 postgres 与 redis 在 `docker/main/data/{postgres,redis}`（dev 形态在仓库根 `./data/`），各依赖自带的实例在各自目录的 `./data/{mysql,rustfs,postgres}` 下——备份口径要覆盖到每一处。
+- 依赖目录（`docker/<name>/`）的数据一律在自己的 `./data/` 或 `./ragflow_*` 一类同级目录下，随该目录一起备份；`./docker/deploy.sh down --purge-data --yes` 会删掉这些目录（`data_dirs()` 的清单 = `docker/main/{data,oss-data,workflow,workspaces}` 加各依赖目录的 `./data/`），**不要**在需要保留数据时使用。主服务 postgres 与 redis 在 `docker/main/data/{postgres,redis}`（dev 形态在仓库根 `./data/`），主栈 OSS 独立在 `docker/main/oss-data`（dev 为 `./oss-data`），各依赖自带的实例在各自目录的 `./data/{mysql,rustfs,postgres}` 下——备份口径要覆盖到每一处。
 - 相对路径按**编排文件所在目录**解析：主服务在 dev 是仓库根、生产是 `docker/main/`，依赖目录各自相对自己的目录。
 
 ## 4. 临时备份口径（仓库暂无脚本）
@@ -54,7 +56,8 @@
 
 下面的命令按 **dev 形态**（仓库根编排、数据落仓库根）给出；生产机器上把 `docker compose …` 换成
 `docker compose -f docker/main/docker-compose.yml …`（在任意工作目录执行；它自动读 `docker/main/.env`），
-文件路径把 `./data`、`./workflow`、`./workspaces` 换成 `docker/main/` 下的同名目录。
+文件路径把 `./data`、`./oss-data`、`./workflow`、`./workspaces` 换成 `docker/main/` 下的同名目录。
+主栈 OSS 的物理目录须先停止 `oss` 再打包，避免对象或 IAM 状态写入一半；备份结束后按原启动顺序恢复服务。
 
 ```bash
 # 1) 数据库逻辑备份（postgres 容器自带 pg_dump / pg_restore）
@@ -64,6 +67,7 @@ docker compose exec -T postgres pg_dump -U rcs -Fc rcs > rcs-$(date +%Y%m%d).dum
 tar -czf data-$(date +%Y%m%d).tar.gz       -C . data    # dev 的 ./data 含基础服务数据 ./data/{postgres,redis}
 tar -czf workspaces-$(date +%Y%m%d).tar.gz -C <WORKSPACE_ROOT> .
 tar -czf workflow-$(date +%Y%m%d).tar.gz   -C . workflow
+tar -czf oss-data-$(date +%Y%m%d).tar.gz   -C . oss-data   # 主栈 OSS；生产改为 -C docker/main oss-data
 
 # 2b) 各依赖自带的实例（都在各自目录的 ./data/ 下；随该目录一起交付）
 docker compose -f docker/workflow/docker-compose.yml exec -T mysql \
@@ -89,7 +93,12 @@ tar -czf config-$(date +%Y%m%d).tar.gz .env docker/deploy.env
    ```bash
    docker compose exec -T postgres pg_restore -U rcs -d rcs --clean --if-exists < rcs-YYYYmmdd.dump
    ```
-2. **恢复文件目录**：`SKILL_DIR`、`WORKSPACE_ROOT`、`workflow`、peri 目录（按需）。必须在启动应用前完成，否则应用会先读到空目录并可能写入新状态。
+2. **恢复文件目录**：`SKILL_DIR`、`WORKSPACE_ROOT`、`workflow`、peri 目录（按需），以及主栈 `oss-data`。必须在 `oss`、`oss-init` 和应用启动前完成恢复，否则会先读到空目录并可能写入新状态。
+   **OSS 必须从空位置恢复**：如果已有 `oss-data`，先将整个目录改名保留（例如 `oss-data.before-restore-<时间>`，使用未占用的名称），确认原路径不存在后再解压；生产对 `docker/main/oss-data` 做同样处理。不得向已有目录叠加解压，以免混入备份之后的对象或 IAM 状态。旧目录保留到恢复验收完成。在仓库根执行：
+   ```bash
+   tar -xzf oss-data-YYYYmmdd.tar.gz -C .   # 生产改为 -C docker/main
+   ```
+   核对恢复后的 `oss-data`（生产为 `docker/main/oss-data`）目录及内部文件的 uid/gid 均为 `10001:10001`；不符时执行 `sudo chown -R 10001:10001 oss-data`（生产替换目录）。同时恢复备份对应的 `.env` 密钥配置，完成后才能启动 `oss` 并重跑 `oss-init`。
 3. **恢复各依赖自带实例里的数据**：把 workflow 的库（`opencoze`）与知识库元数据（`rag_flow`）的 dump、`docker/litellm/data/postgres`（网关库）、以及两处对象存储（`docker/workflow/data/rustfs`、`docker/ragflow/data/rustfs`）按 §4 的备份还原回各自目录。**顺序是先起主服务项目、再起依赖栈**：依赖必须先接入 `fenix-server`，且栈内的一次性初始化服务是幂等的（只建缺失的库 / 桶、只同步口令，不动既有数据；`docker/ragflow/` 的 `ragflow-s3-init` 只对自带实例做能力探测、不建业务桶——多桶模式下桶由 RAGFlow 运行期自建），不会覆盖刚恢复的数据；反过来先起依赖栈会让初始化在空实例上建出新的库 / 固定名桶，与恢复点分叉。
 4. **核对迁移进度**：比对 `drizzle."__drizzle_migrations"` 与 `data_migrate_record` 的内容是否与该版本代码期望的迁移集合一致；缺的补跑（[升级](./upgrade.md) 的发布顺序），多的必须查明来源后再决定——不要只改记录。
 5. **启动应用**（`up -d rcs`）→ 检查 `/health` 的 `status` 与 `commitId`，再抽查一次交互式 Chat 与文件访问。

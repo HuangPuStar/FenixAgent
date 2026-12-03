@@ -1,10 +1,14 @@
 import { beforeEach, expect, mock, test } from "bun:test";
 import { initializeHappyDomWindow } from "@fenix/ui-components/testing";
 import { Window } from "happy-dom";
+import { createInstance } from "i18next";
 import { act, createElement, type DragEvent, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import type { ComposerFileInfo } from "../chat/composer/composer-file-processing";
+import { I18nextProvider } from "react-i18next";
+import { type ComposerFileInfo, uploadComposerFiles } from "../chat/composer/composer-file-processing";
 import { useDragUpload } from "../chat/composer/useDragUpload";
+import en from "../i18n/locales/en/uiComponents.json";
+import { UI_COMPONENTS_NS } from "../i18n/namespace";
 
 /**
  * 拖拽上传（`web/chat/composer/useDragUpload`）的行为测试。
@@ -15,15 +19,23 @@ import { useDragUpload } from "../chat/composer/useDragUpload";
  * 宿主装配决定（其覆盖见 `apps/web/src/__tests__/fs-upload-url.test.ts` 的
  * 「always uploads to the user file area」），包内只对「拖拽文件交给注入的上传回调」
  * 「服务端返回的路径原样进入 onUploaded」「超限文件不上传」负责。
- * 本 hook 无 i18n 文案（超限提示是源实现逐字保留的硬编码中文），故不初始化包内字典。
  */
 
 // 设置最小 DOM 环境（React 19 需要 window + document）
 const win = initializeHappyDomWindow(new Window());
+const i18n = createInstance();
+await i18n.init({
+  lng: "en",
+  initAsync: false,
+  defaultNS: UI_COMPONENTS_NS,
+  resources: { en: { [UI_COMPONENTS_NS]: en } },
+});
 const g = globalThis as Record<string, unknown>;
 g.window = win;
 g.document = win.document;
 g.navigator = win.navigator;
+g.HTMLElement = win.HTMLElement;
+g.customElements = win.customElements;
 // React 19 的 act 环境标记，缺失时 act 不批处理更新
 g.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -43,7 +55,7 @@ function renderHook<T>(hookFn: () => T): {
 
   root = createRoot(container as unknown as HTMLElement);
   act(() => {
-    root!.render(createElement(Comp));
+    root!.render(createElement(I18nextProvider, { i18n }, createElement(Comp)));
   });
 
   return {
@@ -113,22 +125,57 @@ test("上传成功后 onUploaded 携带 user/ 下的 workspace 相对路径", as
   unmount();
 });
 
-// 超过 100MB 的单文件直接跳过（与 FilePickerPanel 上限一致），不发起上传并回调 onError
-test("超过 100MB 的文件跳过上传并触发 onError", async () => {
+// 额度由统一上传端口决定，组件沿用现有的错误反馈。
+test("上传端口拒绝超限文件后触发 onError", async () => {
   const onError = mock(() => {});
   const uploadFiles = async (files: File[]) => {
     uploadCalls.push(files);
-    return [];
+    throw Object.assign(new Error(""), { code: "payload_too_large" });
   };
   const { result, unmount } = renderHook(() => useDragUpload({ uploadFiles, onUploaded: mock(() => {}), onError }));
-  // 体积判定只读 size / name，用最小替身避免真的分配 100MB 内存
-  const bigFile = { size: 100 * 1024 * 1024 + 1, name: "big.bin" } as unknown as File;
+  const bigFile = { size: 1024 * 1024 * 1024 + 1, name: "big.bin" } as unknown as File;
 
   await act(async () => {
     await result.current.handleDrop(dropEvent([bigFile]));
   });
 
   expect(onError).toHaveBeenCalledTimes(1);
-  expect(uploadCalls.length).toBe(0);
+  expect(uploadCalls.length).toBe(1);
+  unmount();
+});
+
+// 普通附件拖拽与文件选择共享 1GiB 上限，不再误拒绝超过 100MiB 的文件。
+test("拖拽接受 1GiB 普通附件", async () => {
+  const uploaded: string[] = [];
+  const { result, unmount } = renderHook(() =>
+    useDragUpload({
+      uploadFiles: async (files) => files.map((file) => ({ name: file.name, path: `user/${file.name}` })),
+      onUploaded: (file) => uploaded.push(file.path),
+    }),
+  );
+  await act(async () => {
+    await result.current.handleDrop(dropEvent([{ name: "big.bin", size: 1024 * 1024 * 1024 } as File]));
+  });
+  expect(uploaded).toEqual(["user/big.bin"]);
+  unmount();
+});
+
+// 宿主附件端口会把冲突转换为 i18n key，拖拽提示仍须展示译文。
+test("拖拽上传翻译宿主端口的改名反馈", async () => {
+  const errors: string[] = [];
+  const { result, unmount } = renderHook(() =>
+    useDragUpload({
+      uploadFiles: (files) =>
+        uploadComposerFiles(files, async () => {
+          throw Object.assign(new Error("exists"), { code: "path_conflict" });
+        }),
+      onUploaded: () => {},
+      onError: (message) => errors.push(message),
+    }),
+  );
+  await act(async () => {
+    await result.current.handleDrop(dropEvent([new File(["x"], "same.txt")]));
+  });
+  expect(errors).toEqual(["The file cannot be overwritten. Rename it and try again."]);
   unmount();
 });

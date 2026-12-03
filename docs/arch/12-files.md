@@ -144,7 +144,7 @@ interface AgentFileService {
 
 ### 2.3 BackEnd 抽象
 
-`BackEnd` 是执行层的**稳定契约**：接口与 AgentFileService 的十个操作一一对应，`AgentFileService` 只依赖该接口，不感知具体实现。新增第三种执行面（如远程存储、Bridge 环境）时只新增实现，不改门面与路由。
+`BackEnd` 是执行层的**稳定契约**：接口与 AgentFileService 的操作一一对应，`AgentFileService` 只依赖该接口，不感知具体实现。新增第三种执行面（如远程存储、Bridge 环境）时只新增实现，不改门面与路由。
 
 | 操作 | LocalBackend（workspace-fs.ts） | RemoteBackend（remote-file-service.ts） |
 |---|---|---|
@@ -153,6 +153,7 @@ interface AgentFileService {
 | read | `readFileContent` / `createFileStream` | `remoteReadFile` / `remoteReadBinaryFile` |
 | write | `writeFileContent` | `remoteWriteFile` |
 | upload | 本地 multipart 落盘（92MB） | `remoteUploadFiles`（base64 整包，120s，单文件上限 92MB） |
+| importFile / exportFile | SDK 安全流式工具直接 GET/PUT S3 | `file_op import_file / export_file`，执行端直接 GET/PUT S3（§7.10） |
 | delete | `deleteNode`（**目录递归一次完成**） | `remoteDeleteFile`（v2 明确目录递归语义，§7.6） |
 | mkdir | `mkdirp` | `remoteMkdir` |
 | rename | `renamePath` | `remoteRename` |
@@ -172,7 +173,7 @@ interface AgentFileService {
 | 外部读取 | `GET /api/v1/environments/:environmentId/workspace/files` 返回版本化文件树；`GET /api/v1/environments/:environmentId/workspace/files/download?path=...` 下载单个文件，成功返回附件流，失败返回 v1 JSON 错误。两者均先校验组织与属主，复用 AgentFileService，远程断连不回退本地。 |
 | 变更事件 | 任何 backend 的写操作成功都由 AgentFileService 统一发布 `file_changed`（含 `source`/`actorId`，§4.3） |
 | 条件请求 | 所有读操作由 AgentFileService 统一派生 ETag（§4.2） |
-| **文件容量约束** | `/web` 本地与远程上传单文件的后端硬上限固定为 92MiB；前端产品上限独立设置，当前为 92MiB，后续在硬上限内调整仅修改前端。远程 ZIP 下载单包 ≤92MiB，超限返回 413。远程仍为 base64 整包，运行时的 WS 客户端限制见 §7.6。 |
+| **文件容量约束** | Web 上传与单文件下载 ≤20MiB 使用原传输，超过 20MiB 经 S3 中转，最大 1GiB；两种执行后端遵循相同分流。旧 multipart / Base64 端点仍保持 92MiB 契约，远程 ZIP 单包仍 ≤92MiB。分流不扩大预览、在线编辑或对外 `/api/v1` 的容量；S3 见 §7.10。 |
 | **请求体上限 ≠ 单文件上限** | 后端校验分两层，取值**不得相等**：文件服务的单文件硬上限 92MiB 由 AgentFileService 按文件字节数判定；宿主传输层的请求体兜底要额外留出 multipart 框架开销（boundary、每部分头部、`relativePaths` 字段），取值见 `apps/server/src/plugins/body-limit.ts`（108MiB）。取等号时恰好达到单文件上限的文件会在进入门面前被宿主 413 拦下——AOS-BUG-005 现场。前端产品上限调整不影响这两层后端限制。 |
 
 **machineId 配置校验（v2，区分三种根因）**：`getRemoteMachineId` 增加 DB 存在性校验——machineId 不存在于组织 → `422 config_error`（message 提示去管理面检查配置）；存在但 file-ws 未连 → `503 file_service_unavailable`（现状三种根因都归 503，误导排障）。
@@ -451,9 +452,9 @@ sequenceDiagram
 - 数量：单连接 pending 上限 64；pendingRequests 全局上限 1024；超限请求立即返回本地错误帧 `{ type: "file_op_error", request_id, code: "busy" }`。
 - **busy 的 HTTP 映射（运营修订）**：`busy` → **429 + `Retry-After: 1`**（瞬时容量问题，不是服务端故障）；不得映射 503（503 会让集成方误判故障并停止退避）。`busy` 拒绝计入指标。
 - **字节与进度**：
-  - 双向 file-ws 消息上限统一为 **128MiB**；`RCS_WS_MAX_PAYLOAD_MB` 与 `RCS_FILE_WS_MAX_PAYLOAD_MB` 默认均为 128，且不允许配置更大值。上传及远程下载（单文件和 ZIP）实际文件硬上限均为 **92MiB**，Base64 后约 122.67MiB，保留约 5.33MiB 协议元信息余量。
-  - 后端本地、远程上传单文件硬上限固定为 92MiB；HTTP 请求体兜底仍为 108MiB，高于文件服务硬上限，为 multipart 留出余量。远程单次上传文件总字节数也须 ≤92MiB，超限在发送前返回 413，避免多个合规文件合并后触发客户端断连。前端产品上限当前为 92MiB，后续在此范围内独立调整，不同步修改后端。目录上传按 20MB 文件总字节数分批，大于分批阈值的单文件独占一批；此分批不拆分文件。
-  - 远程上传和下载保留 base64 整包协议；远程单文件与 ZIP 下载均 ≤92MiB，超限返回 413，不截断。上传由主服务发送前校验；下载由机器端编码前校验，ZIP 还由主服务复核。部署须同步更新主服务和远程 acp-link，并删除或降低原有 160MiB 环境变量覆盖值，避免旧机器端发送超出 128MiB 的下载响应。
+  - 双向 file-ws 消息上限统一为 **128MiB**；`RCS_WS_MAX_PAYLOAD_MB` 与 `RCS_FILE_WS_MAX_PAYLOAD_MB` 默认均为 128，且不允许配置更大值。旧 Base64 上传及下载（单文件和 ZIP）实际文件上限均为 **92MiB**，编码后约 122.67MiB。S3 搬运只经 WS 发送小型指令及回执，正文不占该预算。
+  - 旧本地/远程 multipart 上传单文件上限 92MiB、全站 HTTP body 兜底 108MiB 不变。远程旧上传批次总量仍 ≤92MiB。Web 客户端统一按每批合计 ≤20MiB 顺序发送小文件，单文件 >20MiB 独立走 S3，业务上限默认 1GiB、可由 RCS 配置；目录上传保留相对路径，不拆分单文件。
+  - 原 Base64 端点与远程 ZIP 下载保留整包协议，超限 413、不截断。S3 单文件上传/下载要求主服务与 acp-link 均支持 `s3Transfer`；旧机器未声明能力时明确提示升级，不回退超大 Base64。
   - **运行时约束**：Bun 1.4.2 原生 WebSocket 客户端接收消息固定上限为 128MiB，服务端的 maxPayloadLength 无法覆盖它。100,000,000 字节文件整包编码后仍低于该限制，本地真实文件通道验证通过；100MiB 文件编码后会在该版本的远程客户端接收阶段断开。上传上限因此设为 92MiB；Bun 1.4.2 真实项目通道已验证恰好 96,468,992 字节上传及下载 SHA256 一致，随后 tree 可用、连接存活。生产镜像基座已升到 1.4.3（与 CI 一致），上述 128MiB/92MiB 边界需用同一用例在 1.4.3 复测后再调整。
   - 文件区进度条复用 XHR 上传事件，按批次字节数加权；浏览器发送完成后显示「正在保存文件」，HTTP 成功响应后才结束。切换环境或卸载组件会取消请求，旧进度不得覆盖新任务。
 
@@ -480,6 +481,18 @@ sequenceDiagram
 - 远程 `zip` 操作：file_op `{ operation: "zip", params: { path } }`，机器端打包后以 base64 **整包回传**（总包 ≤92MiB），主服务解码后转发给浏览器（§7.6 载荷治理配套）。
 - 分块传输的超时语义：默认 60s 不够，**按总包大小派生**（如 60s + 总包/2MB 每秒预算），或下载期间续期。
 - 容量边界：≤92MiB；GB 级分发不在本通道范围（容量规划明示）。
+
+### 7.10 S3 中转单文件
+
+1. Machine 持有只读配置 `GET /web/environments/:id/file-transfer-policy`，返回 `{maxFileBytes,uploadTimeoutMs}`，不依赖 S3 是否启用；前端统一上传/下载 API 每次操作读取一次。另有三个认证控制接口：`POST /web/environments/:id/file-uploads`、`POST /web/environments/:id/file-uploads/:uploadId/complete`、`POST /web/environments/:id/file-downloads`。每次调用都重新校验组织与环境属主，响应禁止缓存；UUID 本身不授予访问权。
+2. 上传为浏览器 PUT 私有对象 → complete 时 HEAD 校验长度与 ETag → 执行端条件 GET → 安全暂存 → 原子无覆盖提交。文件正文不经过主服务，完成响应保持既有 `files` DTO；同名 409，显式覆盖大文件需改名。
+3. 下载为执行端安全读取普通文件并 PUT 私有对象 → 主服务核验对象 → 浏览器原生 GET 下载；文件名通过 Content-Disposition 设置。Machine 启动配置 `RCS_FILE_TRANSFER_MAX_SIZE_MB` / `RCS_FILE_TRANSFER_TIMEOUT_SECONDS` 默认 1024MiB/600 秒，分别控制 Web 单文件上传及 S3 导出大小、每段传输超时；小文件上传也检查大小，但保留旧传输超时。浏览器 PUT 与 RCS 搬运分别计时，上传 ID 仍是 UUIDv4，不增加整次上传截止。仅搬运控制请求关闭 Bun 空闲超时；控制等待为配置加 60 秒，签名有效期为配置加 300 秒，Nginx 默认仍为 1g/660s。
+4. SDK 的纯 `file-transfer-contract` 提供 20MiB 阈值及默认执行额度。acp-link 启动读取 `ACP_FILE_TRANSFER_MAX_SIZE_MB` / `ACP_FILE_TRANSFER_TIMEOUT_SECONDS`（默认 1024MiB/600 秒），通过进程内 `options.limits` 传给 SDK；不改 file_op 参数或动态获取配置，SDK 不读取环境变量，本地执行使用 Machine 配置。本地和 acp-link 共用流式文件/HTTP 工具，保持有限缓冲、实际字节计数、内容 SHA-256、O_NOFOLLOW 父目录约束与无覆盖提交。
+5. `import_file` / `export_file` 复用 `file_op`，均不自动重试。每个执行端同时最多搬运一个文件；取消、断连、换链和关闭时通知执行端并释放 pending、流与暂存。Linux 优先使用 `O_TMPFILE` 并从描述符发布，无名 inode 崩溃后由内核回收；fallback 只在 workspace 外、同文件系统的服务私有 `.fenix-transfer-staging` 中暂存，目录必须归当前服务身份所有且权限 0700。共享大文件导入实现内部仅清理该私有目录中超过 24 小时的暂存，工作区注册不触发清理，不遍历或按名称删除用户文件；无法安全原子发布时失败。
+6. 导入优先使用 complete 请求的 `X-File-Op-Id`，未提供时使用 `uploadId`，复用既有 10 分钟进程内回执与路径锁。整文件重传可使用新临时对象，但同一 opId、路径和内容只提交一次；只有首次提交发布 upload 变更事件。重启或回执过期后，已存在目标返回 409，不提供持久恢复保证。
+7. OSS 属于 main 编排中的 RCS 基础设施，根开发编排同步结构：`oss 健康 → oss-init 成功 → rcs`。共享连接由宿主 `RCS_S3_*` 声明并注入；endpoint 接受 HTTP/HTTPS origin，不带用户信息、path、query 或 fragment，浏览器、主服务和执行机器须均可访问同一地址。传输桶名由 Machine `RCS_FILE_TRANSFER_S3_BUCKET` 声明。RAGFlow/workflow 自有实例保持独立。
+8. 首版只建私有 `fenix-transfers`，对象 key 为 `workspace/{organizationId}/{userId}/{environmentId}/uploads/{uuid}` 或 `downloads/{uuid}`，不含原文件名或本机路径。该桶设置 1 天生命周期，长期业务文件使用其他业务桶；临时副本清理不影响 workspace。生产入口配置与权限见 [文件中转 OSS 运维](../operations/file-transfer-oss.md)。
+9. 用户进度保留 0–100% 浏览器上传字节百分比，之后显示“正在保存文件”；S3 PUT 与执行端提交均成功才结束。原生下载只反馈“已开始下载”。首版不提供续传、后台任务、大目录 ZIP 或传输历史。
 
 ## 8. 安全与隔离边界
 

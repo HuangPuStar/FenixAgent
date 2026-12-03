@@ -9,6 +9,7 @@ import { createPeriHandler } from "@fenix/peri";
 import type { AgentLaunchSpec } from "@fenix/plugin-sdk";
 import { forwardUserInputQueueRequest } from "./acp-dispatcher.js";
 import { cancelAllFileOps, cancelFileOp, handleFileOp } from "./client/file-operations.js";
+import { parseFileTransferLimits } from "./client/file-transfer-config.js";
 import { type AgentType, type EngineHandler, InstanceManager } from "./client/instance-manager.js";
 import { SessionManager } from "./client/session-manager.js";
 import { initRegistry } from "./client/workspace-registry.js";
@@ -219,7 +220,9 @@ export function buildRegisterMessage(config: ServerConfig): object {
 // Client mode: connects to RCS registry as WebSocket client
 // ---------------------------------------------------------------------------
 
+/** Start the machine client with execution limits captured before opening resources. */
 export function createAcpClient(config: ServerConfig): AcpServerHandle {
+  const fileTransferLimits = parseFileTransferLimits(process.env);
   if (!config.rcsUrl) {
     throw new Error("rcsUrl is required for client mode");
   }
@@ -423,7 +426,7 @@ export function createAcpClient(config: ServerConfig): AcpServerHandle {
                     JSON.stringify({
                       type: "register",
                       machine_id: msg.machine_id,
-                      capabilities: { uploadOverwrite: true, contentVersion: true },
+                      capabilities: { uploadOverwrite: true, contentVersion: true, s3Transfer: true },
                     }),
                   );
                 }
@@ -442,7 +445,14 @@ export function createAcpClient(config: ServerConfig): AcpServerHandle {
                 try {
                   const fmsg = JSON.parse(event.data as string);
                   if (fmsg.type === "file_op") {
-                    const result = await handleFileOp(fmsg);
+                    const result = await handleFileOp(
+                      fmsg,
+                      (change) => {
+                        if (fileWs === nextFileWs && nextFileWs.readyState === 1)
+                          nextFileWs.send(JSON.stringify(change));
+                      },
+                      fileTransferLimits,
+                    );
                     if (fileWs === nextFileWs && nextFileWs.readyState === 1) {
                       nextFileWs.send(JSON.stringify(result));
                     }
@@ -479,6 +489,8 @@ export function createAcpClient(config: ServerConfig): AcpServerHandle {
             };
             const reconnectFileWsNow = () => {
               if (manualClose) return;
+              // 聊天连接只唤醒缺失的文件通道，不能中断独立的在途文件操作。
+              if (fileWs && (fileWs.readyState === 0 || fileWs.readyState === 1)) return;
               if (fileWsReconnectTimer) {
                 clearTimeout(fileWsReconnectTimer);
                 fileWsReconnectTimer = null;

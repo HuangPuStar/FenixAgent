@@ -1,6 +1,7 @@
 import type { ModuleManifest } from "@fenix/platform-sdk";
 import type { ServerRouteHost } from "@fenix/platform-sdk/server";
 import { z } from "zod/v4";
+import { FILE_TRANSFER_MAX_BYTES, FILE_TRANSFER_TIMEOUT_MS } from "./src/file-transfer-contract";
 
 /**
  * Machine 资源模块描述符。
@@ -62,6 +63,48 @@ export const moduleManifest = {
   dependsOn: ["agent-config"],
   capabilities: ["resource.machine"],
   envDefinitions: [
+    {
+      moduleId: "machine",
+      key: "RCS_FILE_TRANSFER_MAX_SIZE_MB",
+      schema: z.coerce
+        .number()
+        .int()
+        .positive()
+        .max(Math.floor(Number.MAX_SAFE_INTEGER / 1_048_576))
+        .default(FILE_TRANSFER_MAX_BYTES / 1_048_576),
+      defaultValue: FILE_TRANSFER_MAX_BYTES / 1_048_576,
+      secret: false,
+      restartRequired: true,
+      description: "Web 单文件上传及 S3 导出业务上限，单位 MiB；执行端硬限制和 OSS 单次 PUT 能力仍独立生效。",
+    },
+    {
+      moduleId: "machine",
+      key: "RCS_FILE_TRANSFER_TIMEOUT_SECONDS",
+      schema: z.coerce
+        .number()
+        .int()
+        .positive()
+        .max(86_400)
+        .default(FILE_TRANSFER_TIMEOUT_MS / 1000),
+      defaultValue: FILE_TRANSFER_TIMEOUT_MS / 1000,
+      secret: false,
+      restartRequired: true,
+      description: "大文件每段传输超时，单位秒；浏览器 PUT 与执行端搬运分别计时，下载仅限制准备阶段。最多 86400 秒。",
+    },
+    {
+      moduleId: "machine",
+      key: "RCS_FILE_TRANSFER_S3_BUCKET",
+      schema: z
+        .string()
+        .min(3)
+        .max(63)
+        .regex(/^[a-z0-9][a-z0-9-]*[a-z0-9]$/)
+        .default("fenix-transfers"),
+      defaultValue: "fenix-transfers",
+      secret: false,
+      restartRequired: true,
+      description: "workspace 大文件中转的私有临时桶；主栈默认创建 fenix-transfers，整桶对象 1 天过期。",
+    },
     {
       moduleId: "machine",
       key: "ONLYOFFICE_PUBLIC_URL",

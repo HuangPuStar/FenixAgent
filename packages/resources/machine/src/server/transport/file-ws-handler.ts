@@ -90,6 +90,7 @@ export function handleFileWsRegister(wsId: string, msg: Record<string, unknown>)
   entry.capabilities = {
     uploadOverwrite: capabilities?.uploadOverwrite === true,
     contentVersion: capabilities?.contentVersion === true,
+    ...(capabilities?.s3Transfer === true ? { s3Transfer: true } : {}),
   };
   entry.machineId = machineId;
   machineFileWsIndex.set(machineId, entry);

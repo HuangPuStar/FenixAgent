@@ -16,6 +16,13 @@ import type { BackEnd } from "./file-backends";
 import { type FileChangeKind, publishFileChanged } from "./file-event-limiter";
 import { normalizeUploadRelativePath } from "./file-path-validator";
 import { assertVersionMatch } from "./file-preconditions";
+import type {
+  FileExportParams,
+  FileExportResult,
+  FileImportParams,
+  FileImportResult,
+  FileTransferOptions,
+} from "./file-transfer-types";
 import {
   type FileReadOptions,
   FileServiceError,
@@ -30,8 +37,8 @@ import {
   type UploadResult,
   type WriteResult,
 } from "./file-types";
-
 import { uploadFailure } from "./file-upload-errors";
+import { localExportFile, localImportFile } from "./local-file-transfer";
 import {
   createFileStream,
   deleteFile,
@@ -96,6 +103,19 @@ async function assertUploadDestination(workspaceDir: string, destination: string
 /** 本地实现：包装 workspace-fs（opId/ifMatch 为契约占位，W12b 启用） */
 export class LocalBackend implements BackEnd {
   readonly uploadMaxBytes = LOCAL_UPLOAD_MAX_BYTES;
+
+  /** 本地执行点随主服务提供同版本的流式 SDK。 */
+  assertFileTransfer(): Promise<void> {
+    return Promise.resolve();
+  }
+  /** 共用 SDK 的安全暂存、原子新建与幂等回执。 */
+  async importFile(envId: string, params: FileImportParams, options?: FileTransferOptions): Promise<FileImportResult> {
+    return localImportFile(envId, params, options);
+  }
+  /** 共用 SDK 的有界读取与源文件变化检查。 */
+  async exportFile(envId: string, params: FileExportParams, options?: FileTransferOptions): Promise<FileExportResult> {
+    return localExportFile(envId, params, options);
+  }
 
   private async resolve(envId: string, path: string) {
     const resolved = await resolveWorkspacePath(envId, path);

@@ -79,6 +79,54 @@ services:
         networks:
             - fenix-server
 
+    oss:
+        # 主栈共享对象存储；首版仅承载临时传输桶，不接 RAGFlow / Workflow 的独立实例。
+        image: rustfs/rustfs:1.0.1
+        restart: unless-stopped
+        entrypoint: ["/bin/sh", "/init/start-oss.sh"]
+        environment:
+            RUSTFS_VOLUMES: /data
+            RUSTFS_ACCESS_KEY: ${OSS_ROOT_ACCESS_KEY:-}
+            RUSTFS_SECRET_KEY: ${OSS_ROOT_SECRET_KEY:-}
+            RUSTFS_REGION: ${RCS_S3_REGION:-us-east-1}
+            RUSTFS_CONSOLE_ENABLE: "false"
+        volumes:
+            - ./oss-data:/data
+            - ./start-oss.sh:/init/start-oss.sh:ro
+        ports:
+            # 仅供宿主 TLS 反代接入，不直接对外发布 S3 或管理入口。
+            - "127.0.0.1:${OSS_HTTP_PORT:-19000}:9000"
+        healthcheck:
+            test: ["CMD", "curl", "-f", "http://localhost:9000/health"]
+            interval: 5s
+            timeout: 5s
+            retries: 12
+            start_period: 10s
+        networks:
+            - fenix-server
+
+    oss-init:
+        image: rustfs/rustfs:1.0.1
+        restart: "no"
+        entrypoint: ["/bin/sh", "/init/init-oss.sh"]
+        depends_on:
+            oss:
+                condition: service_healthy
+        environment:
+            S3_ENDPOINT: http://oss:9000
+            OSS_ROOT_ACCESS_KEY: ${OSS_ROOT_ACCESS_KEY:-}
+            OSS_ROOT_SECRET_KEY: ${OSS_ROOT_SECRET_KEY:-}
+            RCS_S3_ACCESS_KEY_ID: ${RCS_S3_ACCESS_KEY_ID:-}
+            RCS_S3_SECRET_ACCESS_KEY: ${RCS_S3_SECRET_ACCESS_KEY:-}
+            RCS_S3_REGION: ${RCS_S3_REGION:-us-east-1}
+            RCS_FILE_TRANSFER_S3_BUCKET: ${RCS_FILE_TRANSFER_S3_BUCKET:-fenix-transfers}
+            RCS_BASE_URL: ${RCS_BASE_URL:-}
+            OSS_CORS_ORIGINS: ${OSS_CORS_ORIGINS:-}
+        volumes:
+            - ./init-oss.sh:/init/init-oss.sh:ro
+        networks:
+            - fenix-server
+
     rcs:
         # 发布 tag 由 docker/main/.env 的 RCS_IMAGE_TAG 显式提供（CI 产出的 sha-<commit>）；
         # 缺省值只服务 down / ps 等不启动容器的命令，up / deploy 前由 deploy.sh 校验必填。
@@ -96,12 +144,24 @@ services:
         depends_on:
             postgres:
                 condition: service_healthy
+            oss-init:
+                condition: service_completed_successfully
         ports:
             - "${FENIX_HTTP_PORT:-3001}:3000"
         environment:
             LOG_FORMAT: json
             RCS_HOST: 0.0.0.0
             RCS_PORT: 3000
+            RCS_S3_ENDPOINT: ${RCS_S3_ENDPOINT:-}
+            RCS_S3_ACCESS_KEY_ID: ${RCS_S3_ACCESS_KEY_ID:-}
+            RCS_S3_SECRET_ACCESS_KEY: ${RCS_S3_SECRET_ACCESS_KEY:-}
+            RCS_S3_REGION: ${RCS_S3_REGION:-us-east-1}
+            RCS_FILE_TRANSFER_S3_BUCKET: ${RCS_FILE_TRANSFER_S3_BUCKET:-fenix-transfers}
+            RCS_FILE_TRANSFER_MAX_SIZE_MB: ${RCS_FILE_TRANSFER_MAX_SIZE_MB:-1024}
+            RCS_FILE_TRANSFER_TIMEOUT_SECONDS: ${RCS_FILE_TRANSFER_TIMEOUT_SECONDS:-600}
+            # env_file 同时服务 Compose 插值；显式抹除管理员凭据，主进程只持有受限应用身份。
+            OSS_ROOT_ACCESS_KEY: ""
+            OSS_ROOT_SECRET_KEY: ""
             # 使用模版创建 Agent 功能需要如下环境变量
             # OPENAI_API_KEY:
             # OPENAI_BASE_URL: https://api.deepseek.com/v1/

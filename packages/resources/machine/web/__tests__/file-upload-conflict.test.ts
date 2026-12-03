@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { ApiError } from "@fenix/web-runtime/api/request";
 import { createInstance } from "i18next";
 import { uploadFiles } from "../api/fs";
@@ -11,12 +11,40 @@ const i18n = createInstance();
 await i18n.init({ lng: "zh", ns: [MACHINE_NS], resources: { zh: { [MACHINE_NS]: machineResources.zh } } });
 const translate = i18n.getFixedT("zh", MACHINE_NS);
 
+beforeEach(() => {
+  globalThis.fetch = (async () =>
+    Response.json({ success: true, data: { maxFileBytes: 1024 ** 3, uploadTimeoutMs: 600_000 } })) as typeof fetch;
+});
+
 afterEach(() => {
   globalThis.fetch = originalFetch;
   globalThis.XMLHttpRequest = originalXhr;
 });
 
 describe("文件冲突反馈", () => {
+  // 浏览器异步 load 回调收到合法 JSON null 时也必须结束请求，不能抛异常后留下上传锁。
+  test.each([200, 503])("XHR %i 空对象响应拒绝请求而不悬挂", async (status) => {
+    let xhr: NullXhr | undefined;
+    class NullXhr {
+      upload = {};
+      responseText = "null";
+      status = status;
+      onload?: () => void;
+      open() {}
+      setRequestHeader() {}
+      abort() {}
+      send() {
+        xhr = this;
+      }
+    }
+    globalThis.XMLHttpRequest = NullXhr as unknown as typeof XMLHttpRequest;
+    const pending = uploadFiles("environment", [new File(["x"], "a.txt")], { onProgress: () => {} });
+    void pending.catch(() => {});
+    for (let i = 0; i < 36; i++) await Promise.resolve();
+    expect(xhr).toBeDefined();
+    expect(() => xhr?.onload?.()).not.toThrow();
+    await expect(pending).rejects.toBeInstanceOf(ApiError);
+  });
   // XHR 与普通 request 必须同样把覆盖批次的部分成功交给调用方处理。
   test("覆盖上传错误保留已完成与未执行文件", async () => {
     const details = {
@@ -63,14 +91,15 @@ describe("文件冲突反馈", () => {
 
   // 实际请求解包应保留409信封中的稳定code，让上传、重命名和移动显示冲突文案。
   test("上传 ApiError 保留冲突 code 并映射双语反馈", async () => {
-    globalThis.fetch = mock(
-      async () =>
-        new Response(
-          JSON.stringify({
-            error: { type: "path_conflict", code: "path_conflict", message: "private internal path" },
-          }),
-          { status: 409, headers: { "Content-Type": "application/json" } },
-        ),
+    globalThis.fetch = mock(async (input: RequestInfo | URL) =>
+      String(input).endsWith("/file-transfer-policy")
+        ? Response.json({ success: true, data: { maxFileBytes: 1024 ** 3, uploadTimeoutMs: 600_000 } })
+        : new Response(
+            JSON.stringify({
+              error: { type: "path_conflict", code: "path_conflict", message: "private internal path" },
+            }),
+            { status: 409, headers: { "Content-Type": "application/json" } },
+          ),
     );
     let uploadError: unknown;
     try {

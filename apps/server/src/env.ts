@@ -142,18 +142,57 @@ const envSchema = databaseConnectionPoolSchema.extend(telemetryEnvSchema.shape).
   RCS_REDIS_URL: z.string().optional(),
   RCS_REDIS_PASSWORD: z.string().optional(),
   RCS_REDIS_CLUSTER: z.string().optional(),
+
+  // 连接属于宿主共享基础设施；桶名由资源 owner 声明。空串来自 Compose 的可选透传。
+  RCS_S3_ENDPOINT: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z
+      .string()
+      .refine((value) => {
+        try {
+          const url = new URL(value);
+          return (
+            ["http:", "https:"].includes(url.protocol) &&
+            !url.username &&
+            !url.password &&
+            !url.search &&
+            !url.hash &&
+            url.pathname === "/"
+          );
+        } catch {
+          return false;
+        }
+      }, "RCS_S3_ENDPOINT must be an HTTP or HTTPS origin without credentials, path, query or fragment")
+      .optional(),
+  ),
+  RCS_S3_ACCESS_KEY_ID: z.preprocess((value) => (value === "" ? undefined : value), z.string().min(1).optional()),
+  RCS_S3_SECRET_ACCESS_KEY: z.preprocess((value) => (value === "" ? undefined : value), z.string().min(1).optional()),
+  RCS_S3_REGION: z.preprocess((value) => (value === "" ? undefined : value), z.string().min(1).optional()),
+});
+
+const validatedEnvSchema = envSchema.superRefine((env, context) => {
+  const keys = ["RCS_S3_ENDPOINT", "RCS_S3_ACCESS_KEY_ID", "RCS_S3_SECRET_ACCESS_KEY", "RCS_S3_REGION"] as const;
+  if (!keys.some((key) => env[key] !== undefined)) return;
+  for (const key of keys) {
+    if (env[key] === undefined)
+      context.addIssue({
+        code: "custom",
+        path: [key],
+        message: "All RCS_S3_* connection fields must be configured together",
+      });
+  }
 });
 
 export type Env = z.infer<typeof envSchema>;
 
 /** 校验 process.env，成功返回类型安全的环境变量对象，失败则抛异常（测试）或退出进程（生产） */
 export function parseEnv(input: unknown = process.env): Env {
-  return envSchema.parse(input);
+  return validatedEnvSchema.parse(input);
 }
 
 /** 校验环境变量并保留现有生产进程退出语义。 */
 export function validateEnv(): Env {
-  const result = envSchema.safeParse(process.env);
+  const result = validatedEnvSchema.safeParse(process.env);
   if (!result.success) {
     const issues = result.error.issues.map((i) => `  - ${i.path.join(".")}: ${i.message}`);
     const message = `[RCS] Environment variable validation failed:\n${issues.join("\n")}`;

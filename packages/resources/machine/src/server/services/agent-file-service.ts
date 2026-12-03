@@ -21,6 +21,16 @@ import {
   assertRenameTarget,
   normalizeUploadRelativePath,
 } from "./file-path-validator";
+import { mapTransferError } from "./file-transfer-errors";
+import {
+  assertTransferPath,
+  assertTransferSize,
+  type FileExportParams,
+  type FileExportResult,
+  type FileImportParams,
+  type FileImportResult,
+  type FileTransferOptions,
+} from "./file-transfer-types";
 import {
   type AgentFileScope,
   type FileErrorType,
@@ -151,6 +161,12 @@ export function mapFileError(err: unknown): FileServiceError {
  * 该环境属于当前主体」。
  */
 export interface AgentFileService {
+  /** 初始化时确认当前执行端支持大文件传输。 */
+  assertFileTransfer(): Promise<void>;
+  /** 把服务端核验后的临时对象安全导入工作区。 */
+  importFile(params: FileImportParams, options?: FileTransferOptions): Promise<FileImportResult>;
+  /** 将工作区文件流式导出到本次临时对象。 */
+  exportFile(params: FileExportParams, options?: FileTransferOptions): Promise<FileExportResult>;
   tree(path?: string): Promise<TreeResult>;
   list(path: string): Promise<FileEntry[]>;
   read(path: string, mode: ReadMode, options?: FileReadOptions): Promise<ReadResult>;
@@ -165,6 +181,42 @@ export interface AgentFileService {
 
 class AgentFileServiceImpl implements AgentFileService {
   constructor(private scope: AgentFileScope) {}
+  async assertFileTransfer(): Promise<void> {
+    return this.run((backend) => backend.assertFileTransfer());
+  }
+  async importFile(params: FileImportParams, options?: FileTransferOptions): Promise<FileImportResult> {
+    return this.run(
+      (backend) =>
+        backend
+          .importFile(this.scope.environmentId, params, {
+            ...options,
+            actorId: this.scope.actorId,
+            source: this.scope.source,
+          })
+          .catch((error) => {
+            throw mapTransferError(error);
+          }),
+      () => {
+        assertTransferPath(params.path);
+        assertTransferSize(params.expectedSize);
+      },
+    );
+  }
+  async exportFile(params: FileExportParams, options?: FileTransferOptions): Promise<FileExportResult> {
+    return this.run(
+      (backend) =>
+        backend
+          .exportFile(this.scope.environmentId, params, {
+            ...options,
+            actorId: this.scope.actorId,
+            source: this.scope.source,
+          })
+          .catch((error) => {
+            throw mapTransferError(error);
+          }),
+      () => assertTransferPath(params.path),
+    );
+  }
   private async run<T>(
     op: (backend: BackEnd) => Promise<T>,
     validate?: () => void,

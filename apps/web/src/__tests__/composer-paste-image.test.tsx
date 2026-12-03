@@ -153,9 +153,9 @@ function imageFile(name: string, bytes = [1, 2, 3]): File {
   return new window.File([new Uint8Array(bytes)], name, { type: "image/png" }) as unknown as File;
 }
 
-/** 只做体积/名字判定的超大文件替身，避免真的分配 100MB 内存。 */
+/** 只做体积/名字判定的超大文件替身，避免分配 1GiB 内存。 */
 function oversizedImage(name: string): File {
-  return { name, type: "image/png", size: 101 * 1024 * 1024 } as unknown as File;
+  return { name, type: "image/png", size: 1024 * 1024 * 1024 + 1 } as unknown as File;
 }
 
 /** 无文件名的剪贴板图片（浏览器只给 MIME 类型、不给文件名的来源）。 */
@@ -334,17 +334,22 @@ describe("ChatComposer 粘贴图片", () => {
     expect(textareaOf(container).value).toBe("");
   });
 
-  // 业务意图：体积校验失败要在**发起上传前**拦截并报出上限（与拖拽上传/文件选择同一条校验），
-  // 不能让用户等一次注定失败的大文件上传。
-  test("超过 100MB 的图片：上传前拦截并提示体积上限", async () => {
+  // 图片作为普通附件时由上传端口校验额度，拒绝后保留现有提示且不生成资产。
+  test("图片附件被上传端口拒绝时提示体积限制", async () => {
     const { calls, upload } = recordingUpload();
-    mounted = mountComposer({ supportsImages: false, uploadFiles: upload });
+    mounted = mountComposer({
+      supportsImages: false,
+      uploadFiles: async (files) => {
+        await upload(files);
+        throw Object.assign(new Error(""), { code: "payload_too_large" });
+      },
+    });
     const { container, notices } = mounted;
 
     paste(container, clipboardOf([oversizedImage("huge.png")]));
     await flush();
 
-    expect(calls.length).toBe(0);
+    expect(calls.length).toBe(1);
     expect(notices[0]?.level).toBe("error");
     expect(notices[0]?.message).toBe(COMPOSER_COPY.fileTooLarge);
     expect(assetTiles(container).length).toBe(0);

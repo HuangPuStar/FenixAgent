@@ -230,7 +230,7 @@ describe("ChatComposer 纯化接缝", () => {
 });
 
 describe("注入式文件处理", () => {
-  // 上传回调被注入后按 name/path 映射为附件，体积超限时抛出源 i18n key
+  // 上传回调决定额度，组件保留映射与既有超限错误展示。
   test("uploadComposerFiles delegates to injected upload", async () => {
     const called: File[][] = [];
     const result = await uploadComposerFiles([new File(["a"], "a.txt")], async (files) => {
@@ -240,8 +240,12 @@ describe("注入式文件处理", () => {
     expect(called.length).toBe(1);
     expect(result).toEqual([{ name: "a.txt", path: "user/a.txt" }]);
 
-    const oversized = { size: 92 * 1024 * 1024 + 1, name: "big.bin" } as unknown as File;
-    await expect(uploadComposerFiles([oversized], async () => [])).rejects.toThrow("chatComposer.fileTooLarge");
+    const oversized = { size: 1024 * 1024 * 1024 + 1, name: "big.bin" } as unknown as File;
+    await expect(
+      uploadComposerFiles([oversized], async () => {
+        throw Object.assign(new Error(""), { code: "payload_too_large" });
+      }),
+    ).rejects.toThrow("chatComposer.fileTooLarge");
   });
 
   // 注入 compress 后大图走回调并把 mimeType 归一为 jpeg，小图不触发压缩

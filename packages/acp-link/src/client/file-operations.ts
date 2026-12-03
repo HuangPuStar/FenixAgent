@@ -1,9 +1,11 @@
 import { spawn } from "node:child_process";
 import { link, lstat, mkdir, readdir, realpath, rename, rm, rmdir, stat, unlink } from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
+import type { WorkspaceFileTransferLimits } from "@fenix/plugin-sdk/workspace-file-transfer";
 import { opRead, opReadBinary, opStat, opUpload, opWrite } from "./file-content-operations";
 import { FileOpError, type FileOpResult, isErrnoException } from "./file-operation-errors";
 import { isWithinRoot, resolveAndValidate, shouldHideWorkspaceEntry } from "./file-operation-paths";
+import { executeFileTransfer, type FileTransferChange } from "./file-transfer-operations";
 
 export { setUploadBeforeWriteHookForTest } from "./file-content-operations";
 
@@ -30,6 +32,8 @@ interface FileOpMessage {
   request_id: string;
   operation: string;
   params: Record<string, unknown>;
+  actor_id?: string;
+  source?: string;
 }
 
 // ============================================================================
@@ -344,7 +348,11 @@ async function opZip(workspace: string, params: Record<string, unknown>, signal:
  * Handle a file_op message from RCS.
  * Returns a file_op_result message.
  */
-export async function handleFileOp(msg: FileOpMessage): Promise<FileOpResult> {
+export async function handleFileOp(
+  msg: FileOpMessage,
+  onCommitted?: (change: FileTransferChange) => void,
+  limits?: WorkspaceFileTransferLimits,
+): Promise<FileOpResult> {
   const { request_id, operation, params } = msg;
   const environmentId = params.environmentId as string;
   const controller = new AbortController();
@@ -377,6 +385,23 @@ export async function handleFileOp(msg: FileOpMessage): Promise<FileOpResult> {
     let data: unknown;
 
     switch (operation) {
+      case "import_file":
+      case "export_file":
+        data = await executeFileTransfer(workspace, operation, params, {
+          opId: msg.op_id,
+          signal: controller.signal,
+          limits,
+          onCommitted: () =>
+            onCommitted?.({
+              type: "file_changed",
+              environment_id: environmentId,
+              path: params.path as string,
+              kind: "upload",
+              source: msg.source === "agent" || msg.source === "api" ? msg.source : "user",
+              ...(msg.actor_id ? { actor_id: msg.actor_id } : {}),
+            }),
+        });
+        break;
       case "list":
         data = await opList(workspace, params);
         break;

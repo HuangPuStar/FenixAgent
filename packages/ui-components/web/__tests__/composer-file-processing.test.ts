@@ -26,3 +26,22 @@ test("uses uploaded workspace paths in chat attachments", async () => {
   expect(uploaded[0]?.map((file) => file.name)).toEqual(["SKILL.md"]);
   expect(attachments).toEqual([{ name: "SKILL.md", path: "user/2026/SKILL.md" }]);
 });
+
+// 普通附件允许多个大文件依次进入宿主统一分流，不受旧合计 92MiB 门槛阻拦。
+test("普通附件超过 1GiB 仍交给统一上传端口校验", async () => {
+  const files = ["a.bin", "b.bin"].map((name) => ({ name, size: 1024 * 1024 * 1024 + 1 }) as File);
+  const result = await uploadComposerFiles(files, async (batch) =>
+    batch.map((file) => ({ name: file.name, path: `user/${file.name}` })),
+  );
+  expect(result.map((file) => file.path)).toEqual(["user/a.bin", "user/b.bin"]);
+});
+
+// 同名大文件被拒绝时应给出可翻译的改名提示，不让聊天只显示通用上传失败。
+test("普通附件冲突映射改名提示并保留原始原因", async () => {
+  const cause = Object.assign(new Error("already exists"), { code: "path_conflict" });
+  await expect(
+    uploadComposerFiles([new File(["x"], "a.txt")], async () => {
+      throw cause;
+    }),
+  ).rejects.toMatchObject({ message: "chatComposer.renameRequired", cause });
+});
