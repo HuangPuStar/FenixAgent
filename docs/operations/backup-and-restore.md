@@ -93,7 +93,8 @@ tar -czf config-$(date +%Y%m%d).tar.gz .env docker/deploy.env
    ```bash
    docker compose exec -T postgres pg_restore -U rcs -d rcs --clean --if-exists < rcs-YYYYmmdd.dump
    ```
-2. **恢复文件目录**：`SKILL_DIR`、`WORKSPACE_ROOT`、`workflow`、peri 目录（按需），以及主栈 `oss-data`。必须在 `oss`、`oss-init` 和应用启动前完成恢复，否则会先读到空目录并可能写入新状态。在仓库根还原 OSS：
+2. **恢复文件目录**：`SKILL_DIR`、`WORKSPACE_ROOT`、`workflow`、peri 目录（按需），以及主栈 `oss-data`。必须在 `oss`、`oss-init` 和应用启动前完成恢复，否则会先读到空目录并可能写入新状态。
+   **OSS 必须从空位置恢复**：如果已有 `oss-data`，先将整个目录改名保留（例如 `oss-data.before-restore-<时间>`，使用未占用的名称），确认原路径不存在后再解压；生产对 `docker/main/oss-data` 做同样处理。不得向已有目录叠加解压，以免混入备份之后的对象或 IAM 状态。旧目录保留到恢复验收完成。在仓库根执行：
    ```bash
    tar -xzf oss-data-YYYYmmdd.tar.gz -C .   # 生产改为 -C docker/main
    ```
