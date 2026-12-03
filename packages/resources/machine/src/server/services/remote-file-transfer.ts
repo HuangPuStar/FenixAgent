@@ -1,5 +1,5 @@
-import { FILE_TRANSFER_TIMEOUT_MS } from "../../file-transfer-contract";
 import { type FileOpResult, getFileCapabilities, sendFileOpAndWait } from "../transport/file-ws-port";
+import { getFileTransferPolicy } from "./file-transfer-policy";
 import type {
   FileExportParams,
   FileExportResult,
@@ -32,7 +32,13 @@ export async function remoteImportFile(
 ): Promise<FileImportResult> {
   assertRemoteTransferCapability(machineId);
   const data = unwrapTransferResult(
-    await sendFileOpAndWait(machineId, "import_file", { ...params, environmentId }, FILE_TRANSFER_TIMEOUT_MS, options),
+    await sendFileOpAndWait(
+      machineId,
+      "import_file",
+      { ...params, environmentId },
+      getFileTransferPolicy().uploadTimeoutMs,
+      options,
+    ),
   );
   if (
     data.path !== params.path ||
@@ -53,7 +59,13 @@ export async function remoteExportFile(
 ): Promise<FileExportResult> {
   assertRemoteTransferCapability(machineId);
   const data = unwrapTransferResult(
-    await sendFileOpAndWait(machineId, "export_file", { ...params, environmentId }, FILE_TRANSFER_TIMEOUT_MS, options),
+    await sendFileOpAndWait(
+      machineId,
+      "export_file",
+      { ...params, environmentId },
+      getFileTransferPolicy().uploadTimeoutMs,
+      options,
+    ),
   );
   if (
     typeof data.name !== "string" ||

@@ -7,6 +7,7 @@ import {
   FileTransferDownloadResponseSchema,
   FileTransferErrorResponseSchema,
   FileTransferParamsSchema,
+  FileTransferPolicyResponseSchema,
   FileTransferUploadRequestSchema,
   FileTransferUploadResponseSchema,
 } from "../../../schemas/file-transfer.schema";
@@ -46,13 +47,27 @@ const errors = {
   429: FileTransferErrorResponseSchema,
   503: FileTransferErrorResponseSchema,
 };
-/** 三个认证控制接口；文件正文只走浏览器/执行端与 S3。 */
+/** 认证策略与传输控制接口；文件正文只走浏览器/执行端与 S3。 */
 export function createWebFileTransferRoutes(deps: WebMachineRouteDependencies) {
   return new Elysia({ name: "web-file-transfer", prefix: "/environments" })
     .use(deps.authGuardPlugin)
     .onRequest(({ set }) => {
       set.headers["Cache-Control"] = "no-store";
     })
+    .get(
+      "/:id/file-transfer-policy",
+      ({ store, params }) => respond(() => machineFileTransferFacade.policy(actor(store), params.id)),
+      {
+        sessionAuth: true,
+        params: FileTransferParamsSchema,
+        response: { 200: FileTransferPolicyResponseSchema, ...errors },
+        detail: {
+          tags: ["FS"],
+          summary: "读取文件传输策略",
+          description: "校验环境权限后返回单文件业务上限和大文件每段传输超时，不依赖 S3 是否启用。",
+        },
+      },
+    )
     .post(
       "/:id/file-uploads",
       ({ store, params, body }) =>
@@ -65,14 +80,14 @@ export function createWebFileTransferRoutes(deps: WebMachineRouteDependencies) {
         detail: {
           tags: ["FS"],
           summary: "初始化大文件上传",
-          description: "校验权限、存储和执行能力后签发临时 PUT URL，支持超过 20MiB 且不超过 1GiB 的文件。",
+          description: "校验权限、业务限额、存储和执行能力后签发临时 PUT URL，支持超过 20MiB 的文件。",
         },
       },
     )
     .post(
       "/:id/file-uploads/:uploadId/complete",
       ({ store, params, body, request, server }) => {
-        // 仅搬运控制请求关闭 Bun 空闲超时，业务仍以十分钟信号截止。
+        // 仅搬运控制请求关闭 Bun 空闲超时，业务仍受本段传输超时约束。
         server?.timeout(request, 0);
         return respond(() =>
           machineFileTransferFacade.completeUpload(actor(store), params.id, params.uploadId, body, request.signal),

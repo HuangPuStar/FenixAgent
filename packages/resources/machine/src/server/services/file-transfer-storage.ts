@@ -1,6 +1,6 @@
 import { S3Client } from "bun";
-import { FILE_TRANSFER_URL_TTL_SECONDS } from "../../file-transfer-contract";
 import { getMachineConfig } from "../config";
+import { fileTransferUrlTtlSeconds } from "./file-transfer-policy";
 import { FileServiceError } from "./file-types";
 
 /** 私有临时对象的可信 HEAD 元数据。 */
@@ -11,6 +11,7 @@ export interface TransferObjectInfo {
 /** Machine 专用的 S3 adapter；正文由执行端直接搬运。 */
 export class FileTransferStorage {
   private readonly client: S3Client;
+  private readonly ttlSeconds = fileTransferUrlTtlSeconds();
   constructor() {
     const config = getMachineConfig().fileTransfer;
     if (!config) throw new FileServiceError("未配置大文件存储，请联系管理员配置 S3", "config_error", 422);
@@ -20,7 +21,7 @@ export class FileTransferStorage {
   sign(key: string, method: "GET" | "PUT", contentDisposition?: string): string {
     return this.client.presign(key, {
       method,
-      expiresIn: FILE_TRANSFER_URL_TTL_SECONDS,
+      expiresIn: this.ttlSeconds,
       ...(contentDisposition ? { contentDisposition } : {}),
     });
   }
@@ -28,7 +29,7 @@ export class FileTransferStorage {
   async head(key: string, signal: AbortSignal): Promise<TransferObjectInfo> {
     let response: Response;
     try {
-      response = await fetch(this.client.presign(key, { method: "HEAD", expiresIn: FILE_TRANSFER_URL_TTL_SECONDS }), {
+      response = await fetch(this.client.presign(key, { method: "HEAD", expiresIn: this.ttlSeconds }), {
         method: "HEAD",
         signal,
         redirect: "error",

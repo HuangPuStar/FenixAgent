@@ -49,7 +49,7 @@ function file(size: number, name = "dataset.bin"): File {
 
 /** 等待控制接口解包，以观察真实上传流程的下一个网络阶段。 */
 async function flush() {
-  for (let i = 0; i < 12; i++) await Promise.resolve();
+  for (let i = 0; i < 36; i++) await Promise.resolve();
 }
 
 beforeEach(() => {
@@ -59,6 +59,8 @@ beforeEach(() => {
   complete = undefined;
   globalThis.XMLHttpRequest = TransferXhr as unknown as typeof XMLHttpRequest;
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).endsWith("/file-transfer-policy"))
+      return Response.json({ success: true, data: { maxFileBytes: 1024 ** 3, uploadTimeoutMs: 600_000 } });
     const url = String(input);
     requests.push({
       url,
@@ -117,7 +119,9 @@ test("20MiB 使用原上传，20MiB 加 1 字节使用 S3 PUT", async () => {
 // 聊天也必须共用分批入口，避免多个小文件合计突破原 HTTP/WS 正文预算。
 test("聊天普通附件按 20MiB 顺序分批并汇总结果", async () => {
   const names: string[][] = [];
-  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).endsWith("/file-transfer-policy"))
+      return Response.json({ success: true, data: { maxFileBytes: 1024 ** 3, uploadTimeoutMs: 600_000 } });
     const form = init?.body as FormData;
     const files = form.getAll("files") as File[];
     names.push(files.map((item) => item.name));
@@ -205,6 +209,7 @@ test("初始化取消后不 PUT，预先取消不发控制请求", async () => {
   initialize = () => initialized.promise;
   const controller = new AbortController();
   const pending = fs.uploadFiles("env", [file(threshold + 1)], { signal: controller.signal });
+  await flush();
   controller.abort();
   initialized.resolve(
     Response.json({
@@ -251,6 +256,8 @@ test("大文件通过原生链接下载，未知大小先读取父目录元数�
   };
   globalThis.document = { createElement: () => anchor, body: { appendChild() {} } } as unknown as Document;
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).endsWith("/file-transfer-policy"))
+      return Response.json({ success: true, data: { maxFileBytes: 1024 ** 3, uploadTimeoutMs: 600_000 } });
     const url = String(input);
     urls.push(url);
     if (url.includes("/fs?"))
@@ -306,7 +313,9 @@ test("下载准备取消后忽略迟到签名地址", async () => {
 // 分批不能破坏现有覆盖条件索引，后批失败仍须报告此前成功和未执行路径。
 test("小文件分批保留覆盖条件与部分完成明细", async () => {
   const forms: FormData[] = [];
-  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).endsWith("/file-transfer-policy"))
+      return Response.json({ success: true, data: { maxFileBytes: 1024 ** 3, uploadTimeoutMs: 600_000 } });
     forms.push(init?.body as FormData);
     if (forms.length === 1)
       return Response.json({
@@ -421,6 +430,8 @@ test("小文件批成功后大文件失败保留完整上传结果", async () =>
   const urls: string[] = [];
   const uploaded = { name: "a.bin", path: "user/folder/a.bin", size: threshold };
   globalThis.fetch = (async (input: RequestInfo | URL) => {
+    if (String(input).endsWith("/file-transfer-policy"))
+      return Response.json({ success: true, data: { maxFileBytes: 1024 ** 3, uploadTimeoutMs: 600_000 } });
     const url = String(input);
     urls.push(url);
     return url.endsWith("/file-uploads")

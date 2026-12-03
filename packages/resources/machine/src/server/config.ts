@@ -22,6 +22,10 @@ export interface MachineModuleConfig {
   readonly fileWsIdentityStrict: boolean;
   /** `/web/file-events` 文件变更事件订阅的并发连接上限（与 YJS 分池）。 */
   readonly fileEventsMaxClients: number;
+  /** Web 单文件业务上限，独立于执行节点的启动硬限制。 */
+  readonly fileTransferMaxBytes: number;
+  /** 大文件每段传输预算；浏览器 PUT 与执行端搬运分别计时。 */
+  readonly fileTransferTimeoutMs: number;
   /** Optional Office deployment; only URL and shared JWT secret are new deployment inputs. */
   readonly fileEditing?: MachineEditingConfig;
   /** 共享 S3 的受限应用凭据与 Machine 临时桶；未配置时禁用大文件中转。 */
@@ -44,6 +48,8 @@ const MachineModuleConfigSchema: z.ZodType<MachineModuleConfig> = z.strictObject
   defaultMachineId: z.string().min(1).optional(),
   fileWsIdentityStrict: z.boolean(),
   fileEventsMaxClients: z.number().int().positive(),
+  fileTransferMaxBytes: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  fileTransferTimeoutMs: z.number().int().positive().max(86_400_000),
   fileEditing: z.object({ publicUrl: z.string(), jwtSecret: z.string(), baseUrl: z.string() }).optional(),
   fileTransfer: z
     .strictObject({

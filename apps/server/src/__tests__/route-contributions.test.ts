@@ -345,6 +345,7 @@ test("真实 profile 装配后各包的路由进入对应槽", async () => {
     "POST /environments/:id/fs/rename",
     "DELETE /environments/:id/fs/batch",
     "GET /environments/:id/fs/download-zip",
+    "GET /environments/:id/file-transfer-policy",
     "POST /environments/:id/file-uploads",
     "POST /environments/:id/file-uploads/:uploadId/complete",
     "POST /environments/:id/file-downloads",

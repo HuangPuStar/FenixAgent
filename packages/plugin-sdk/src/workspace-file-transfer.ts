@@ -25,19 +25,45 @@ export interface WorkspaceFileTransferOptions {
   opId?: string;
   /** Called only for a first publish, never for a replayed operation receipt. */
   onCommitted?: () => void;
+  /** Startup limits supplied by the execution owner; omitted callers retain the defaults. */
+  limits?: WorkspaceFileTransferLimits;
+}
+
+/** Independent execution-point ceiling, without any environment-variable dependency in the SDK. */
+export interface WorkspaceFileTransferLimits {
+  maxBytes: number;
+  timeoutMs: number;
+}
+
+/** Reject invalid budgets before timers or filesystem resources are acquired. */
+function executionLimits(options: WorkspaceFileTransferOptions): WorkspaceFileTransferLimits {
+  const limits = options.limits ?? { maxBytes: FILE_TRANSFER_MAX_BYTES, timeoutMs: FILE_TRANSFER_TIMEOUT_MS };
+  if (
+    !Number.isSafeInteger(limits.maxBytes) ||
+    limits.maxBytes <= 0 ||
+    !Number.isSafeInteger(limits.timeoutMs) ||
+    limits.timeoutMs <= 0 ||
+    limits.timeoutMs > 2_147_483_647
+  )
+    throw workspaceTransferError("EINVAL", "Invalid file transfer execution limits");
+  return limits;
 }
 
 let active = false;
 
 /** Bound each execution point without queuing multi-hundred-MiB transfers. */
-async function transfer<T>(options: WorkspaceFileTransferOptions, execute: (signal: AbortSignal) => Promise<T>) {
+async function transfer<T>(
+  options: WorkspaceFileTransferOptions,
+  limits: WorkspaceFileTransferLimits,
+  execute: (signal: AbortSignal) => Promise<T>,
+) {
   options.signal?.throwIfAborted();
   if (active) throw workspaceTransferError("FILE_TRANSFER_BUSY", "Another file transfer is already running");
   active = true;
   const controller = new AbortController();
   const timeout = setTimeout(
     () => controller.abort(new DOMException("File transfer timed out", "TimeoutError")),
-    FILE_TRANSFER_TIMEOUT_MS,
+    limits.timeoutMs,
   );
   const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal;
   try {
@@ -87,11 +113,12 @@ export async function importWorkspaceFile(
   params: WorkspaceFileImport,
   options: WorkspaceFileTransferOptions = {},
 ): Promise<{ name: string; path: string; size: number; version: string }> {
+  const limits = executionLimits(options);
   if (!Number.isSafeInteger(params.expectedSize) || params.expectedSize < 0)
     throw workspaceTransferError("EINVAL", "Invalid transfer size");
-  if (params.expectedSize > FILE_TRANSFER_MAX_BYTES)
+  if (params.expectedSize > limits.maxBytes)
     throw workspaceTransferError("EFBIG", "File exceeds the transfer size limit");
-  return transfer(options, async (signal) => {
+  return transfer(options, limits, async (signal) => {
     try {
       await cleanupWorkspaceTransferFiles(workspace, signal);
     } catch (error) {
@@ -109,7 +136,7 @@ export async function importWorkspaceFile(
     if (!response.body) throw workspaceTransferError("TRANSFER_HTTP_ERROR", "Object storage returned no file body");
     const result = await writeWorkspaceFileStream(workspace, params.path, response.body, {
       expectedSize: params.expectedSize,
-      maxBytes: FILE_TRANSFER_MAX_BYTES,
+      maxBytes: limits.maxBytes,
       signal,
       opId: options.opId,
       onCommitted: options.onCommitted,
@@ -124,13 +151,14 @@ export async function exportWorkspaceFile(
   params: WorkspaceFileExport,
   options: WorkspaceFileTransferOptions = {},
 ): Promise<{ name: string; size: number }> {
+  const limits = executionLimits(options);
   if (!Number.isSafeInteger(params.maxBytes) || params.maxBytes < 0)
     throw workspaceTransferError("EINVAL", "Invalid transfer size budget");
-  return transfer(options, (signal) =>
+  return transfer(options, limits, (signal) =>
     withWorkspaceFileReadStream(
       workspace,
       params.path,
-      { maxBytes: Math.min(FILE_TRANSFER_MAX_BYTES, params.maxBytes), signal },
+      { maxBytes: Math.min(limits.maxBytes, params.maxBytes), signal },
       async ({ stream, size, name }) => {
         const response = await objectRequest(params.uploadUrl, {
           method: "PUT",

@@ -99,7 +99,7 @@
         "contextUsed": "{{count}} / {{limit}} tokens used",
         "contextUsedUnknownLimit": "{{count}} tokens used; context limit unknown",
         "fileButton": "File",
-        "fileTooLarge": "A file cannot exceed 1GiB",
+        "fileTooLarge": "The file exceeds the configured upload limit",
         "renameRequired": "The file cannot be overwritten. Rename it and try again.",
         "hint": "Enter to send, Shift+Enter for newline · Paste image or type @ to reference file",
         "newSession": "New Thread",
@@ -205,13 +205,12 @@
         "title": "Assets to send"
       },
       "filePicker": {
-        "fileTooLarge": "{{name}} is too large (max {{max}})",
         "loadFailed": "Failed to load files",
         "noFiles": "No files",
         "searchPlaceholder": "Search files...",
         "uploadFailed": "Upload failed",
         "uploadFile": "Upload file",
-        "uploadTooLarge": "Upload failed: a file cannot exceed 1GiB",
+        "uploadTooLarge": "Upload failed: the file exceeds the configured upload limit",
         "renameRequired": "The file cannot be overwritten. Rename it and try again.",
         "uploadPartialFailed": "{{message}} Failed file: {{failedFile}}. Uploaded {{completedCount}} file(s); {{remainingCount}} not attempted.",
         "uploadPartialUnknown": "{{message}} {{uncertainFile}}: the save result is unknown. Confirmed uploaded {{completedCount}} file(s); {{remainingCount}} not attempted. Refresh the file list to confirm before retrying."

@@ -157,6 +157,8 @@ services:
             RCS_S3_SECRET_ACCESS_KEY: ${RCS_S3_SECRET_ACCESS_KEY:-}
             RCS_S3_REGION: ${RCS_S3_REGION:-us-east-1}
             RCS_FILE_TRANSFER_S3_BUCKET: ${RCS_FILE_TRANSFER_S3_BUCKET:-fenix-transfers}
+            RCS_FILE_TRANSFER_MAX_SIZE_MB: ${RCS_FILE_TRANSFER_MAX_SIZE_MB:-1024}
+            RCS_FILE_TRANSFER_TIMEOUT_SECONDS: ${RCS_FILE_TRANSFER_TIMEOUT_SECONDS:-600}
             # env_file 同时服务 Compose 插值；显式抹除管理员凭据，主进程只持有受限应用身份。
             OSS_ROOT_ACCESS_KEY: ""
             OSS_ROOT_SECRET_KEY: ""

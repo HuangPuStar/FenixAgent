@@ -28,15 +28,12 @@ test("uses uploaded workspace paths in chat attachments", async () => {
 });
 
 // 普通附件允许多个大文件依次进入宿主统一分流，不受旧合计 92MiB 门槛阻拦。
-test("普通附件接受 1GiB 文件且不限制合计大小", async () => {
-  const files = ["a.bin", "b.bin"].map((name) => ({ name, size: 1024 * 1024 * 1024 }) as File);
+test("普通附件超过 1GiB 仍交给统一上传端口校验", async () => {
+  const files = ["a.bin", "b.bin"].map((name) => ({ name, size: 1024 * 1024 * 1024 + 1 }) as File);
   const result = await uploadComposerFiles(files, async (batch) =>
     batch.map((file) => ({ name: file.name, path: `user/${file.name}` })),
   );
   expect(result.map((file) => file.path)).toEqual(["user/a.bin", "user/b.bin"]);
-  await expect(
-    uploadComposerFiles([{ name: "too-big.bin", size: 1024 * 1024 * 1024 + 1 } as File], async () => []),
-  ).rejects.toThrow("chatComposer.fileTooLarge");
 });
 
 // 同名大文件被拒绝时应给出可翻译的改名提示，不让聊天只显示通用上传失败。

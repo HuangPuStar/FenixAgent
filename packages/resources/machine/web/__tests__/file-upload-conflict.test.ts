@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { ApiError } from "@fenix/web-runtime/api/request";
 import { createInstance } from "i18next";
 import { uploadFiles } from "../api/fs";
@@ -10,6 +10,11 @@ const originalXhr = globalThis.XMLHttpRequest;
 const i18n = createInstance();
 await i18n.init({ lng: "zh", ns: [MACHINE_NS], resources: { zh: { [MACHINE_NS]: machineResources.zh } } });
 const translate = i18n.getFixedT("zh", MACHINE_NS);
+
+beforeEach(() => {
+  globalThis.fetch = (async () =>
+    Response.json({ success: true, data: { maxFileBytes: 1024 ** 3, uploadTimeoutMs: 600_000 } })) as typeof fetch;
+});
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
@@ -63,14 +68,15 @@ describe("文件冲突反馈", () => {
 
   // 实际请求解包应保留409信封中的稳定code，让上传、重命名和移动显示冲突文案。
   test("上传 ApiError 保留冲突 code 并映射双语反馈", async () => {
-    globalThis.fetch = mock(
-      async () =>
-        new Response(
-          JSON.stringify({
-            error: { type: "path_conflict", code: "path_conflict", message: "private internal path" },
-          }),
-          { status: 409, headers: { "Content-Type": "application/json" } },
-        ),
+    globalThis.fetch = mock(async (input: RequestInfo | URL) =>
+      String(input).endsWith("/file-transfer-policy")
+        ? Response.json({ success: true, data: { maxFileBytes: 1024 ** 3, uploadTimeoutMs: 600_000 } })
+        : new Response(
+            JSON.stringify({
+              error: { type: "path_conflict", code: "path_conflict", message: "private internal path" },
+            }),
+            { status: 409, headers: { "Content-Type": "application/json" } },
+          ),
     );
     let uploadError: unknown;
     try {

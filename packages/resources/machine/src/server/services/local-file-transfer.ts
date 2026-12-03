@@ -1,5 +1,6 @@
 import { NotFoundError } from "@fenix/platform-sdk";
 import { publishFileChanged } from "./file-event-limiter";
+import { getFileTransferPolicy } from "./file-transfer-policy";
 import type {
   FileExportParams,
   FileExportResult,
@@ -18,8 +19,10 @@ export async function localImportFile(
   const resolved = await resolveWorkspacePath(environmentId, ".");
   if (!resolved) throw new NotFoundError("环境不存在");
   const { importWorkspaceFile } = await import("@fenix/plugin-sdk/workspace-file-transfer");
+  const policy = getFileTransferPolicy();
   return importWorkspaceFile(resolved.workspaceDir, params, {
     ...options,
+    limits: { maxBytes: policy.maxFileBytes, timeoutMs: policy.uploadTimeoutMs },
     onCommitted: () =>
       publishFileChanged(environmentId, {
         kind: "upload",
@@ -38,5 +41,9 @@ export async function localExportFile(
   const resolved = await resolveWorkspacePath(environmentId, ".");
   if (!resolved) throw new NotFoundError("环境不存在");
   const { exportWorkspaceFile } = await import("@fenix/plugin-sdk/workspace-file-transfer");
-  return exportWorkspaceFile(resolved.workspaceDir, params, options);
+  const policy = getFileTransferPolicy();
+  return exportWorkspaceFile(resolved.workspaceDir, params, {
+    ...options,
+    limits: { maxBytes: policy.maxFileBytes, timeoutMs: policy.uploadTimeoutMs },
+  });
 }

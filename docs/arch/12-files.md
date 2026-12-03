@@ -453,7 +453,7 @@ sequenceDiagram
 - **busy 的 HTTP 映射（运营修订）**：`busy` → **429 + `Retry-After: 1`**（瞬时容量问题，不是服务端故障）；不得映射 503（503 会让集成方误判故障并停止退避）。`busy` 拒绝计入指标。
 - **字节与进度**：
   - 双向 file-ws 消息上限统一为 **128MiB**；`RCS_WS_MAX_PAYLOAD_MB` 与 `RCS_FILE_WS_MAX_PAYLOAD_MB` 默认均为 128，且不允许配置更大值。旧 Base64 上传及下载（单文件和 ZIP）实际文件上限均为 **92MiB**，编码后约 122.67MiB。S3 搬运只经 WS 发送小型指令及回执，正文不占该预算。
-  - 旧本地/远程 multipart 上传单文件上限 92MiB、全站 HTTP body 兜底 108MiB 不变。远程旧上传批次总量仍 ≤92MiB。Web 客户端统一按每批合计 ≤20MiB 顺序发送小文件，单文件 >20MiB 独立走 S3，产品上限为 1GiB；目录上传保留相对路径，不拆分单文件。
+  - 旧本地/远程 multipart 上传单文件上限 92MiB、全站 HTTP body 兜底 108MiB 不变。远程旧上传批次总量仍 ≤92MiB。Web 客户端统一按每批合计 ≤20MiB 顺序发送小文件，单文件 >20MiB 独立走 S3，业务上限默认 1GiB、可由 RCS 配置；目录上传保留相对路径，不拆分单文件。
   - 原 Base64 端点与远程 ZIP 下载保留整包协议，超限 413、不截断。S3 单文件上传/下载要求主服务与 acp-link 均支持 `s3Transfer`；旧机器未声明能力时明确提示升级，不回退超大 Base64。
   - **运行时约束**：Bun 1.4.2 原生 WebSocket 客户端接收消息固定上限为 128MiB，服务端的 maxPayloadLength 无法覆盖它。100,000,000 字节文件整包编码后仍低于该限制，本地真实文件通道验证通过；100MiB 文件编码后会在该版本的远程客户端接收阶段断开。上传上限因此设为 92MiB；Bun 1.4.2 真实项目通道已验证恰好 96,468,992 字节上传及下载 SHA256 一致，随后 tree 可用、连接存活。生产镜像基座已升到 1.4.3（与 CI 一致），上述 128MiB/92MiB 边界需用同一用例在 1.4.3 复测后再调整。
   - 文件区进度条复用 XHR 上传事件，按批次字节数加权；浏览器发送完成后显示「正在保存文件」，HTTP 成功响应后才结束。切换环境或卸载组件会取消请求，旧进度不得覆盖新任务。
@@ -484,10 +484,10 @@ sequenceDiagram
 
 ### 7.10 S3 中转单文件
 
-1. Machine 持有三个认证控制接口：`POST /web/environments/:id/file-uploads`、`POST /web/environments/:id/file-uploads/:uploadId/complete`、`POST /web/environments/:id/file-downloads`。每次调用都重新校验组织与环境属主，签名响应禁止缓存；UUID 本身不授予访问权。
+1. Machine 持有只读配置 `GET /web/environments/:id/file-transfer-policy`，返回 `{maxFileBytes,uploadTimeoutMs}`，不依赖 S3 是否启用；前端统一上传/下载 API 每次操作读取一次。另有三个认证控制接口：`POST /web/environments/:id/file-uploads`、`POST /web/environments/:id/file-uploads/:uploadId/complete`、`POST /web/environments/:id/file-downloads`。每次调用都重新校验组织与环境属主，响应禁止缓存；UUID 本身不授予访问权。
 2. 上传为浏览器 PUT 私有对象 → complete 时 HEAD 校验长度与 ETag → 执行端条件 GET → 安全暂存 → 原子无覆盖提交。文件正文不经过主服务，完成响应保持既有 `files` DTO；同名 409，显式覆盖大文件需改名。
-3. 下载为执行端安全读取普通文件并 PUT 私有对象 → 主服务核验对象 → 浏览器原生 GET 下载；文件名通过 Content-Disposition 设置。下载准备与上传搬运均以 10 分钟为上限，仅这两类控制请求关闭 Bun 请求级空闲超时，前端与入口代理允许 11 分钟。
-4. SDK 的纯 `file-transfer-contract` 是 20MiB、1GiB、超时与 15 分钟签名有效期的唯一常量来源。本地和 acp-link 共用流式文件/HTTP 工具，保持有限缓冲、实际字节计数、内容 SHA-256、O_NOFOLLOW 父目录约束与无覆盖提交。
+3. 下载为执行端安全读取普通文件并 PUT 私有对象 → 主服务核验对象 → 浏览器原生 GET 下载；文件名通过 Content-Disposition 设置。Machine 启动配置 `RCS_FILE_TRANSFER_MAX_SIZE_MB` / `RCS_FILE_TRANSFER_TIMEOUT_SECONDS` 默认 1024MiB/600 秒，分别控制 Web 单文件上传及 S3 导出大小、每段传输超时；小文件上传也检查大小，但保留旧传输超时。浏览器 PUT 与 RCS 搬运分别计时，上传 ID 仍是 UUIDv4，不增加整次上传截止。仅搬运控制请求关闭 Bun 空闲超时；控制等待为配置加 60 秒，签名有效期为配置加 300 秒，Nginx 默认仍为 1g/660s。
+4. SDK 的纯 `file-transfer-contract` 提供 20MiB 阈值及默认执行额度。acp-link 启动读取 `ACP_FILE_TRANSFER_MAX_SIZE_MB` / `ACP_FILE_TRANSFER_TIMEOUT_SECONDS`（默认 1024MiB/600 秒），通过进程内 `options.limits` 传给 SDK；不改 file_op 参数或动态获取配置，SDK 不读取环境变量，本地执行使用 Machine 配置。本地和 acp-link 共用流式文件/HTTP 工具，保持有限缓冲、实际字节计数、内容 SHA-256、O_NOFOLLOW 父目录约束与无覆盖提交。
 5. `import_file` / `export_file` 复用 `file_op`，均不自动重试。每个执行端同时最多搬运一个文件；取消、断连、换链和关闭时通知执行端并释放 pending、流与暂存。Linux 优先使用 `O_TMPFILE` 并从描述符发布，无名 inode 崩溃后由内核回收；fallback 只在 workspace 外、同文件系统的服务私有 `.fenix-transfer-staging` 中暂存，目录必须归当前服务身份所有且权限 0700。共享大文件导入实现内部仅清理该私有目录中超过 24 小时的暂存，工作区注册不触发清理，不遍历或按名称删除用户文件；无法安全原子发布时失败。
 6. 导入使用 `uploadId` 派生 opId，复用既有 10 分钟进程内回执与路径锁；只有首次提交发布 upload 变更事件。重启或回执过期后，已存在目标返回 409，不提供持久恢复保证。
 7. OSS 属于 main 编排中的 RCS 基础设施，根开发编排同步结构：`oss 健康 → oss-init 成功 → rcs`。共享连接由宿主 `RCS_S3_*` 声明并注入；endpoint 接受 HTTP/HTTPS origin，不带用户信息、path、query 或 fragment，浏览器、主服务和执行机器须均可访问同一地址。传输桶名由 Machine `RCS_FILE_TRANSFER_S3_BUCKET` 声明。RAGFlow/workflow 自有实例保持独立。

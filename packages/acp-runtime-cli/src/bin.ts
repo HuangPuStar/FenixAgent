@@ -14,6 +14,8 @@
  *   RCS_USER_ID         用户 ID (可选)
  *   RCS_LABELS          节点标签，逗号分隔 (默认 remote-runtime)
  *   RCS_MACHINE_NAME    机器显示名称 (可选，不传则使用 hostname)
+ *   ACP_FILE_TRANSFER_MAX_SIZE_MB  S3 单文件搬运硬上限，MiB 正整数（默认 1024）
+ *   ACP_FILE_TRANSFER_TIMEOUT_SECONDS  S3 单次搬运总预算，秒正整数（默认 600）
  *   AGENT_TYPE          Agent 类型: peri (默认)、opencode、ccb、claude-code
  *                       必须与实际启动的 agent 命令匹配，否则 RCS 无法管理生命周期
  *   SUPPORTED_ENGINE_TYPES  该 machine 支持的引擎列表，JSON 格式
@@ -68,6 +70,9 @@ if (args.length === 0) {
   console.log("  RCS_USER_ID         用户 ID (可选)");
   console.log("  RCS_LABELS          节点标签，逗号分隔 (默认 remote-runtime)");
   console.log("  RCS_MACHINE_NAME    机器显示名称 (默认 hostname)");
+  console.log("  ACP_FILE_TRANSFER_MAX_SIZE_MB  S3 单文件搬运硬上限，MiB 正整数 (默认 1024)");
+  console.log("  ACP_FILE_TRANSFER_TIMEOUT_SECONDS  S3 单次搬运总预算，秒正整数 (默认 600)");
+  console.log("                     两项限制仅在启动时读取，修改后须重启；空值或非法值会终止启动");
   console.log("  AGENT_TYPE          Agent 类型: peri (默认)、opencode、ccb、claude-code");
   console.log("                     必须与实际 agent 命令匹配，否则 RCS 无法管理生命周期");
   console.log("  SUPPORTED_ENGINE_TYPES  支持的引擎列表 JSON，默认全部四种");

@@ -41,6 +41,8 @@ beforeEach(() => {
   stages.length = 0;
   globalThis.XMLHttpRequest = ObjectPut as unknown as typeof XMLHttpRequest;
   globalThis.fetch = (async (input: RequestInfo | URL) => {
+    if (String(input).endsWith("/file-transfer-policy"))
+      return Response.json({ success: true, data: { maxFileBytes: 1024 ** 3, uploadTimeoutMs: 600_000 } });
     const url = String(input);
     if (url.endsWith("/fs/user")) {
       stages.push("small");

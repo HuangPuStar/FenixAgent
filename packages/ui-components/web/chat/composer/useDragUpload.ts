@@ -2,7 +2,6 @@ import { type DragEvent, useCallback, useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next";
 import { UI_COMPONENTS_NS } from "../../i18n/namespace";
 import { type ComposerFileInfo, getChatUploadPath, type UploadComposerFiles } from "./composer-file-processing";
-import { MAX_ATTACHMENT_SIZE_BYTES } from "./internal/attachment-limits";
 
 /**
  * 处理操作系统文件拖入 → 上传 → 进度状态管理。
@@ -104,11 +103,6 @@ export function useDragUpload({
       // 逐个文件上传
       const fileList = Array.from(files);
       for (const file of fileList) {
-        if (file.size > MAX_ATTACHMENT_SIZE_BYTES) {
-          onError?.(t("chat.components.filePicker.fileTooLarge", { name: file.name, max: "1GiB" }), file.name);
-          continue;
-        }
-
         setUploadingCount((c) => c + 1);
 
         try {
@@ -129,11 +123,13 @@ export function useDragUpload({
           const key = error instanceof Error ? error.message : "";
           const message = key.startsWith("chatComposer.")
             ? t(`chat.components.${key}`)
-            : code === "path_conflict" || code === "large_file_overwrite"
-              ? t("chat.components.filePicker.renameRequired")
-              : key
-                ? key
-                : t("chat.components.filePicker.uploadFailed");
+            : code === "payload_too_large"
+              ? t("chat.components.filePicker.uploadTooLarge")
+              : code === "path_conflict" || code === "large_file_overwrite"
+                ? t("chat.components.filePicker.renameRequired")
+                : key
+                  ? key
+                  : t("chat.components.filePicker.uploadFailed");
           onError?.(message, file.name);
         } finally {
           setUploadingCount((c) => c - 1);

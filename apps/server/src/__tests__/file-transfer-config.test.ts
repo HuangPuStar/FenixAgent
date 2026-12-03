@@ -28,6 +28,33 @@ test("全无 S3 配置时不启用大文件中转", async () => {
   ).toBeUndefined();
 });
 
+// 业务策略独立于 OSS 是否启用，默认值与执行端保持相同且可供前端读取。
+test("未配置业务策略时采用一 GiB 和每段十分钟", async () => {
+  const projected = await project({});
+  expect(projected.fileTransferMaxBytes).toBe(1_073_741_824);
+  expect(projected.fileTransferTimeoutMs).toBe(600_000);
+});
+
+// RCS 的启动配置只在宿主声明边界换算单位，资源配置读取到同一策略。
+test("RCS 大小和每段超时独立投影并支持调小", async () => {
+  const projected = await project({ RCS_FILE_TRANSFER_MAX_SIZE_MB: "64", RCS_FILE_TRANSFER_TIMEOUT_SECONDS: "30" });
+  initializeMachineModuleConfig(projected);
+  expect(getMachineConfig().fileTransferMaxBytes).toBe(67_108_864);
+  expect(getMachineConfig().fileTransferTimeoutMs).toBe(30_000);
+});
+
+// 非法或超过暂存保留期的业务策略应在启动阶段拒绝。
+test.each([
+  { RCS_FILE_TRANSFER_MAX_SIZE_MB: "0" },
+  { RCS_FILE_TRANSFER_MAX_SIZE_MB: "1.5" },
+  { RCS_FILE_TRANSFER_MAX_SIZE_MB: "8589934592" },
+  { RCS_FILE_TRANSFER_TIMEOUT_SECONDS: "-1" },
+  { RCS_FILE_TRANSFER_TIMEOUT_SECONDS: "invalid" },
+  { RCS_FILE_TRANSFER_TIMEOUT_SECONDS: "86401" },
+])("拒绝非法 RCS 业务策略 %j", async (input) => {
+  await expect(project(input)).rejects.toThrow("RCS_FILE_TRANSFER_");
+});
+
 // 任一连接字段缺失必须阻断启动，避免拿半份配置接收用户上传。
 test("拒绝所有部分 S3 配置且错误不含密钥", async () => {
   for (const missing of Object.keys(connection)) {

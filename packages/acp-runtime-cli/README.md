@@ -74,6 +74,12 @@ RCS_TENANT_ID=<组织ID> \
 | `RCS_USER_ID` | — | 用户 ID，进一步限定机器可见范围 |
 | `RCS_LABELS` | `remote-runtime` | 节点标签，逗号分隔（如 `production,gpu`），用于调度筛选 |
 | `RCS_MACHINE_NAME` | 系统主机名 | 机器在 RCS 中的显示名称 |
+| `ACP_FILE_TRANSFER_MAX_SIZE_MB` | `1024` | 远程 S3 文件导入、导出的单文件硬上限，单位 MiB（1 MiB = 1,048,576 字节） |
+| `ACP_FILE_TRANSFER_TIMEOUT_SECONDS` | `600` | 每次远程 S3 文件搬运的总执行预算，单位秒 |
+
+这两个 `ACP_*` 变量在 machine 客户端启动时各读取一次，修改后须重启。未设置时使用默认值；空值、非正整数、非有限数或溢出会导致启动失败，错误标识变量名，不回显配置值。容量最大为 `8589934591` MiB，超时最大为 `2147483` 秒，分别受 JavaScript 安全整数和定时器范围约束。
+
+RCS 的 `RCS_FILE_TRANSFER_MAX_SIZE_MB` / `RCS_FILE_TRANSFER_TIMEOUT_SECONDS` 控制 Web 上传与下载准备预算，须在主服务单独配置。远程传输仍受此处的执行硬限制约束；这些变量不调整旧 file-ws 传输、预览或编辑额度。
 
 ### AGENT_TYPE
 

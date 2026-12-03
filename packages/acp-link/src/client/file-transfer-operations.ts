@@ -20,7 +20,7 @@ export interface FileTransferChange {
 /** Map safe transfer diagnostics without replacing legacy snapshot size messages. */
 function transferFailure(error: unknown): FileOpError {
   const code = isErrnoException(error) ? error.code : undefined;
-  if (code === "EFBIG") return new FileOpError("File exceeds 1GiB transfer limit", "payload_too_large", 413);
+  if (code === "EFBIG") return new FileOpError("File exceeds the transfer size limit", "payload_too_large", 413);
   if (code === "FILE_TRANSFER_BUSY") return new FileOpError("Another file transfer is running", "busy", 429);
   if (code === "TRANSFER_SIZE_MISMATCH")
     return new FileOpError("Transferred file length differs from its declaration", "validation_error", 400);

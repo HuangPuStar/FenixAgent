@@ -25,6 +25,8 @@ beforeEach(() => {
   fetchMock.body = null;
   originalFetch = globalThis.fetch;
   globalThis.fetch = mock(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    if (String(input).endsWith("/file-transfer-policy"))
+      return Response.json({ success: true, data: { maxFileBytes: 1024 ** 3, uploadTimeoutMs: 600_000 } });
     fetchMock.lastUrl = String(input);
     fetchMock.method = init?.method ?? "GET";
     fetchMock.body = init?.body ?? null;

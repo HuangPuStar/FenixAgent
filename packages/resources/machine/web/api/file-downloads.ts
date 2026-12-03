@@ -1,5 +1,6 @@
 import { ApiError, request, unwrap } from "@fenix/web-runtime/api/request";
-import { FILE_TRANSFER_CLIENT_TIMEOUT_MS, FILE_TRANSFER_THRESHOLD_BYTES } from "../../src/file-transfer-contract";
+import { FILE_TRANSFER_THRESHOLD_BYTES } from "../../src/file-transfer-contract";
+import { fileTransferControlTimeout, readFileTransferPolicy } from "./file-transfer-policy";
 import { encodeWorkspaceUrlPath } from "./file-uploads";
 
 /** 目录 ZIP 下载可能包含较多文件，超时与远程 file_op 上限对齐。 */
@@ -84,12 +85,13 @@ export async function startWorkspaceDownload(
   let href: string;
   const native = !directory && size !== undefined && size > FILE_TRANSFER_THRESHOLD_BYTES;
   if (native) {
+    const policy = await readFileTransferPolicy(environmentId, signal);
     const prepared = await downloadRequest<PreparedDownload>("/web/environments/:id/file-downloads", {
       method: "POST",
       params: { id: environmentId },
       body: { path },
       signal,
-      timeout: FILE_TRANSFER_CLIENT_TIMEOUT_MS,
+      timeout: fileTransferControlTimeout(policy),
     });
     signal?.throwIfAborted();
     href = prepared.downloadUrl;

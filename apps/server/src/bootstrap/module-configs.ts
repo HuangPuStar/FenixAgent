@@ -75,6 +75,8 @@ export function buildModuleConfigs(env: ServerEnv, config: AppConfig): Readonly<
       defaultMachineId: config.defaultMachineId,
       fileWsIdentityStrict: config.fileWsIdentityStrict,
       fileEventsMaxClients: config.fileEventsMaxClients,
+      fileTransferMaxBytes: readDeclaredEnv<number>(env, "RCS_FILE_TRANSFER_MAX_SIZE_MB") * 1_048_576,
+      fileTransferTimeoutMs: readDeclaredEnv<number>(env, "RCS_FILE_TRANSFER_TIMEOUT_SECONDS") * 1000,
       fileTransfer: env.RCS_S3_ENDPOINT
         ? {
             endpoint: env.RCS_S3_ENDPOINT.replace(/\/$/, ""),

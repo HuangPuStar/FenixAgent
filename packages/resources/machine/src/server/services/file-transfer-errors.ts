@@ -14,7 +14,7 @@ export function mapTransferError(error: unknown): FileServiceError {
   if (code === "FILE_TRANSFER_BUSY" || code === "busy")
     return new FileServiceError("文件传输繁忙，请稍后重试", "busy", 429);
   if (code === "EFBIG" || code === "payload_too_large")
-    return new FileServiceError("单文件上限 1GiB", "payload_too_large", 413);
+    return new FileServiceError("文件超过当前服务或执行机器的传输上限，请检查配置", "payload_too_large", 413);
   if (code === "TRANSFER_SOURCE_CHANGED" || code === "version_conflict")
     return new FileServiceError("传输源已变化，请重新传输", "version_conflict", 409);
   if (code === "TRANSFER_SIZE_MISMATCH")

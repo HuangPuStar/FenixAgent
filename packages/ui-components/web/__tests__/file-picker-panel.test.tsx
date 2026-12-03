@@ -110,8 +110,8 @@ describe("FilePickerPanel", () => {
   });
 });
 
-// 文件选择器应接受多个合计超过旧预算的附件，仅拒绝单文件超过 1GiB。
-test("选择器接受 1GiB 附件且无合计大小门槛", async () => {
+// 文件选择器交给上传端口判断大小，端口拒绝时保留现有超限提示。
+test("选择器由上传端口判断附件额度", async () => {
   const win = initializeHappyDomWindow(new Window());
   const globals = globalThis as Record<string, unknown>;
   const values = {
@@ -135,6 +135,7 @@ test("选择器接受 1GiB 附件且无合计大小门槛", async () => {
             listDir={async () => ({ entries: [] })}
             uploadFiles={async (files) => {
               uploads.push(files.map((file) => file.name));
+              if (files[0]?.name === "over.bin") throw Object.assign(new Error(""), { code: "payload_too_large" });
               return { files: files.map((file) => ({ name: file.name, path: `user/${file.name}`, size: file.size })) };
             }}
             onSelect={() => {}}
@@ -163,8 +164,8 @@ test("选择器接受 1GiB 附件且无合计大小门槛", async () => {
     await act(async () => {
       input.dispatchEvent(new win.Event("change", { bubbles: true }));
     });
-    expect(uploads).toHaveLength(1);
-    expect(host.textContent).toContain("1GiB");
+    expect(uploads).toHaveLength(2);
+    expect(host.textContent).toContain(i18n.t("chat.components.filePicker.uploadTooLarge", { ns: UI_COMPONENTS_NS }));
   } finally {
     act(() => root.unmount());
     for (const [key, value] of originals) {

@@ -1,7 +1,6 @@
-import type { TFunction } from "i18next";
 import { type ChangeEvent, useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { MAX_UPLOAD_SIZE_BYTES, uploadFiles as uploadWorkspaceFiles } from "../api/fs";
+import { uploadFiles as uploadWorkspaceFiles } from "../api/fs";
 import { MACHINE_NS } from "../i18n/namespace";
 import { collectDroppedUpload } from "../lib/dropped-files";
 import { getFileUploadErrorMessage } from "../lib/file-operation-errors";
@@ -16,8 +15,6 @@ import { type FileMutationLock, type FileMutationTask, useFileMutationLock } fro
  * （键的最终所在地 = 包的 owner），调用方不再注入 `t`——旧签名要求调用方传同 NS 的 `t`，
  * 迁包后那是跨包隐式契约。
  */
-const MAX_FILE_UPLOAD_SIZE_LABEL = "1GiB";
-
 interface UseFileUploadsOptions {
   envId: string | null;
   targetDir?: string;
@@ -26,14 +23,6 @@ interface UseFileUploadsOptions {
   onError: (message: string) => void;
   enabled?: boolean;
   mutationLock?: FileMutationLock;
-}
-
-function validateFiles(files: File[], t: TFunction<typeof MACHINE_NS>): string | null {
-  const oversized = files.find((file) => file.size > MAX_UPLOAD_SIZE_BYTES);
-  if (oversized) {
-    return t("filePicker.fileTooLarge", { name: oversized.name, max: MAX_FILE_UPLOAD_SIZE_LABEL });
-  }
-  return null;
 }
 
 function isAbortError(error: unknown): boolean {
@@ -91,12 +80,6 @@ export function useFileUploads({
       if (!envId || files.length === 0 || !mutationLock.isCurrent(task)) return;
       const uploadTargetDir =
         targetDirOverride !== undefined ? targetDirOverride : (getTargetDir?.() ?? targetDir ?? "");
-      const validationError = validateFiles(files, t);
-      if (validationError) {
-        onError(validationError);
-        return;
-      }
-
       const controller = task.controller;
       uploadControllerRef.current = controller;
       setUploading(true);

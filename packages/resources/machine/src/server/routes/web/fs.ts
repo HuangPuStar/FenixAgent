@@ -245,8 +245,10 @@ export function createWebFsRoutes(deps: WebMachineRouteDependencies) {
 
       try {
         const { inputs, overwrite } = await parseUploadRequest(request);
-        const fs = await machineFileFacade.open(authCtx, params.id);
-        const result = await fs.upload(rawDirPath, inputs, { ...options, overwrite });
+        const result = await machineFileFacade.upload(authCtx, params.id, rawDirPath, inputs, {
+          ...options,
+          overwrite,
+        });
         return withOpId({ success: true, data: result }, opId);
       } catch (e) {
         return writeErrorResponse(e, opId, error);

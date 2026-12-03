@@ -1,8 +1,10 @@
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test";
 import { NotFoundError } from "@fenix/platform-sdk";
 import { stubDb } from "@fenix/platform-sdk/testing";
+import Elysia from "elysia";
 import { createStubSessionAuthGuardPlugin, resetTestAuth, setTestAuth } from "../../__tests__/guard-stubs";
 import { createWebFileTransferRoutes } from "../routes/web/file-transfer";
+import { createWebFsRoutes } from "../routes/web/fs";
 import {
   initializeMachineModuleConfig,
   stubFileWsTransport,
@@ -36,7 +38,9 @@ const storage = Bun.serve({
     return new Response(null, { status: request.headers.get("if-match") === object.etag ? 200 : 412 });
   },
 });
-const routes = createWebFileTransferRoutes({ authGuardPlugin: createStubSessionAuthGuardPlugin() });
+const routes = new Elysia()
+  .use(createWebFileTransferRoutes({ authGuardPlugin: createStubSessionAuthGuardPlugin() }))
+  .use(createWebFsRoutes({ authGuardPlugin: createStubSessionAuthGuardPlugin() }));
 function auth(userId = "user", organizationId = "org") {
   setTestAuth({
     user: { id: userId, email: "test@example.invalid", name: "test" },
@@ -113,6 +117,57 @@ beforeEach(() => {
 });
 afterEach(resetTestAuth);
 afterAll(() => storage.stop(true));
+
+// 一个只读接口供上传下载使用同一启动配置，不依赖 S3 配置且逐次授权。
+test("policy GET returns current limits without caching or storage credentials", async () => {
+  stubMachineConfig({ fileTransferMaxBytes: 67_108_864, fileTransferTimeoutMs: 30_000, fileTransfer: undefined });
+  const response = await routes.handle(new Request("http://localhost/environments/env/file-transfer-policy"));
+  expect(response.status).toBe(200);
+  expect(response.headers.get("cache-control")).toBe("no-store");
+  expect(await response.json()).toEqual({ success: true, data: { maxFileBytes: 67_108_864, uploadTimeoutMs: 30_000 } });
+  auth("denied");
+  expect((await routes.handle(new Request("http://localhost/environments/env/file-transfer-policy"))).status).toBe(404);
+  resetTestAuth();
+  expect((await routes.handle(new Request("http://localhost/environments/env/file-transfer-policy"))).status).toBe(401);
+});
+
+// 修改额度只影响原检查点；调大后 schema 不得继续拦在固定 1GiB。
+test("initialization uses configured size limits and URL lifetime", async () => {
+  stubMachineConfig({ fileTransferMaxBytes: 1_048_576 });
+  expect((await request("file-uploads", { size: SIZE })).status).toBe(413);
+  stubMachineConfig({ fileTransferMaxBytes: 2_147_483_648, fileTransferTimeoutMs: 30_000 });
+  const response = await request("file-uploads", { size: 1_073_741_825 });
+  expect(response.status).toBe(200);
+  const { data } = (await response.json()) as { data: { uploadId: string; uploadUrl: string } };
+  expect(data.uploadId[14]).toBe("4");
+  expect(new URL(data.uploadUrl).searchParams.get("X-Amz-Expires")).toBe("330");
+});
+
+// 小文件旧通道也必须执行当前单文件额度，但不改旧上传的超时规则。
+test("multipart upload enforces a limit below the S3 threshold", async () => {
+  stubMachineConfig({ fileTransferMaxBytes: 1_048_576 });
+  const form = new FormData();
+  form.append("files", new File([new Uint8Array(1_048_577)], "small.bin"));
+  expect(
+    (await routes.handle(new Request("http://localhost/environments/env/fs/user", { method: "POST", body: form })))
+      .status,
+  ).toBe(413);
+});
+
+// 完成请求沿用 UUIDv4，并为这一段机器搬运使用完整配置时限，不依赖上传 ID 的时间。
+test("completion uses the configured phase timeout without changing the wire params", async () => {
+  stubMachineConfig({ fileTransferTimeoutMs: 30_000 });
+  objects.set(objectKey(), { size: SIZE, etag: '"source"' });
+  stubFileWsTransport({
+    sendFileOpAndWait: async (_machine, _operation, params, timeout) => {
+      expect(timeout).toBe(30_000);
+      expect(params).not.toHaveProperty("limits");
+      expect(params).not.toHaveProperty("timeoutMs");
+      return { status: "ok", data: { name: "a.bin", path: "user/a.bin", size: SIZE, version: VERSION } };
+    },
+  });
+  expect((await request(`file-uploads/${ID}/complete`, { path: "user/a.bin", size: SIZE })).status).toBe(200);
+});
 
 // 完整上传链路的 DTO 必须保持现有 files 结构，且只签发当前主体的随机对象。
 test("initialization and completion preserve the upload DTO and server-owned key", async () => {
@@ -225,11 +280,7 @@ test("initialization rejects missing S3 and legacy execution capability", async 
 });
 
 // 容量和 UUID 校验必须在签名和搬运前完成，客户端不能注入任意对象名。
-test.each([
-  20 * 1024 * 1024,
-  1024 * 1024 * 1024 + 1,
-  1.1,
-])("initialization rejects invalid transfer size %s", async (size) => {
+test.each([20 * 1024 * 1024, 1.1])("initialization rejects invalid transfer size %s", async (size) => {
   expect((await request("file-uploads", { size })).status).toBe(422);
 });
 

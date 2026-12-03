@@ -99,7 +99,7 @@
         "contextUsed": "已使用 {{count}} / {{limit}} Token",
         "contextUsedUnknownLimit": "已使用 {{count}} Token，上下文上限未知",
         "fileButton": "文件",
-        "fileTooLarge": "单个文件不能超过 1GiB",
+        "fileTooLarge": "文件超过当前上传大小限制",
         "renameRequired": "文件不能覆盖，请修改名称后重试。",
         "hint": "Enter 发送，Shift+Enter 换行 · 粘贴图片或输入 @ 引用文件",
         "newSession": "新会话",
@@ -205,13 +205,12 @@
         "title": "待发送 Assets"
       },
       "filePicker": {
-        "fileTooLarge": "{{name}} 太大了（上限 {{max}}）",
         "loadFailed": "加载文件失败",
         "noFiles": "暂无文件",
         "searchPlaceholder": "搜索文件...",
         "uploadFailed": "上传失败",
         "uploadFile": "上传文件",
-        "uploadTooLarge": "上传失败：单个文件不能超过 1GiB",
+        "uploadTooLarge": "上传失败：文件超过当前上传大小限制",
         "renameRequired": "文件不能覆盖，请修改名称后重试。",
         "uploadPartialFailed": "{{message}} 失败文件：{{failedFile}}。已完成 {{completedCount}} 个文件，{{remainingCount}} 个未执行。",
         "uploadPartialUnknown": "{{message}} {{uncertainFile}} 的保存结果未知。已确认完成 {{completedCount}} 个文件，{{remainingCount}} 个未执行；请刷新文件列表确认后再重试。"

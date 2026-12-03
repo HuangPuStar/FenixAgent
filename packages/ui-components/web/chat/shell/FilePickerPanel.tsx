@@ -22,7 +22,6 @@ import { formatFileSize } from "../../lib/format";
 import { Button } from "../../ui/button";
 import { Input } from "../../ui/input";
 import { Spinner } from "../../ui/spinner";
-import { MAX_ATTACHMENT_SIZE_BYTES } from "../composer/internal/attachment-limits";
 
 /**
  * 文件条目。逐字复制宿主 `apps/web/src/types/index.ts` 的 `FileInfo`
@@ -220,19 +219,10 @@ export function FilePickerPanel({ listDir, uploadFiles, onSelect, onClose, class
       }
       const files = Array.from(e.target.files);
 
-      // 客户端提前校验单文件大小
-      for (const file of files) {
-        if (file.size > MAX_ATTACHMENT_SIZE_BYTES) {
-          setUploadError(t("chat.components.filePicker.fileTooLarge", { name: file.name, max: "1GiB" }));
-          if (fileInputRef.current) fileInputRef.current.value = "";
-          return;
-        }
-      }
-
       void runUpload(files);
       if (fileInputRef.current) fileInputRef.current.value = "";
     },
-    [runUpload, t],
+    [runUpload],
   );
 
   const handleItemClick = useCallback(

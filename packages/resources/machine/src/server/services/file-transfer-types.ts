@@ -1,6 +1,7 @@
 import { ValidationError } from "@fenix/platform-sdk";
-import { FILE_TRANSFER_MAX_BYTES, FILE_TRANSFER_THRESHOLD_BYTES } from "../../file-transfer-contract";
+import { FILE_TRANSFER_THRESHOLD_BYTES } from "../../file-transfer-contract";
 import { assertSafePath } from "./file-path-validator";
+import { assertBusinessFileSize } from "./file-transfer-policy";
 import type { FileWriteOptions, WriteResult } from "./file-types";
 
 /** 服务端构造的导入指令；客户端不能提供下载 URL 或 ETag。 */
@@ -33,7 +34,7 @@ export interface FileExportResult {
 export function assertTransferSize(size: number): void {
   if (!Number.isSafeInteger(size) || size <= FILE_TRANSFER_THRESHOLD_BYTES)
     throw new ValidationError("大文件传输仅支持超过 20MiB 的文件");
-  if (size > FILE_TRANSFER_MAX_BYTES) throw Object.assign(new Error("单文件上限 1GiB"), { code: "EFBIG" });
+  assertBusinessFileSize(size);
 }
 /** 文件搬运不能把工作区根或非法路径当作单文件目标。 */
 export function assertTransferPath(path: string): void {

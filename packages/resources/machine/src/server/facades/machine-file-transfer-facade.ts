@@ -1,13 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { createLogger } from "@fenix/logger";
-import {
-  FILE_TRANSFER_MAX_BYTES,
-  FILE_TRANSFER_TIMEOUT_MS,
-  FILE_TRANSFER_URL_TTL_SECONDS,
-} from "../../file-transfer-contract";
 import { contentDispositionAttachment } from "../http/file-download";
 import { hasPathControlCharacter } from "../services/file-path-validator";
 import { mapTransferError } from "../services/file-transfer-errors";
+import {
+  type FileTransferPolicy,
+  fileTransferUrlTtlSeconds,
+  getFileTransferPolicy,
+} from "../services/file-transfer-policy";
 import { FileTransferStorage } from "../services/file-transfer-storage";
 import { assertTransferPath, assertTransferSize } from "../services/file-transfer-types";
 import { FileServiceError, type UploadResult } from "../services/file-types";
@@ -29,7 +29,7 @@ export interface FileDownloadPreparation {
 }
 
 function expiresAt(): string {
-  return new Date(Date.now() + FILE_TRANSFER_URL_TTL_SECONDS * 1000).toISOString();
+  return new Date(Date.now() + fileTransferUrlTtlSeconds() * 1000).toISOString();
 }
 /** 对象前缀只由当前授权主体和环境生成，UUID 不是授权凭据。 */
 function objectKey(
@@ -67,7 +67,7 @@ async function transfer<T>(
   else requestSignal?.addEventListener("abort", abort, { once: true });
   const timer = setTimeout(
     () => controller.abort(new DOMException("Transfer timed out", "TimeoutError")),
-    FILE_TRANSFER_TIMEOUT_MS,
+    getFileTransferPolicy().uploadTimeoutMs,
   );
   const startedAt = Date.now();
   try {
@@ -100,6 +100,11 @@ async function transfer<T>(
 
 /** 大文件传输应用门面：每次重新授权，并在可信边界生成 key 与签名 URL。 */
 export const machineFileTransferFacade = {
+  /** 只公开当前额度；配置读取仍校验环境归属，不依赖 S3 是否启用。 */
+  async policy(actor: MachineFileActor, environmentId: string): Promise<FileTransferPolicy> {
+    await machineFileFacade.open(actor, environmentId);
+    return getFileTransferPolicy();
+  },
   /** 在浏览器 PUT 前确认环境权限、S3 配置和执行端能力。 */
   async initializeUpload(
     actor: MachineFileActor,
@@ -176,7 +181,7 @@ export const machineFileTransferFacade = {
       await files.assertFileTransfer();
       const key = objectKey(actor, environmentId, "downloads", downloadId);
       const saved = await files.exportFile(
-        { path, uploadUrl: storage.sign(key, "PUT"), maxBytes: FILE_TRANSFER_MAX_BYTES },
+        { path, uploadUrl: storage.sign(key, "PUT"), maxBytes: getFileTransferPolicy().maxFileBytes },
         { signal, opId: downloadId },
       );
       assertTransferSize(saved.size);

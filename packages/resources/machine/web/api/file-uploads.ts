@@ -1,14 +1,8 @@
 import { ApiError, request, UPLOAD_TIMEOUT_MS, unwrap } from "@fenix/web-runtime/api/request";
-import {
-  FILE_TRANSFER_CLIENT_TIMEOUT_MS,
-  FILE_TRANSFER_MAX_BYTES,
-  FILE_TRANSFER_THRESHOLD_BYTES,
-  FILE_TRANSFER_TIMEOUT_MS,
-} from "../../src/file-transfer-contract";
+import { FILE_TRANSFER_THRESHOLD_BYTES } from "../../src/file-transfer-contract";
 import { randomUUID } from "../lib/random-uuid";
+import { type FileTransferPolicy, fileTransferControlTimeout, readFileTransferPolicy } from "./file-transfer-policy";
 
-/** workspace 单文件上传上限。 */
-export const MAX_UPLOAD_SIZE_BYTES = FILE_TRANSFER_MAX_BYTES;
 /** 原文件通道每批总大小上限。 */
 export const MAX_UPLOAD_BATCH_SIZE_BYTES = FILE_TRANSFER_THRESHOLD_BYTES;
 const USER_UPLOAD_DIRECTORY = "user";
@@ -96,7 +90,29 @@ export async function uploadFiles(
   options: UploadFilesOptions = {},
 ): Promise<FileUploadResponse> {
   options.signal?.throwIfAborted();
-  if (files.some((file) => file.size > MAX_UPLOAD_SIZE_BYTES)) throw new ApiError("", "payload_too_large");
+  let policy: FileTransferPolicy;
+  try {
+    policy = await readFileTransferPolicy(environmentId, options.signal);
+  } catch (error) {
+    options.signal?.throwIfAborted();
+    if (error instanceof ApiError && files.length > 0)
+      throw new ApiError(error.message, error.code, {
+        completedFiles: [],
+        failedFile: uploadTargetPath(files[0], options),
+        remainingFiles: files.slice(1).map((file, index) => uploadTargetPath(file, options, index + 1)),
+      });
+    throw error;
+  }
+  const oversized = files.findIndex((file) => file.size > policy.maxFileBytes);
+  if (oversized >= 0)
+    throw new ApiError("", "payload_too_large", {
+      maxBytes: policy.maxFileBytes,
+      completedFiles: [],
+      failedFile: uploadTargetPath(files[oversized], options, oversized),
+      remainingFiles: files.flatMap((file, index) =>
+        index === oversized ? [] : [uploadTargetPath(file, options, index)],
+      ),
+    });
   if (options.overwrite && files.some((file) => file.size > MAX_UPLOAD_BATCH_SIZE_BYTES))
     throw new ApiError("", "large_file_overwrite");
   const batches = createUploadBatches(files, options.relativePaths);
@@ -127,7 +143,7 @@ export async function uploadFiles(
     try {
       const response =
         batch.size > MAX_UPLOAD_BATCH_SIZE_BYTES
-          ? await uploadLargeFile(environmentId, batch.files[0], batchOptions)
+          ? await uploadLargeFile(environmentId, batch.files[0], batchOptions, policy)
           : await uploadSmallFiles(environmentId, batch.files, batchOptions);
       options.signal?.throwIfAborted();
       result.files.push(...response.files);
@@ -185,6 +201,7 @@ async function uploadLargeFile(
   environmentId: string,
   file: File,
   options: UploadFilesOptions,
+  policy: FileTransferPolicy,
 ): Promise<FileUploadResponse> {
   const base = `/web/environments/${encodeURIComponent(environmentId)}/file-uploads`;
   const initialized = await unwrap(
@@ -192,11 +209,11 @@ async function uploadLargeFile(
       method: "POST",
       body: { size: file.size },
       signal: options.signal,
-      timeout: FILE_TRANSFER_CLIENT_TIMEOUT_MS,
+      timeout: fileTransferControlTimeout(policy),
     }),
   );
   options.signal?.throwIfAborted();
-  await putTransferObject(initialized.uploadUrl, file, options);
+  await putTransferObject(initialized.uploadUrl, file, options, policy.uploadTimeoutMs);
   options.signal?.throwIfAborted();
   options.onSaving?.(true);
   try {
@@ -205,7 +222,7 @@ async function uploadLargeFile(
         method: "POST",
         body: { path: uploadTargetPath(file, options), size: file.size },
         signal: options.signal,
-        timeout: FILE_TRANSFER_CLIENT_TIMEOUT_MS,
+        timeout: fileTransferControlTimeout(policy),
       }),
     );
     options.signal?.throwIfAborted();
@@ -220,7 +237,7 @@ async function uploadLargeFile(
 }
 
 /** S3 使用匿名签名 PUT；仅响应状态可确认成功，不消费可能带签名信息的错误正文。 */
-function putTransferObject(url: string, file: File, options: UploadFilesOptions): Promise<void> {
+function putTransferObject(url: string, file: File, options: UploadFilesOptions, timeoutMs: number): Promise<void> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     let settled = false;
@@ -246,7 +263,7 @@ function putTransferObject(url: string, file: File, options: UploadFilesOptions)
     xhr.ontimeout = () => settle(() => reject(new ApiError("", "NETWORK_ERROR")));
     xhr.onabort = () => settle(() => reject(new DOMException("Upload cancelled", "AbortError")));
     xhr.open("PUT", url);
-    xhr.timeout = FILE_TRANSFER_TIMEOUT_MS;
+    xhr.timeout = timeoutMs;
     options.signal?.addEventListener("abort", abort, { once: true });
     if (options.signal?.aborted) {
       abort();

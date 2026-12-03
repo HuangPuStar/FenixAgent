@@ -18,6 +18,10 @@
 
 ## 2. HTTP/HTTPS 与入口限制
 
+大小与超时只在启动时配置：主服务使用 `RCS_FILE_TRANSFER_MAX_SIZE_MB=1024`、`RCS_FILE_TRANSFER_TIMEOUT_SECONDS=600`；执行机器使用 `ACP_FILE_TRANSFER_MAX_SIZE_MB=1024`、`ACP_FILE_TRANSFER_TIMEOUT_SECONDS=600`。大小单位为 MiB，超时单位为秒。调小业务值只需改 RCS；提高执行硬限制时同步改 ACP 并重启，首次支持 S3 仍须升级旧执行端一次。浏览器 PUT、RCS 搬运及 ACP 执行分别计时，不是一次上传合计 10 分钟；下载只限制准备阶段，原生下载由浏览器管理。
+
+前端统一通过认证的 `GET /web/environments/:id/file-transfer-policy` 读取当前值。控制请求等待为 RCS 超时加 60 秒，签名有效期为 RCS 超时加 300 秒。修改环境变量后重启对应服务；调大时须同步下面 Nginx 的大小/超时和前置代理额度。首版不做分片，实际单次 PUT 大小还受 OSS 服务限制；RCS 时限最多 86400 秒，与临时桶一天保留期配合。
+
 随主栈交付的 [`docker/main/file-transfer-nginx.conf`](../../docker/main/file-transfer-nginx.conf) 可装入宿主 nginx 的 `http` 配置。替换 OSS / 控制台域名与证书路径；已有控制台 nginx 时把对应控制请求 location 合入原 server。先运行 `nginx -t`，通过后 reload。
 
 内网使用 HTTP 时，将对应 server 的 `listen 443 ssl` 改为 `listen 80`（或指定内网端口），移除该 server 的 `ssl_certificate` / `ssl_certificate_key`，其余代理方法、路径、大小和超时限制保留。`RCS_S3_ENDPOINT` 填这个浏览器可达的 HTTP 入口；Compose 的 RustFS 回环绑定不变。HTTP 控制台可直接使用 HTTP 存储；HTTPS 控制台访问 HTTP 存储还受浏览器的[混合内容](https://developer.mozilla.org/en-US/docs/Web/Security/Defenses/Mixed_content)与[本地网络访问权限](https://developer.chrome.com/blog/local-network-access)规则约束，应按实际浏览器验收。

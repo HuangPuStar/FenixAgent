@@ -1,9 +1,13 @@
 import { WebOkSchema } from "@fenix/platform-sdk";
 import * as z from "zod/v4";
-import { FILE_TRANSFER_MAX_BYTES, FILE_TRANSFER_THRESHOLD_BYTES } from "../file-transfer-contract";
+import { FILE_TRANSFER_THRESHOLD_BYTES } from "../file-transfer-contract";
 import { FileUploadResponseSchema } from "./file.schema";
 
-const size = z.number().int().gt(FILE_TRANSFER_THRESHOLD_BYTES).max(FILE_TRANSFER_MAX_BYTES);
+const size = z.number().int().gt(FILE_TRANSFER_THRESHOLD_BYTES).max(Number.MAX_SAFE_INTEGER);
+/** 只公开业务限额，运行时读取以免前端构建固化配置。 */
+export const FileTransferPolicyResponseSchema = WebOkSchema(
+  z.object({ maxFileBytes: z.number().int().positive(), uploadTimeoutMs: z.number().int().positive() }),
+);
 /** 大文件初始化只接受声明长度。 */
 export const FileTransferUploadRequestSchema = z.object({ size }).strict();
 /** 完成请求不能指定对象 key、URL 或覆盖选项。 */

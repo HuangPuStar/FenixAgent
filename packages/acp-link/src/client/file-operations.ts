@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { link, lstat, mkdir, readdir, realpath, rename, rm, rmdir, stat, unlink } from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
+import type { WorkspaceFileTransferLimits } from "@fenix/plugin-sdk/workspace-file-transfer";
 import { opRead, opReadBinary, opStat, opUpload, opWrite } from "./file-content-operations";
 import { FileOpError, type FileOpResult, isErrnoException } from "./file-operation-errors";
 import { isWithinRoot, resolveAndValidate, shouldHideWorkspaceEntry } from "./file-operation-paths";
@@ -350,6 +351,7 @@ async function opZip(workspace: string, params: Record<string, unknown>, signal:
 export async function handleFileOp(
   msg: FileOpMessage,
   onCommitted?: (change: FileTransferChange) => void,
+  limits?: WorkspaceFileTransferLimits,
 ): Promise<FileOpResult> {
   const { request_id, operation, params } = msg;
   const environmentId = params.environmentId as string;
@@ -388,6 +390,7 @@ export async function handleFileOp(
         data = await executeFileTransfer(workspace, operation, params, {
           opId: msg.op_id,
           signal: controller.signal,
+          limits,
           onCommitted: () =>
             onCommitted?.({
               type: "file_changed",

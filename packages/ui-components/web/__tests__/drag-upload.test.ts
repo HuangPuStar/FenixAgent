@@ -125,12 +125,12 @@ test("上传成功后 onUploaded 携带 user/ 下的 workspace 相对路径", as
   unmount();
 });
 
-// 超过 1GiB 的普通附件直接拒绝，避免上传后才发现超限。
-test("超过 1GiB 的文件跳过上传并触发 onError", async () => {
+// 额度由统一上传端口决定，组件沿用现有的错误反馈。
+test("上传端口拒绝超限文件后触发 onError", async () => {
   const onError = mock(() => {});
   const uploadFiles = async (files: File[]) => {
     uploadCalls.push(files);
-    return [];
+    throw Object.assign(new Error(""), { code: "payload_too_large" });
   };
   const { result, unmount } = renderHook(() => useDragUpload({ uploadFiles, onUploaded: mock(() => {}), onError }));
   const bigFile = { size: 1024 * 1024 * 1024 + 1, name: "big.bin" } as unknown as File;
@@ -140,7 +140,7 @@ test("超过 1GiB 的文件跳过上传并触发 onError", async () => {
   });
 
   expect(onError).toHaveBeenCalledTimes(1);
-  expect(uploadCalls.length).toBe(0);
+  expect(uploadCalls.length).toBe(1);
   unmount();
 });
 

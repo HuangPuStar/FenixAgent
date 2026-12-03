@@ -334,17 +334,22 @@ describe("ChatComposer 粘贴图片", () => {
     expect(textareaOf(container).value).toBe("");
   });
 
-  // 业务意图：体积校验失败要在**发起上传前**拦截并报出上限（与拖拽上传/文件选择同一条校验），
-  // 不能让用户等一次注定失败的大文件上传。
-  test("超过 1GiB 的图片附件：上传前拦截并提示体积上限", async () => {
+  // 图片作为普通附件时由上传端口校验额度，拒绝后保留现有提示且不生成资产。
+  test("图片附件被上传端口拒绝时提示体积限制", async () => {
     const { calls, upload } = recordingUpload();
-    mounted = mountComposer({ supportsImages: false, uploadFiles: upload });
+    mounted = mountComposer({
+      supportsImages: false,
+      uploadFiles: async (files) => {
+        await upload(files);
+        throw Object.assign(new Error(""), { code: "payload_too_large" });
+      },
+    });
     const { container, notices } = mounted;
 
     paste(container, clipboardOf([oversizedImage("huge.png")]));
     await flush();
 
-    expect(calls.length).toBe(0);
+    expect(calls.length).toBe(1);
     expect(notices[0]?.level).toBe("error");
     expect(notices[0]?.message).toBe(COMPOSER_COPY.fileTooLarge);
     expect(assetTiles(container).length).toBe(0);

@@ -1,3 +1,4 @@
+import { formatFileSize } from "@fenix/ui-components/lib/format";
 import { ApiError } from "@fenix/web-runtime/api/request";
 import type { TFunction } from "i18next";
 import type { MACHINE_NS } from "../i18n/namespace";
@@ -13,6 +14,19 @@ import type { MACHINE_NS } from "../i18n/namespace";
 export function getFileOperationErrorMessage(error: unknown, t: TFunction<typeof MACHINE_NS>, fallback: string) {
   if (error instanceof ApiError && error.code === "path_conflict") return t("fileTree.pathConflict");
   if (error instanceof ApiError && error.code === "large_file_overwrite") return t("fileTree.largeFileOverwrite");
+  if (error instanceof ApiError && error.code === "payload_too_large") {
+    const details = error.data;
+    if (
+      typeof details === "object" &&
+      details !== null &&
+      "maxBytes" in details &&
+      typeof details.maxBytes === "number" &&
+      details.maxBytes > 0 &&
+      "failedFile" in details &&
+      typeof details.failedFile === "string"
+    )
+      return t("filePicker.fileTooLarge", { name: details.failedFile, max: formatFileSize(details.maxBytes) });
+  }
   return error instanceof Error && error.message ? error.message : fallback;
 }
 

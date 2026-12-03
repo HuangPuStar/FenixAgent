@@ -1,5 +1,4 @@
 import type { FileAttachment, UserMessageImage } from "../types";
-import { MAX_ATTACHMENT_SIZE_BYTES } from "./internal/attachment-limits";
 
 /**
  * 输入岛的文件处理：图片压缩为 ACP 可直接发送的 base64，普通附件上传为 workspace 相对路径。
@@ -95,22 +94,15 @@ export async function processImageFiles(files: File[], compress?: CompressImage)
 }
 
 /**
- * 校验并上传普通附件，返回 workspace 相对路径。
- *
- * 单文件体积校验保留在本函数，分批由宿主上传端口负责。超限时抛出的 `Error.message` 是命名空间
- * `components` 下的 i18n key（`chatComposer.fileTooLarge`），
- * 调用方需按包内前缀翻译为 `chat.components.chatComposer.*`。
+ * 上传普通附件并返回 workspace 相对路径；容量与分批由统一上传端口负责。
  */
 export async function uploadComposerFiles(files: File[], upload: UploadComposerFiles): Promise<FileAttachment[]> {
-  if (files.some((file) => file.size > MAX_ATTACHMENT_SIZE_BYTES)) {
-    throw new Error("chatComposer.fileTooLarge");
-  }
-
   try {
     const uploaded = await upload(files);
     return uploaded.map(({ name, path }) => ({ name, path }));
   } catch (error) {
     const code = typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
+    if (code === "payload_too_large") throw new Error("chatComposer.fileTooLarge", { cause: error });
     if (code === "path_conflict" || code === "large_file_overwrite")
       throw new Error("chatComposer.renameRequired", { cause: error });
     throw error;

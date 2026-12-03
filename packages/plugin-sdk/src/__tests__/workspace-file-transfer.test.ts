@@ -11,6 +11,7 @@ import { cleanupWorkspaceTransferFiles } from "../workspace-transfer-cleanup";
 let root: string;
 let server: ReturnType<typeof Bun.serve>;
 let received: Uint8Array;
+let sourceGate: Promise<void> | undefined;
 const content = new TextEncoder().encode("workspace transfer content");
 
 beforeEach(async () => {
@@ -18,6 +19,7 @@ beforeEach(async () => {
   root = join(directory, "workspace");
   await mkdir(root);
   received = new Uint8Array();
+  sourceGate = undefined;
   server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -30,6 +32,7 @@ beforeEach(async () => {
         return new Response(null, { status: 200 });
       }
       if (request.headers.get("if-match") !== '"source-v1"') return new Response(null, { status: 412 });
+      await sourceGate;
       return new Response(content, { headers: { ETag: '"source-v1"' } });
     },
   });
@@ -111,6 +114,57 @@ test("rejects an import declaration above the one GiB budget", async () => {
   expect(await readdir(root)).toEqual([]);
 });
 
+// 执行端配置更严格的硬上限时，导入必须在读取正文前拒绝。
+test("applies the caller's import size limit", async () => {
+  await expect(
+    importWorkspaceFile(root, importParams(), { limits: { maxBytes: 3, timeoutMs: 1000 } }),
+  ).rejects.toMatchObject({ code: "EFBIG" });
+  expect(await readdir(root)).toEqual([]);
+});
+
+// 配置提高硬上限后不得继续被旧的一 GiB 常量拦截，但仍须校验实际字节。
+test("allows a larger declared budget while retaining length verification", async () => {
+  await expect(
+    importWorkspaceFile(
+      root,
+      { ...importParams(), expectedSize: 1_073_741_825 },
+      {
+        limits: { maxBytes: 2_147_483_648, timeoutMs: 1000 },
+      },
+    ),
+  ).rejects.toMatchObject({ code: "TRANSFER_SIZE_MISMATCH" });
+  expect((await readdir(root, { recursive: true })).filter((name) => name.endsWith(".bin"))).toEqual([]);
+});
+
+// 调用方的执行超时必须中断等待中的源请求，不能继续沿用固定十分钟。
+test("uses the caller's execution timeout", async () => {
+  let release = () => {};
+  sourceGate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const timer = setTimeout(release, 200);
+  try {
+    await expect(
+      importWorkspaceFile(root, importParams(), { limits: { maxBytes: 1024, timeoutMs: 10 } }),
+    ).rejects.toMatchObject({ name: "TimeoutError" });
+    expect(await readdir(root)).toEqual([]);
+  } finally {
+    clearTimeout(timer);
+    release();
+  }
+});
+
+// 非法执行预算必须拒绝，避免计时器溢出后立即失效或得到无界大小。
+test.each([
+  { maxBytes: 0, timeoutMs: 1000 },
+  { maxBytes: Number.MAX_SAFE_INTEGER + 1, timeoutMs: 1000 },
+  { maxBytes: 1024, timeoutMs: 0 },
+  { maxBytes: 1024, timeoutMs: 2_147_483_648 },
+])("rejects invalid execution limits %j", async (limits) => {
+  await expect(importWorkspaceFile(root, importParams(), { limits })).rejects.toMatchObject({ code: "EINVAL" });
+  expect(await readdir(root)).toEqual([]);
+});
+
 // 远端错误和重定向不能泄露签名地址，也不能被当成文件保存。
 test.each(["denied", "redirect"])("rejects %s without exposing a signed URL", async (path) => {
   const url = new URL(`/${path}?private-query=must-not-leak`, server.url).href;
@@ -143,6 +197,21 @@ test("exports a regular workspace file with its exact length", async () => {
     }),
   ).toEqual({ name: "source.bin", size: content.byteLength });
   expect(received).toEqual(content);
+});
+
+// 导出额度同时受执行端硬上限约束，RCS 下发更大 maxBytes 不能突破本机配置。
+test("enforces the execution limit when an export requests a larger budget", async () => {
+  await writeFile(join(root, "source.bin"), content);
+  await expect(
+    exportWorkspaceFile(
+      root,
+      { path: "source.bin", uploadUrl: new URL("/target", server.url).href, maxBytes: 1024 },
+      {
+        limits: { maxBytes: 3, timeoutMs: 1000 },
+      },
+    ),
+  ).rejects.toMatchObject({ code: "EFBIG" });
+  expect(received.byteLength).toBe(0);
 });
 
 // 导出不得通过 workspace 内的软链接读取外部文件。

@@ -24,6 +24,8 @@
 
 import { getOwnedEnvironment } from "../environment-port";
 import { type AgentFileService, createAgentFileService, mapFileError } from "../services/agent-file-service";
+import { assertBusinessFileSize } from "../services/file-transfer-policy";
+import type { FileUploadOptions, UploadFileInput, UploadResult } from "../services/file-types";
 
 /**
  * 本 Facade 接受的最小主体投影。
@@ -41,7 +43,7 @@ export interface MachineFileActor {
   readonly role?: "owner" | "admin" | "member";
 }
 
-/** 文件域的应用接口（Facade 的契约面）。路由只依赖这两个方法。 */
+/** 文件域的应用接口（Facade 的契约面）。 */
 export interface MachineFileFacadeApi {
   /**
    * 授权通过后打开该环境的文件执行面。
@@ -50,6 +52,15 @@ export interface MachineFileFacadeApi {
    * 授权失败抛 `FileServiceError`，与执行期失败同一套分类与文案。
    */
   open(actor: MachineFileActor, environmentId: string): Promise<AgentFileService>;
+
+  /** Web 上传先检查整批文件额度，再写入任一正文。 */
+  upload(
+    actor: MachineFileActor,
+    environmentId: string,
+    dir: string,
+    files: UploadFileInput[],
+    options?: FileUploadOptions,
+  ): Promise<UploadResult>;
 
   /**
    * 授权通过后允许 actor 订阅该环境的文件变更事件（`WS /web/file-events`）。
@@ -90,6 +101,11 @@ export const machineFileFacade: MachineFileFacadeApi = {
     await requireOwnedEnvironment(actor, environmentId, undefined);
     // 审计身份由本层决定：`/web` 面的写操作主体是当前用户（source=user），执行面只接收结果。
     return createAgentFileService({ environmentId, actorId: actor.userId, source: "user" });
+  },
+  async upload(actor, environmentId, dir, files, options) {
+    const service = await this.open(actor, environmentId);
+    for (const file of files) assertBusinessFileSize(file.content.byteLength);
+    return service.upload(dir, files, options);
   },
   async authorizeEventSubscription(actor, environmentId) {
     // 读侧入口刻意不下传 `actor.role`：订阅不需要写权限，`member` 也能观察共享环境的变更（迁移前后一致；

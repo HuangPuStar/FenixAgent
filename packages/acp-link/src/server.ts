@@ -9,6 +9,7 @@ import { createPeriHandler } from "@fenix/peri";
 import type { AgentLaunchSpec } from "@fenix/plugin-sdk";
 import { forwardUserInputQueueRequest } from "./acp-dispatcher.js";
 import { cancelAllFileOps, cancelFileOp, handleFileOp } from "./client/file-operations.js";
+import { parseFileTransferLimits } from "./client/file-transfer-config.js";
 import { type AgentType, type EngineHandler, InstanceManager } from "./client/instance-manager.js";
 import { SessionManager } from "./client/session-manager.js";
 import { initRegistry } from "./client/workspace-registry.js";
@@ -219,7 +220,9 @@ export function buildRegisterMessage(config: ServerConfig): object {
 // Client mode: connects to RCS registry as WebSocket client
 // ---------------------------------------------------------------------------
 
+/** Start the machine client with execution limits captured before opening resources. */
 export function createAcpClient(config: ServerConfig): AcpServerHandle {
+  const fileTransferLimits = parseFileTransferLimits(process.env);
   if (!config.rcsUrl) {
     throw new Error("rcsUrl is required for client mode");
   }
@@ -442,9 +445,14 @@ export function createAcpClient(config: ServerConfig): AcpServerHandle {
                 try {
                   const fmsg = JSON.parse(event.data as string);
                   if (fmsg.type === "file_op") {
-                    const result = await handleFileOp(fmsg, (change) => {
-                      if (fileWs === nextFileWs && nextFileWs.readyState === 1) nextFileWs.send(JSON.stringify(change));
-                    });
+                    const result = await handleFileOp(
+                      fmsg,
+                      (change) => {
+                        if (fileWs === nextFileWs && nextFileWs.readyState === 1)
+                          nextFileWs.send(JSON.stringify(change));
+                      },
+                      fileTransferLimits,
+                    );
                     if (fileWs === nextFileWs && nextFileWs.readyState === 1) {
                       nextFileWs.send(JSON.stringify(result));
                     }
