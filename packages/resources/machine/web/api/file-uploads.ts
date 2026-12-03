@@ -155,12 +155,12 @@ export async function uploadFiles(
           "completedFiles" in details && Array.isArray(details.completedFiles) ? details.completedFiles : [];
         const remainingFiles =
           "remainingFiles" in details && Array.isArray(details.remainingFiles) ? details.remainingFiles : [];
-        const uncertainFile =
-          "uncertainFile" in details && typeof details.uncertainFile === "string" ? details.uncertainFile : undefined;
+        const uncertainFiles =
+          "uncertainFiles" in details && Array.isArray(details.uncertainFiles) ? details.uncertainFiles : undefined;
         const summary: Record<string, unknown> = { ...details };
-        if (uncertainFile !== undefined) delete summary.failedFile;
+        if (uncertainFiles !== undefined) delete summary.failedFile;
         const failedFile =
-          uncertainFile !== undefined
+          uncertainFiles !== undefined
             ? undefined
             : "failedFile" in details && typeof details.failedFile === "string"
               ? details.failedFile
@@ -170,7 +170,7 @@ export async function uploadFiles(
         throw new ApiError(error.message, error.code, {
           ...summary,
           ...(failedFile !== undefined ? { failedFile } : {}),
-          completedFiles: [...result.files, ...(uncertainFile !== undefined ? [] : completedFiles)],
+          completedFiles: [...result.files, ...(uncertainFiles !== undefined ? [] : completedFiles)],
           remainingFiles: [
             ...remainingFiles,
             ...files
@@ -221,6 +221,7 @@ async function uploadLargeFile(
       request<FileUploadResponse>(`${base}/${encodeURIComponent(initialized.uploadId)}/complete`, {
         method: "POST",
         body: { path: uploadTargetPath(file, options), size: file.size },
+        opId: options.opId,
         signal: options.signal,
         timeout: fileTransferControlTimeout(policy),
       }),
@@ -230,7 +231,7 @@ async function uploadLargeFile(
   } catch (error) {
     options.signal?.throwIfAborted();
     if (error instanceof ApiError && !DEFINITE_UPLOAD_REJECTIONS.has(error.code)) {
-      throw withUncertainUploadOutcome(error, uploadTargetPath(file, options));
+      throw withUncertainUploadOutcome(error, [uploadTargetPath(file, options)]);
     }
     throw error;
   }
@@ -282,22 +283,31 @@ async function uploadSmallFiles(
     return await sendSmallFiles(environmentId, files, options);
   } catch (error) {
     options.signal?.throwIfAborted();
-    if (files.length === 1 && error instanceof ApiError && !DEFINITE_UPLOAD_REJECTIONS.has(error.code)) {
-      throw withUncertainUploadOutcome(error, uploadTargetPath(files[0], options));
+    if (error instanceof ApiError && !DEFINITE_UPLOAD_REJECTIONS.has(error.code)) {
+      throw withUncertainUploadOutcome(
+        error,
+        files.map((file, index) => uploadTargetPath(file, options, index)),
+      );
     }
     throw error;
   }
 }
 
 /** 普通 POST 与 complete 都可能在提交后丢失回执，只携带已确认之外的待核实文件。 */
-function withUncertainUploadOutcome(error: ApiError, path: string): ApiError {
+function withUncertainUploadOutcome(error: ApiError, paths: string[]): ApiError {
   const details: Record<string, unknown> =
     typeof error.data === "object" && error.data !== null ? { ...error.data } : {};
+  if (
+    Array.isArray(details.completedFiles) &&
+    typeof details.failedFile === "string" &&
+    Array.isArray(details.remainingFiles)
+  )
+    return error;
   delete details.failedFile;
   return new ApiError(error.message, error.code, {
     ...details,
     completedFiles: [],
-    uncertainFile: path,
+    uncertainFiles: paths,
     remainingFiles: [],
   });
 }
@@ -347,6 +357,8 @@ async function sendSmallFiles(
       } = {};
       try {
         payload = JSON.parse(xhr.responseText) as typeof payload;
+        if (typeof payload !== "object" || payload === null || Array.isArray(payload))
+          throw new TypeError("Invalid upload response");
       } catch {
         settle(() => reject(new ApiError(`请求失败 (${xhr.status})`, xhr.status >= 500 ? "SERVER_ERROR" : "UNKNOWN")));
         return;

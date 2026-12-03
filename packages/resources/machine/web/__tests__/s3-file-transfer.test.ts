@@ -4,7 +4,7 @@ import * as fs from "../api/fs";
 const originalFetch = globalThis.fetch;
 const originalXhr = globalThis.XMLHttpRequest;
 const threshold = 20 * 1024 * 1024;
-const requests: Array<{ url: string; body: unknown; signal?: AbortSignal | null }> = [];
+const requests: Array<{ url: string; body: unknown; signal?: AbortSignal | null; opId: string | null }> = [];
 let initialize: (() => Promise<Response>) | undefined;
 let complete: (() => Promise<Response>) | undefined;
 
@@ -66,6 +66,7 @@ beforeEach(() => {
       url,
       body: typeof init?.body === "string" ? JSON.parse(init.body) : init?.body,
       signal: init?.signal,
+      opId: new Headers(init?.headers).get("x-file-op-id"),
     });
     if (url.endsWith("/file-uploads"))
       return initialize
@@ -100,7 +101,11 @@ test("20MiB 使用原上传，20MiB 加 1 字节使用 S3 PUT", async () => {
   await fs.uploadFiles("env #", [file(threshold)]);
   expect(requests[0]?.url).toBe("/web/environments/env%20%23/fs/");
   const large = file(threshold + 1);
-  const pending = fs.uploadFiles("env #", [large], { targetDir: "user", relativePaths: ["folder/dataset.bin"] });
+  const pending = fs.uploadFiles("env #", [large], {
+    targetDir: "user",
+    relativePaths: ["folder/dataset.bin"],
+    opId: "retry-operation",
+  });
   await flush();
   expect(requests[1]).toMatchObject({ url: "/web/environments/env%20%23/file-uploads", body: { size: threshold + 1 } });
   const put = TransferXhr.requests[0];
@@ -113,6 +118,7 @@ test("20MiB 使用原上传，20MiB 加 1 字节使用 S3 PUT", async () => {
   expect(requests[2]).toMatchObject({
     url: "/web/environments/env%20%23/file-uploads/upload-id/complete",
     body: { path: "user/folder/dataset.bin", size: threshold + 1 },
+    opId: "retry-operation",
   });
 });
 

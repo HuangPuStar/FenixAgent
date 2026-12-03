@@ -7,7 +7,7 @@
 | 服务 | 必需性 | 依据与默认口径 |
 | --- | --- | --- |
 | PostgreSQL | **必需** | `DATABASE_URL` 在宿主 schema 中是必填且无默认值，缺失即启动失败（`apps/server/src/env.ts`）。本地可用根 `docker-compose.yml` 的 `postgres` 服务（`postgres:16-alpine`，库/用户 `rcs`，宿主 5432）。 |
-| 主栈 OSS | Compose 恒启动 | `oss` 固定 RustFS 1.0.1，`oss-init` 幂等建立私有临时桶与受限应用身份，成功后才启动 RCS；开发与生产各自落 `./data/oss`。HTTP/HTTPS 入口、必填凭据、CORS 和 1GiB 入口限制见 [文件中转 OSS](./file-transfer-oss.md)。纯源码运行四项 S3 连接均未配置时禁用大文件中转。 |
+| 主栈 OSS | Compose 恒启动 | `oss` 固定 RustFS 1.0.1，`oss-init` 幂等建立私有临时桶与受限应用身份，成功后才启动 RCS；开发与生产各自落 `./oss-data`。HTTP/HTTPS 入口、必填凭据、CORS 和 1GiB 入口限制见 [文件中转 OSS](./file-transfer-oss.md)。纯源码运行四项 S3 连接均未配置时禁用大文件中转。 |
 | Redis | 可选 | `RCS_REDIS_URL`。未配置时缓存回退进程内 Map（`apps/server/src/services/cache.ts`），且 Y.Doc 快照**不做持久化**（`packages/chat-channel/src/server/services/doc-manager-instance.ts`：`getRedisConnection()` 为 `null` 即跳过）。仓库自带的编排在 dev（根 `docker-compose.yml`）与生产（`docker/main/docker-compose.yml`）里都内联 `redis`，由 `docker/deploy.env` 的 `FENIX_FEATURE_REDIS` 开关（`--profile redis`）启停，数据各落编排同级的 `./data/redis`。 |
 | 外部能力（LiteLLM / Hindsight / RagFlow / Agent Sites / Sandbox） | 可选 | 各自独立编排，未部署只代表对应能力不可用，不阻断主服务启动；入口见 [`docker-topology.md`](./docker-topology.md) §6 的 feature 对照表。 |
 
@@ -28,7 +28,7 @@ bash restart-server.sh            # 停掉占用 RCS_PORT 的旧进程 → build
 
 ### 2.2 单机 Docker Compose（dev 形态，本地构建）
 
-先按[文件中转 OSS](./file-transfer-oss.md)配置随机管理员/应用凭据、各端均可达的 HTTP/HTTPS 入口、控制台 origin，并准备 `data/oss` 的 uid/gid 10001 属主。RCS 会等待 OSS 初始化成功。
+先按[文件中转 OSS](./file-transfer-oss.md)配置随机管理员/应用凭据、各端均可达的 HTTP/HTTPS 入口、控制台 origin，并准备 `oss-data` 的 uid/gid 10001 属主。RCS 会等待 OSS 初始化成功。
 
 ```bash
 docker compose up --build -d

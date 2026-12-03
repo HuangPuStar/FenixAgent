@@ -489,6 +489,8 @@ export function createAcpClient(config: ServerConfig): AcpServerHandle {
             };
             const reconnectFileWsNow = () => {
               if (manualClose) return;
+              // 聊天连接只唤醒缺失的文件通道，不能中断独立的在途文件操作。
+              if (fileWs && (fileWs.readyState === 0 || fileWs.readyState === 1)) return;
               if (fileWsReconnectTimer) {
                 clearTimeout(fileWsReconnectTimer);
                 fileWsReconnectTimer = null;

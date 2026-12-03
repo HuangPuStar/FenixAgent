@@ -1,6 +1,6 @@
 # Workspace 大文件中转 OSS
 
-根开发 Compose 与 `docker/main/docker-compose.yml` 都恒启动主栈 `oss`（固定 `rustfs/rustfs:1.0.1`），不增加 feature 开关。启动链为 `oss` 健康 → `oss-init` 成功 → `rcs`；初始化还用签名 S3 请求确认对象层与 IAM 就绪。`./data/oss` 相对各自 Compose 解析，开发与生产各存一份。
+根开发 Compose 与 `docker/main/docker-compose.yml` 都恒启动主栈 `oss`（固定 `rustfs/rustfs:1.0.1`），不增加 feature 开关。启动链为 `oss` 健康 → `oss-init` 成功 → `rcs`；初始化还用签名 S3 请求确认对象层与 IAM 就绪。`./oss-data` 相对各自 Compose 解析，开发与生产各存一份。
 
 此实例是平台共享对象存储的基础设施，后续可按 owner 分桶；首版仅创建 Machine 的私有临时桶 `fenix-transfers`。它与 Workflow、RAGFlow 自带的实例及数据完全独立。不要把这两栈的 bucket 或凭据接入本实例。
 
@@ -10,7 +10,7 @@
 2. 独立生成管理员与应用的 access key / secret，例如分别执行 `openssl rand -hex 16` 与 `openssl rand -hex 32`。填入 `OSS_ROOT_ACCESS_KEY` / `OSS_ROOT_SECRET_KEY`、`RCS_S3_ACCESS_KEY_ID` / `RCS_S3_SECRET_ACCESS_KEY`。两种身份不得使用相同 access key；初始化要求 secret 至少 32 字符，凭据仅用字母、数字、`_`、`-`，不提供默认生产口令。
 3. `RCS_S3_ENDPOINT` 接受无用户信息、path、query 或 fragment 的 HTTP/HTTPS origin，例如 `https://oss.example.com` 或内网 `http://oss.internal`；浏览器、主服务容器和每台执行机器必须均可解析并访问同一地址。HTTPS 的证书链需受信任。`http://oss:9000` 是初始化使用的 Docker 内部地址，通常不满足浏览器与远程机器可达要求。`RCS_S3_REGION` 在 Compose 缺省为 `us-east-1`，实例、初始化与签名统一使用此值。
 4. `RCS_BASE_URL=https://console.example.com` 填控制台 origin。CORS 缺省使用此值；多个控制台来源通过 `OSS_CORS_ORIGINS` 填逗号分隔的精确 origin（无尾斜杠、路径或通配符）。Vite 开发可填 `http://localhost:3001,http://localhost:5173`。`RCS_FILE_TRANSFER_S3_BUCKET` 的模块默认值为 `fenix-transfers`；改名需同步入口 location。
-5. Linux 首次手工启动前运行 `mkdir -p data/oss && sudo chown 10001:10001 data/oss`（生产先 `cd docker/main`）。`deploy.sh up/deploy` 会准备主栈与已启用组件的 RustFS 顶层数据目录；非 root 会给出 chown 提示，迁移过来的旧文件需人工核对递归属主。根开发 Compose 不经过该脚本，需自行准备。
+5. Linux 首次手工启动前运行 `mkdir -p oss-data && sudo chown 10001:10001 oss-data`（生产先 `cd docker/main`）。`deploy.sh up/deploy` 会准备主栈与已启用组件的 RustFS 顶层数据目录；非 root 会给出 chown 提示，迁移过来的旧文件需人工核对递归属主。根开发 Compose 不经过该脚本，需自行准备。
 
 纯源码运行可以完全不配置四项 `RCS_S3_*`，此时大文件中转禁用；四项中任一项已配置就必须全部配置，启动期拒绝部分配置。HTTP 支持内网域名、IP 和端口，不限 loopback。根 Compose 在未配置 OSS 时仍可解析，允许单独启动 postgres；生产 `ps` / `logs` / `down` 同样可用。`deploy.sh init/validate/up/deploy` 会报告或拒绝缺失的启动配置，OSS 自身的 `start-oss.sh` 也会在 RustFS 启动前拒绝空凭据或过短密钥，不会使用镜像内置口令。
 
@@ -50,9 +50,9 @@ docker compose -f docker/main/docker-compose.yml up -d --force-recreate oss-init
 
 ## 4. 运维与回滚
 
-发布顺序：OSS 与初始化、HTTP/HTTPS 入口 → 支持 `s3Transfer` 的执行机器 → 主服务与前端。应用回滚时关闭大文件入口，保留 OSS、桶和 `./data/oss`；已落盘的 workspace 文件不逆向删除，临时对象继续按生命周期清理，无数据库迁移。
+发布顺序：OSS 与初始化、HTTP/HTTPS 入口 → 支持 `s3Transfer` 的执行机器 → 主服务与前端。应用回滚时关闭大文件入口，保留 OSS、桶和 `./oss-data`；已落盘的 workspace 文件不逆向删除，临时对象继续按生命周期清理，无数据库迁移。
 
-`./data/oss` 包含对象及 IAM 状态，应随主栈数据目录保留；临时桶可接受 1 天后回收，但不要单独清空整个共享实例。`down --purge-data` 会删除主栈整个 data 目录，包含 OSS。备份/搬迁连同 `.env` 的密钥材料单独保管；恢复后先核对 uid/gid 10001，再重跑初始化和权限验收。凭据轮换按下一节区分同 ID 换密钥与更换身份，重跑初始化不会自动撤销未选中的旧 IAM 用户。
+`./oss-data` 包含对象及 IAM 状态，独立于 RCS 挂载的 `./data`，不得挂载给 RCS 或其他应用。临时桶可接受 1 天后回收，但不要单独清空整个共享实例。`down --purge-data --yes` 会删除主栈 data 和独立 oss-data 目录。备份/搬迁须保留 oss-data，连同 `.env` 的密钥材料单独保管；恢复后先核对 uid/gid 10001，再重跑初始化和权限验收。凭据轮换按下一节区分同 ID 换密钥与更换身份，重跑初始化不会自动撤销未选中的旧 IAM 用户。
 
 ## 5. 桶归属与凭据轮换
 

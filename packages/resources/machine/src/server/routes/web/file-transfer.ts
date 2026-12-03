@@ -1,5 +1,6 @@
 import Elysia from "elysia";
 import {
+  FileTransferCompleteHeadersSchema,
   FileTransferCompleteParamsSchema,
   FileTransferCompleteRequestSchema,
   FileTransferCompleteResponseSchema,
@@ -13,7 +14,7 @@ import {
 } from "../../../schemas/file-transfer.schema";
 import type { MachineFileActor } from "../../facades/machine-file-facade";
 import { machineFileTransferFacade } from "../../facades/machine-file-transfer-facade";
-import { toFileError } from "../../http/file-route-helpers";
+import { toFileError, writeOptionsFrom } from "../../http/file-route-helpers";
 import type { WebMachineRouteDependencies } from "../dependencies";
 
 function actor(store: unknown): MachineFileActor {
@@ -86,16 +87,24 @@ export function createWebFileTransferRoutes(deps: WebMachineRouteDependencies) {
     )
     .post(
       "/:id/file-uploads/:uploadId/complete",
-      ({ store, params, body, request, server }) => {
+      ({ store, params, body, request, server, headers }) => {
         // 仅搬运控制请求关闭 Bun 空闲超时，业务仍受本段传输超时约束。
         server?.timeout(request, 0);
         return respond(() =>
-          machineFileTransferFacade.completeUpload(actor(store), params.id, params.uploadId, body, request.signal),
+          machineFileTransferFacade.completeUpload(
+            actor(store),
+            params.id,
+            params.uploadId,
+            body,
+            request.signal,
+            writeOptionsFrom(headers)?.opId,
+          ),
         );
       },
       {
         sessionAuth: true,
         params: FileTransferCompleteParamsSchema,
+        headers: FileTransferCompleteHeadersSchema,
         body: FileTransferCompleteRequestSchema,
         response: { 200: FileTransferCompleteResponseSchema, ...errors },
         detail: {

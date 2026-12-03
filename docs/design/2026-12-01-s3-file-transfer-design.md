@@ -108,10 +108,10 @@ OSS（main 编排中的 oss / RustFS）
 
 启动关系：`oss 健康 → oss-init 成功 → rcs 启动`。
 
-1. `oss` 接入主服务的 `fenix-server` 网络，数据 bind 到 `docker/main/data/oss`（Compose 中为 `./data/oss:/data`），固定镜像 tag。
+1. `oss` 接入主服务的 `fenix-server` 网络，数据 bind 到 `docker/main/oss-data`（Compose 中为 `./oss-data:/data`），固定镜像 tag。
 2. `oss-init` 是同一编排中的一次性幂等初始化服务，复用仓库已有初始化方式，负责等待健康、创建私有传输桶、设置 CORS 与生命周期；重复部署不清空桶或用户对象。
 3. `rcs.depends_on` 保留 PostgreSQL 依赖，增加 OSS 健康与初始化成功条件。OSS 不设置独立 feature profile，也不再新增单独的传输服务 Compose。
-4. 仓库根开发 Compose 同步提供同名服务与依赖，数据落自己的 `./data/oss`，保证开发/生产结构一致；真实数据仍按两套编排隔离。
+4. 仓库根开发 Compose 同步提供同名服务与依赖，数据落自己的 `./oss-data`，保证开发/生产结构一致；真实数据仍按两套编排隔离。
 5. 初始化与健康检查使用容器内地址 `http://oss:9000`；应用生成签名 URL 使用浏览器、主服务与机器均可访问的 HTTP/HTTPS origin，签名后不改 hostname。管理控制台仅按既有运维方式提供受限入口。
 
 现有部署文档中“主服务只内联 postgres/redis”的规则，实施时按本次用户决定同步更新；不把其他组件的私有对象存储并入主服务实例。

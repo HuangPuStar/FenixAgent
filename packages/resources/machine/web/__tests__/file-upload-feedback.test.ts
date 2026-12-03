@@ -45,7 +45,7 @@ test("上传结果未知时显示确认数量与待核实文件", () => {
   const message = getFileUploadErrorMessage(
     new ApiError("connection lost", "NETWORK_ERROR", {
       completedFiles: [{ path: "a.bin" }],
-      uncertainFile: "user/b.bin",
+      uncertainFiles: ["user/b.bin"],
       remainingFiles: ["c.bin"],
     }),
     t,
@@ -55,5 +55,22 @@ test("上传结果未知时显示确认数量与待核实文件", () => {
   expect(message).toContain("Confirmed uploaded 1 file(s)");
   expect(message).toContain("1 not attempted");
   expect(message).toContain("Refresh");
+  expect(message).not.toContain("Failed file");
+});
+
+// 多文件批次丢失回执后，提示必须列出该批全部待核实文件。
+test("多文件未知结果显示全部路径和前后批数量", () => {
+  const message = getFileUploadErrorMessage(
+    new ApiError("connection lost", "NETWORK_ERROR", {
+      completedFiles: [{ path: "a.bin" }],
+      uncertainFiles: ["user/b.bin", "user/c.bin"],
+      remainingFiles: ["d.bin"],
+    }),
+    t,
+  );
+  expect(message).toContain("user/b.bin");
+  expect(message).toContain("user/c.bin");
+  expect(message).toContain("Confirmed uploaded 1 file(s)");
+  expect(message).toContain("1 not attempted");
   expect(message).not.toContain("Failed file");
 });

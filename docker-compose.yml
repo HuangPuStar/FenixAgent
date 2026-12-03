@@ -103,7 +103,7 @@ services:
             RUSTFS_REGION: ${RCS_S3_REGION:-us-east-1}
             RUSTFS_CONSOLE_ENABLE: "false"
         volumes:
-            - ./data/oss:/data
+            - ./oss-data:/data
             - ./docker/main/start-oss.sh:/init/start-oss.sh:ro
         ports:
             # 仅供宿主 TLS 反代接入，不直接对外发布 S3 或管理入口。

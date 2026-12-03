@@ -285,7 +285,7 @@ services:
 | 实例 | 归属 | 容器内地址（宿主端口） | 消费方 | 数据落点 |
 | --- | --- | --- | --- | --- |
 | `postgres` | 主服务编排，恒启动 | `postgres:5432`（`POSTGRES_PORT`，回环） | `rcs`（`DATABASE_URL`，库 `rcs`） | `docker/main/data/postgres`（dev 形态另有一份：仓库根 `./data/postgres`） |
-| `oss` | 主服务编排，恒启动 | `oss:9000`（`OSS_HTTP_PORT` 缺省 19000，仅回环；经 HTTP/HTTPS 代理入口访问） | Machine 文件中转，私有 `fenix-transfers` 桶，由 `oss-init` 初始化；未来业务按 owner 分桶 | `docker/main/data/oss`（dev 为仓库根 `./data/oss`） |
+| `oss` | 主服务编排，恒启动 | `oss:9000`（`OSS_HTTP_PORT` 缺省 19000，仅回环；经 HTTP/HTTPS 代理入口访问） | Machine 文件中转，私有 `fenix-transfers` 桶，由 `oss-init` 初始化；未来业务按 owner 分桶 | `docker/main/oss-data`（dev 为仓库根 `./oss-data`） |
 | `redis` | 主服务编排，`FENIX_FEATURE_REDIS` | `redis:6379`（不发布宿主端口） | 只有 `rcs`（`RCS_REDIS_URL`）；未启用时缓存回退进程内 Map、Y.Doc 快照不持久化 | `docker/main/data/redis`（dev 形态另有一份：仓库根 `./data/redis`） |
 | `litellm-postgres` | `docker/litellm/`，随该目录启动 | `litellm-postgres:5432` | 同目录的 `litellm`（库 `litellm`、角色 `litellm`，由镜像的 `POSTGRES_USER` / `POSTGRES_DB` 首启建好） | `docker/litellm/data/postgres` |
 | `ragflow-mysql` | `docker/ragflow/`，随该目录启动 | `ragflow-mysql:3306` | 同目录的 `ragflow`（库 `rag_flow`、账号 `ragflow`，由镜像的 `MYSQL_DATABASE` / `MYSQL_USER` 首启建好） | `docker/ragflow/data/mysql` |

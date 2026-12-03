@@ -12,6 +12,8 @@ export const FileTransferPolicyResponseSchema = WebOkSchema(
 export const FileTransferUploadRequestSchema = z.object({ size }).strict();
 /** 完成请求不能指定对象 key、URL 或覆盖选项。 */
 export const FileTransferCompleteRequestSchema = z.object({ path: z.string().min(1), size }).strict();
+/** 完成请求复用已有文件操作幂等键，缺省时使用本次 uploadId。 */
+export const FileTransferCompleteHeadersSchema = z.object({ "x-file-op-id": z.string().optional() });
 /** 下载准备只接受 workspace 相对文件路径。 */
 export const FileTransferDownloadRequestSchema = z.object({ path: z.string().min(1) }).strict();
 /** 每次传输都重新检查环境，路由标识只负责定位。 */

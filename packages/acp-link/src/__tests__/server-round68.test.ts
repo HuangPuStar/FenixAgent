@@ -1,8 +1,9 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { handleFileOp, setZipBeforeSpawnHookForTest } from "../client/file-operations.js";
+import { SessionManager } from "../client/session-manager.js";
 import { initRegistry, registerWorkspace } from "../client/workspace-registry.js";
 import { createAcpClient, type ServerConfig } from "../server.js";
 
@@ -75,6 +76,7 @@ let intervalCallbacks = new Map<number, () => void>();
 let nextTimerId = 0;
 let handles: Array<{ close(): void }> = [];
 const temporaryDirectories: string[] = [];
+let restoreSessionSend = () => {};
 
 function restoreGlobal(name: string, descriptor: PropertyDescriptor | undefined): void {
   if (descriptor) {
@@ -97,6 +99,9 @@ function runIntervals(): void {
 
 describe("createAcpClient round 68 离线生命周期分支", () => {
   beforeEach(() => {
+    // 本组只验证文件通道生命周期，避免聊天转发启动外部 Agent 进程。
+    const sessionSend = spyOn(SessionManager.prototype, "sendData").mockImplementation(() => {});
+    restoreSessionSend = () => sessionSend.mockRestore();
     InMemoryWebSocket.instances = [];
     InMemoryWebSocket.remainingFileWsConstructionFailures = 0;
     timeoutCallbacks = new Map();
@@ -131,6 +136,7 @@ describe("createAcpClient round 68 离线生命周期分支", () => {
   });
 
   afterEach(async () => {
+    restoreSessionSend();
     for (const handle of handles) handle.close();
     setZipBeforeSpawnHookForTest();
     await Promise.all(temporaryDirectories.splice(0).map((path) => rm(path, { recursive: true, force: true })));
@@ -208,8 +214,8 @@ describe("createAcpClient round 68 离线生命周期分支", () => {
     expect(InMemoryWebSocket.instances).toHaveLength(3);
   });
 
-  // chat relay 恢复时，即使本地仍误判旧 file-ws 为 OPEN，也必须换链重新 register。
-  test("chat relay connect 会强制重建文件通道", async () => {
+  // 聊天连接不能重建正常或正在连接的文件通道，否则会误取消独立文件操作。
+  test.each([0, 1])("chat relay connect 保留状态 %i 的文件通道", async (readyState) => {
     handles.push(createAcpClient(config));
     await waitForSockets(1);
     const mainSocket = InMemoryWebSocket.instances[0];
@@ -220,18 +226,18 @@ describe("createAcpClient round 68 离线生命周期分支", () => {
     await Bun.sleep(0);
     const fileSocket = InMemoryWebSocket.instances[1];
     if (!fileSocket) throw new Error("file socket was not created");
-    fileSocket.open();
+    if (readyState === 1) fileSocket.open();
 
     mainSocket.message(
       '{"type":"relay","instance_id":"inst-1","instance_uid":"inst-1","runtime_generation":1,"server_epoch":"epoch-test","session_id":"ses-1","payload":{"type":"connect"}}',
     );
 
     expect(timeoutCallbacks.size).toBe(0);
-    expect(fileSocket.closeCalls).toBe(1);
-    expect(InMemoryWebSocket.instances).toHaveLength(3);
-    expect(InMemoryWebSocket.instances[2]?.url).toContain("/acp/file-ws");
+    expect(fileSocket.closeCalls).toBe(0);
+    expect(InMemoryWebSocket.instances).toHaveLength(2);
   });
 
+  // 关闭整个客户端仍应取消文件操作，不能被聊天连接保护绕过。
   test("主动 close 会取消在途 ZIP", async () => {
     const registryRoot = await mkdtemp(join(tmpdir(), "acp-link-server-registry-"));
     const workspace = await mkdtemp(join(tmpdir(), "acp-link-server-workspace-"));
@@ -274,7 +280,8 @@ describe("createAcpClient round 68 离线生命周期分支", () => {
     await expect(operation).resolves.toMatchObject({ status: "error", error: "ZIP operation cancelled" });
   });
 
-  test("强制重连 file-ws 会取消在途 ZIP", async () => {
+  // 打开聊天不拥有文件操作生命周期，进行中的文件操作应继续完成。
+  test("chat relay connect 不取消在途 ZIP", async () => {
     const registryRoot = await mkdtemp(join(tmpdir(), "acp-link-reconnect-registry-"));
     const workspace = await mkdtemp(join(tmpdir(), "acp-link-reconnect-workspace-"));
     temporaryDirectories.push(registryRoot, workspace);
@@ -314,7 +321,26 @@ describe("createAcpClient round 68 离线生命周期分支", () => {
     );
     releaseHook();
 
-    await expect(operation).resolves.toMatchObject({ status: "error", error: "ZIP operation cancelled" });
+    await expect(operation).resolves.toMatchObject({ status: "ok" });
+  });
+
+  // 真正断开的文件通道仍应通过聊天连接立即恢复，而不等待退避计时器。
+  test("chat relay connect 立即恢复已断开的文件通道", async () => {
+    handles.push(createAcpClient(config));
+    await waitForSockets(1);
+    const mainSocket = InMemoryWebSocket.instances[0]!;
+    mainSocket.message(
+      '{"type":"registered","protocol_version":2,"server_epoch":"epoch-test","clean_slate_required":true}',
+    );
+    await Bun.sleep(0);
+    InMemoryWebSocket.instances[1]!.closed();
+    expect(timeoutCallbacks.size).toBe(1);
+    mainSocket.message(
+      '{"type":"relay","instance_id":"inst-1","instance_uid":"inst-1","runtime_generation":1,"server_epoch":"epoch-test","session_id":"ses-1","payload":{"type":"connect"}}',
+    );
+    expect(timeoutCallbacks.size).toBe(0);
+    expect(InMemoryWebSocket.instances).toHaveLength(3);
+    expect(InMemoryWebSocket.instances[2]?.url).toContain("/acp/file-ws");
   });
 
   // 文件通道构造异常时也必须进入退避重连，避免 sandbox 重启窗口永久失联。

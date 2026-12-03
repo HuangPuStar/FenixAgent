@@ -2,6 +2,8 @@ node_modules
 .git
 .DS_Store
 data
+oss-data
+docker/main/oss-data
 docker/opencode-data
 docker/workspaces
 dist

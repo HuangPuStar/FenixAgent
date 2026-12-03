@@ -73,7 +73,7 @@
 
 - [x] 检查现有初始化方式，测试配置完整/部分/未配置行为，并验证 Compose 解析结果与初始化的真实副作用。
 - [x] 宿主声明 `RCS_S3_ENDPOINT/ACCESS_KEY_ID/SECRET_ACCESS_KEY/REGION`，Machine 声明 `RCS_FILE_TRANSFER_S3_BUCKET`；投影为固定的 fileTransfer 配置。
-- [x] main 与根开发 Compose 内置 oss/oss-init，RCS depends_on，持久化 ./data/oss；初始化幂等配置私有桶、CORS、1 天生命周期。
+- [x] main 与根开发 Compose 内置 oss/oss-init，RCS depends_on，持久化 ./oss-data；初始化幂等配置私有桶、CORS、1 天生命周期。
 - [x] 提供浏览器/机器可访问的 HTTPS 入口配置与传输桶 1GiB 请求上限；不暴露管理凭据。
 - [x] 重新生成 env 模板，运行配置/部署相关检查，更新运维说明；不修改设计与计划文件。
 

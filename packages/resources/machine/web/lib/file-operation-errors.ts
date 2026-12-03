@@ -51,8 +51,13 @@ export function getFileUploadErrorMessage(error: unknown, t: TFunction<typeof MA
       completedCount: details.completedFiles.length,
       remainingCount: details.remainingFiles.length,
     };
-    if ("uncertainFile" in details && typeof details.uncertainFile === "string" && details.uncertainFile.length > 0) {
-      return t("fileTree.uploadPartialUnknown", { ...counts, uncertainFile: details.uncertainFile });
+    if (
+      "uncertainFiles" in details &&
+      Array.isArray(details.uncertainFiles) &&
+      details.uncertainFiles.length > 0 &&
+      details.uncertainFiles.every((path: unknown) => typeof path === "string" && path.length > 0)
+    ) {
+      return t("fileTree.uploadPartialUnknown", { ...counts, uncertainFile: details.uncertainFiles.join(", ") });
     }
     if ("failedFile" in details && typeof details.failedFile === "string" && details.failedFile.length > 0) {
       return t("fileTree.uploadPartialFailed", { ...counts, failedFile: details.failedFile });

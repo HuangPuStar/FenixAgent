@@ -37,10 +37,15 @@ test.skipIf(!dockerAvailable)("根开发与 main 编排内置持久 OSS 并阻�
     expect(oss.profiles).toBeUndefined();
     expect(oss.volumes).toContainEqual(
       expect.objectContaining({
-        source: resolve(root, file === "docker-compose.yml" ? "data/oss" : "docker/main/data/oss"),
+        source: resolve(root, file === "docker-compose.yml" ? "oss-data" : "docker/main/oss-data"),
         target: "/data",
       }),
     );
+    const ossData = oss.volumes.find((volume: { target: string }) => volume.target === "/data");
+    for (const mount of rcs.volumes.filter((volume: { type: string }) => volume.type === "bind")) {
+      expect(ossData.source === mount.source || ossData.source.startsWith(`${mount.source}/`)).toBe(false);
+      expect(mount.source.startsWith(`${ossData.source}/`)).toBe(false);
+    }
     expect(init.depends_on.oss.condition).toBe("service_healthy");
     expect(init.environment.S3_ENDPOINT).toBe("http://oss:9000");
     expect(rcs.depends_on["oss-init"].condition).toBe("service_completed_successfully");

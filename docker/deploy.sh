@@ -378,7 +378,7 @@ compose_dep() {
 # 只改**顶层目录**属主：rustfs 在挂载点下自建的子项天然归 10001；若数据是在别处以 root 递归拷贝来的，
 # 需 `chown -R`（脚本不替部署方递归改写既有数据，只给命令）。非 root 运行时无法 chown，改为告警提示。
 prepare_data_dirs() {
-    local dirs=("$SCRIPT_DIR/main/data/oss") dir current
+    local dirs=("$SCRIPT_DIR/main/oss-data") dir current
     if feature_enabled WORKFLOW; then dirs+=("$SCRIPT_DIR/workflow/data/rustfs"); fi
     if feature_enabled RAGFLOW; then dirs+=("$SCRIPT_DIR/ragflow/data/rustfs"); fi
     [[ ${#dirs[@]} -gt 0 ]] || return 0
@@ -469,7 +469,7 @@ cmd_deploy() {
 # 主服务数据在 docker/main/ 下（与生产编排同目录）；dev 形态（根编排）的数据在仓库根，不归本脚本管。
 data_dirs() {
     local name
-    printf '%s\n' "$SCRIPT_DIR/main/data" "$SCRIPT_DIR/main/workflow" "$SCRIPT_DIR/main/workspaces"
+    printf '%s\n' "$SCRIPT_DIR/main/data" "$SCRIPT_DIR/main/oss-data" "$SCRIPT_DIR/main/workflow" "$SCRIPT_DIR/main/workspaces"
     for name in $(discover_deps); do
         [[ -d "$SCRIPT_DIR/$name/data" ]] && printf '%s\n' "$SCRIPT_DIR/$name/data"
     done

@@ -59,11 +59,11 @@ afterEach(async () => {
   await rm(workspaceRoot, { force: true, recursive: true });
 });
 afterAll(() => storage.stop(true));
-function post(endpoint: string, body: unknown) {
+function post(endpoint: string, body: unknown, opId?: string) {
   return routes.handle(
     new Request(`http://localhost/environments/local-env/${endpoint}`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", ...(opId ? { "x-file-op-id": opId } : {}) },
       body: JSON.stringify(body),
     }),
   );
@@ -110,6 +110,42 @@ test("local large upload and download retain bytes and replay without duplicate 
     expect((await readFile(join(workspaceRoot, "org/user/local-env/user/nested/large.bin"))).byteLength).toBe(
       bytes.byteLength,
     );
+  } finally {
+    unsubscribe();
+  }
+});
+
+// 整文件重传生成新临时对象时，相同操作与内容仍须复用回执，只提交并发布一次。
+test("新对象复用调用方 opId 不重复落盘且拒绝不同内容", async () => {
+  const frames: FileEventFrame[] = [];
+  const unsubscribe = subscribe("local-env", (frame) => frames.push(frame));
+  const upload = async (content: Uint8Array<ArrayBuffer>) => {
+    const initialized = await post("file-uploads", { size: content.byteLength });
+    const { data } = (await initialized.json()) as { data: { uploadId: string; uploadUrl: string } };
+    expect((await fetch(data.uploadUrl, { method: "PUT", body: content })).ok).toBe(true);
+    return post(
+      `file-uploads/${data.uploadId}/complete`,
+      {
+        path: "user/retry.bin",
+        size: content.byteLength,
+      },
+      "same-upload-operation",
+    );
+  };
+  try {
+    const first = await upload(bytes);
+    expect(first.status).toBe(200);
+    const replay = await upload(bytes);
+    expect(replay.status).toBe(200);
+    expect(await replay.json()).toEqual(await first.json());
+    const changed = new Uint8Array(bytes);
+    changed[0] = 72;
+    const conflict = await upload(changed);
+    expect(conflict.status).toBe(400);
+    expect(await conflict.json()).toMatchObject({ error: { type: "validation_error" } });
+    await Bun.sleep(5);
+    expect(frames.filter((frame) => frame.type === "file_changed" && frame.kind === "upload")).toHaveLength(1);
+    expect(new Uint8Array(await readFile(join(workspaceRoot, "org/user/local-env/user/retry.bin")))).toEqual(bytes);
   } finally {
     unsubscribe();
   }

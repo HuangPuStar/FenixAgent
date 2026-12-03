@@ -21,7 +21,7 @@
 | RAGFlow 栈自带的 MySQL（随 `docker/ragflow/` 启停） | bind 目录 `docker/ragflow/data/mysql` | RAGFlow 的知识库元数据（库 `rag_flow`、文档与切片记录） | 该栈没有别的副本：这里丢了，知识库元数据不可从别处重建 |
 | 网关库（LiteLLM，本栈自带实例 `litellm-postgres` 内） | bind 目录 `docker/litellm/data/postgres`（库 `litellm`，角色 `litellm`） | Provider 凭据、Virtual Key、预算与用量——模型网关的事实来源 | 网关需要重新配置；已签发的 Virtual Key 与其用量记录丢失 |
 | Workflow 栈自带的对象存储（`docker/workflow/` 的 `rustfs`，恒随该栈启动） | bind 目录 `docker/workflow/data/rustfs` | Workflow 的桶 `opencoze`（画布图片 / 附件）与 `milvus`（向量数据） | 工作流画布产物不可从数据库重建（库里只有元数据与桶内路径） |
-| 主栈 OSS（`oss`，恒启动） | `docker/main/data/oss`（dev 为仓库根 `data/oss`） | 共享实例的对象与 IAM；首版仅私有 `fenix-transfers` 临时桶，整桶对象 1 天过期 | 中转中的请求需要重新发起；已落盘 workspace 文件不受影响。回滚保留实例与数据，不清空共享实例；[运维说明](./file-transfer-oss.md) |
+| 主栈 OSS（`oss`，恒启动） | `docker/main/oss-data`（dev 为仓库根 `oss-data`） | 共享实例的对象与 IAM；首版仅私有 `fenix-transfers` 临时桶，整桶对象 1 天过期 | 中转中的请求需要重新发起；已落盘 workspace 文件不受影响。回滚保留实例与数据，不清空共享实例；[运维说明](./file-transfer-oss.md) |
 | RAGFlow 栈自带的对象存储（本栈实例 `ragflow-rustfs`，恒随该栈启动） | bind 目录 `docker/ragflow/data/rustfs` | 知识库的桶（每个知识库 / 文件目录一个，桶名即 `kb_id` / `parent_id`，数量随用户行为增长） | 知识库文档与解析产物不可从数据库重建（库里只有元数据与桶内路径） |
 | Redis（仅在配置了 `RCS_REDIS_URL` 时） | `RCS_REDIS_URL` 指向的实例；用编排自带的 `redis`（`FENIX_FEATURE_REDIS`）时落 bind 目录 `docker/main/data/redis`（dev 形态仓库根 `./data/redis`） | Y.Doc 快照（`chat:{rcsSessionId}` / `session:{rcsSessionId}`，滑动 TTL 默认 7 天）与缓存 | 影响有限：快照是 trailing 节流的尽力而为写入，**权威是 Agent 侧 ACP session 历史**，可经 `load_session` 回放重建 |
 

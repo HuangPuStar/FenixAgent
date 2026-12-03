@@ -1,4 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
+import { existsSync } from "node:fs";
 import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -7,8 +8,8 @@ const root = resolve(import.meta.dir, "../..");
 const temporary = await mkdtemp(join(tmpdir(), "fenix-deploy-oss-"));
 afterAll(() => rm(temporary, { recursive: true, force: true }));
 
-// up 和 deploy 的首个 Compose 启动动作前都要准备主栈 OSS 目录，避免 RustFS 首次启动权限失败。
-test("部署入口在启动或迁移依赖前准备 OSS 数据目录", async () => {
+// 独立 OSS 目录必须在启动前准备，并继续受显式 purge-data 清理控制。
+test("部署入口准备独立 OSS 目录且仅在确认清理后删除", async () => {
   for (const action of ["up", "deploy"]) {
     const delivery = join(temporary, action);
     const dockerDir = join(delivery, "docker");
@@ -26,7 +27,7 @@ test("部署入口在启动或迁移依赖前准备 OSS 数据目录", async () 
       `#!/usr/bin/env bash
 if [[ "$*" == "compose version --short" ]]; then echo 2.30.0; exit 0; fi
 if [[ "$*" == *" up "* || "$*" == *" run "* ]]; then
-  [[ -d "${dockerDir}/main/data/oss" ]] || exit 79
+  [[ -d "${dockerDir}/main/oss-data" ]] || exit 79
   echo prepared >> "${delivery}/observed"
 fi
 exit 0
@@ -46,5 +47,23 @@ exit 0
     ]);
     expect(code).toBe(0);
     expect((await readFile(join(delivery, "observed"), "utf8")).trim()).toContain("prepared");
+    for (const confirmed of [false, true]) {
+      const down = Bun.spawn(
+        ["bash", join(dockerDir, "deploy.sh"), "down", "--purge-data", ...(confirmed ? ["--yes"] : [])],
+        {
+          cwd: delivery,
+          env: { PATH: `${join(delivery, "bin")}:${process.env.PATH}`, HOME: process.env.HOME, LC_ALL: "C" },
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      );
+      const [downCode] = await Promise.all([
+        down.exited,
+        new Response(down.stdout).text(),
+        new Response(down.stderr).text(),
+      ]);
+      expect(downCode).toBe(0);
+      expect(existsSync(join(dockerDir, "main/oss-data"))).toBe(!confirmed);
+    }
   }
 });

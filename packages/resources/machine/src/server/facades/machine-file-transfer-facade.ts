@@ -133,6 +133,7 @@ export const machineFileTransferFacade = {
     uploadId: string,
     params: { path: string; size: number },
     requestSignal?: AbortSignal,
+    opId?: string,
   ): Promise<UploadResult> {
     const files = await machineFileFacade.open(actor, environmentId);
     return transfer(requestSignal, environmentId, "import_file", uploadId, async (signal) => {
@@ -154,7 +155,7 @@ export const machineFileTransferFacade = {
           expectedSize: object.size,
           expectedEtag: object.etag,
         },
-        { signal, opId: uploadId },
+        { signal, opId: opId ?? uploadId },
       );
       logger.info("文件导入已提交", {
         transferId: uploadId,

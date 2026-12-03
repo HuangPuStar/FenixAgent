@@ -91,7 +91,7 @@ test.each(["network", "server"] as const)("complete %s 错误保留当前未知�
     received = error;
   }
   expect(received).toMatchObject({
-    data: { completedFiles: [uploaded], uncertainFile: "user/b.bin", remainingFiles: ["user/c.bin"] },
+    data: { completedFiles: [uploaded], uncertainFiles: ["user/b.bin"], remainingFiles: ["user/c.bin"] },
   });
   expect(received instanceof Error && "data" in received ? received.data : undefined).not.toHaveProperty("failedFile");
   expect(stages).toEqual(["small", "initialize", "put", "complete"]);
@@ -112,7 +112,7 @@ test.each(["initialize", "put", "conflict"] as const)("%s 的确定拒绝保留�
     data: { completedFiles: [uploaded], failedFile: "user/b.bin", remainingFiles: ["user/c.bin"] },
   });
   expect(received instanceof Error && "data" in received ? received.data : undefined).not.toHaveProperty(
-    "uncertainFile",
+    "uncertainFiles",
   );
 });
 
@@ -126,7 +126,7 @@ test.each(["small-network", "small-server"] as const)("普通 POST %s 保留当�
     received = error;
   }
   expect(received).toMatchObject({
-    data: { completedFiles: [], uncertainFile: "user/a.bin", remainingFiles: ["user/b.bin"] },
+    data: { completedFiles: [], uncertainFiles: ["user/a.bin"], remainingFiles: ["user/b.bin"] },
   });
   expect(received instanceof Error && "data" in received ? received.data : undefined).not.toHaveProperty("failedFile");
   expect(stages).toEqual(["small"]);
@@ -138,7 +138,50 @@ test("普通 XHR POST 丢失回执时保留未知结果", async () => {
   await expect(
     uploadFiles("env", [file(threshold, "a.bin"), file(1, "b.bin")], { targetDir: "user", onProgress: () => {} }),
   ).rejects.toMatchObject({
-    data: { completedFiles: [], uncertainFile: "user/a.bin", remainingFiles: ["user/b.bin"] },
+    data: { completedFiles: [], uncertainFiles: ["user/a.bin"], remainingFiles: ["user/b.bin"] },
   });
   expect(stages).toEqual(["small"]);
+});
+
+// 同批多个文件可能部分落盘；缺失回执时必须逐一列为未知，不能从汇总里消失。
+test.each(["small-network", "small-server"] as const)("多文件批次 %s 列出全部未知路径", async (reason) => {
+  failure = reason;
+  let posts = 0;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    if (String(input).endsWith("/file-transfer-policy"))
+      return Response.json({ success: true, data: { maxFileBytes: 1024 ** 3, uploadTimeoutMs: 600_000 } });
+    if (++posts === 1) return Response.json({ success: true, data: { files: [uploaded] } });
+    if (reason === "small-network") throw new TypeError("connection lost");
+    return Response.json({ error: { code: "SERVER_ERROR", message: "lost receipt" } }, { status: 500 });
+  }) as typeof fetch;
+  await expect(
+    uploadFiles("env", [file(threshold, "a.bin"), file(1, "b.bin"), file(threshold - 1, "c.bin"), file(1, "d.bin")], {
+      targetDir: "user",
+      relativePaths: ["a.bin", "folder/b.bin", "folder/c.bin", "d.bin"],
+    }),
+  ).rejects.toMatchObject({
+    data: {
+      completedFiles: [uploaded],
+      uncertainFiles: ["user/folder/b.bin", "user/folder/c.bin"],
+      remainingFiles: ["user/d.bin"],
+    },
+  });
+  expect(posts).toBe(2);
+});
+
+// 服务端已有权威部分回执时不能因 5xx 覆盖为整批未知。
+test("多文件批次保留服务端已确认的部分结果", async () => {
+  const details = { completedFiles: [uploaded], failedFile: "user/b.bin", remainingFiles: ["user/c.bin"] };
+  globalThis.fetch = (async (input: RequestInfo | URL) =>
+    String(input).endsWith("/file-transfer-policy")
+      ? Response.json({ success: true, data: { maxFileBytes: 1024 ** 3, uploadTimeoutMs: 600_000 } })
+      : Response.json(
+          { error: { code: "file_service_unavailable", message: "disk full" }, data: details },
+          { status: 503 },
+        )) as typeof fetch;
+  await expect(
+    uploadFiles("env", [file(1, "a.bin"), file(1, "b.bin"), file(1, "c.bin")], {
+      targetDir: "user",
+    }),
+  ).rejects.toMatchObject({ data: details });
 });
