@@ -20,6 +20,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { machineEditingClient } from "../api/file-editing";
 import { buildPreviewSourceUrl, readPreviewSource } from "../api/fs";
+import { useWorkspaceDownload } from "../hooks/use-workspace-download";
 import { classifyWorkspaceEditor, isTextWorkspaceFile } from "../lib/workspace-editor-capabilities";
 import { remapWorkspaceFilePath, type WorkspaceFilesChange } from "../lib/workspace-file-operations";
 import { FileTabsBar } from "./FileTabsBar";
@@ -86,6 +87,13 @@ export function ArtifactsFilesWorkspace({
     environmentId: string | null;
     sizes: Readonly<Record<string, number>>;
   } | null>(null);
+  const { download, startDownload } = useWorkspaceDownload(envId, activeFile);
+  const downloadFile = useCallback(
+    (path: string) => {
+      void startDownload(path, false, fileSizes?.environmentId === envId ? fileSizes.sizes[path] : undefined);
+    },
+    [envId, fileSizes, startDownload],
+  );
   const updateFileSizes = useCallback(
     (sizes: Readonly<Record<string, number>>) => setFileSizes({ environmentId: envId, sizes }),
     [envId],
@@ -350,6 +358,8 @@ export function ArtifactsFilesWorkspace({
       filePath={environmentReady ? activeFile : null}
       buildPreviewUrl={buildPreviewSourceUrl}
       fetchPreview={readPreviewSource}
+      onDownload={downloadFile}
+      downloadPending={download?.path === activeFile && !download.error}
       toolbarActions={previewActions}
       fullscreenState={fullscreenState}
       onQuoteSelection={onQuoteSelection && active ? referenceSelection : undefined}
@@ -415,7 +425,8 @@ export function ArtifactsFilesWorkspace({
                   path={activeFile}
                   kind="text"
                   fullscreenState={fullscreenState}
-                  downloadUrl={envId ? buildPreviewSourceUrl(envId, activeFile) : undefined}
+                  onDownload={downloadFile}
+                  downloadPending={download?.path === activeFile && !download.error}
                   active={active}
                   onPreview={() => {
                     void returnToPreview(activeFile);
@@ -441,7 +452,8 @@ export function ArtifactsFilesWorkspace({
                     path={path}
                     kind="office"
                     fullscreenState={path === activeFile ? fullscreenState : undefined}
-                    downloadUrl={envId ? buildPreviewSourceUrl(envId, path) : undefined}
+                    onDownload={downloadFile}
+                    downloadPending={download?.path === path && !download.error}
                     active={active && isEditing && path === activeFile}
                     onPreview={() => {
                       void returnToPreview(path);

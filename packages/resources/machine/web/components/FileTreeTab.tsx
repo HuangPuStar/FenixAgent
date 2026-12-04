@@ -10,17 +10,16 @@ import {
 import { FileTreeView } from "@fenix/ui-components/components/file-tree-view";
 import { unwrap } from "@fenix/web-runtime/api/request";
 import { useRequest } from "ahooks";
-import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
-import { useTranslation } from "react-i18next";
+import { type ReactNode, useCallback, useRef, useState } from "react";
 import { toast } from "sonner";
-import { fsApi, startWorkspaceDownload } from "../api/fs";
+import { fsApi } from "../api/fs";
 import { useFileMutationLock } from "../hooks/use-file-mutation-lock";
 import { useFileTreeEvents } from "../hooks/use-file-tree-events";
 import { useFileTreeInputDialog } from "../hooks/use-file-tree-input-dialog";
 import { useFileTreeInteractions } from "../hooks/use-file-tree-interactions";
 import { useFileTreeOperations } from "../hooks/use-file-tree-operations";
 import { useFileUploads } from "../hooks/use-file-uploads";
-import { MACHINE_NS } from "../i18n/namespace";
+import { useWorkspaceDownload } from "../hooks/use-workspace-download";
 import type { WorkspaceFilesChange } from "../lib/workspace-file-operations";
 
 /** 上传落点在 user 作用域时归「我的文件」，其余归工作区。 */
@@ -56,7 +55,6 @@ export function FileTreeTab({
   refreshVersion = 0,
   beforeMutation,
 }: FileTreeTabProps) {
-  const { t } = useTranslation(MACHINE_NS);
   const treeDataRef = useRef<ParsedFileNode[]>([]);
   const [treeVersion, setTreeVersion] = useState(0);
   const [searchQuery, setSearchQuery] = useState("");
@@ -65,15 +63,8 @@ export function FileTreeTab({
   const [expandedPaths, setExpandedPaths] = useState<string[]>([]);
   const [searchExpandedPaths, setSearchExpandedPaths] = useState<string[]>([]);
   const [stale, setStale] = useState(false);
-  const [download, setDownload] = useState<{ path: string; isDir: boolean; error: boolean } | null>(null);
+  const { download, startDownload } = useWorkspaceDownload(envId);
   const cancelEventsRef = useRef<(() => void) | null>(null);
-  const downloadControllerRef = useRef<AbortController | null>(null);
-  // 切换环境或卸载时丢弃旧准备结果，避免在新文件树触发旧文件下载。
-  // biome-ignore lint/correctness/useExhaustiveDependencies: 环境换代需取消旧下载并清理状态。
-  useEffect(() => {
-    setDownload(null);
-    return () => downloadControllerRef.current?.abort();
-  }, [envId]);
 
   const applyTree = useCallback(
     (paths: string[], mtimes?: Record<string, number>, sizes?: Record<string, number>) => {
@@ -187,34 +178,9 @@ export function FileTreeTab({
   }
 
   const handleDownload = useCallback(
-    async (nodePath: string, isDir: boolean) => {
-      if (!envId) return;
-      downloadControllerRef.current?.abort();
-      const controller = new AbortController();
-      downloadControllerRef.current = controller;
-      setDownload({ path: nodePath, isDir, error: false });
-      try {
-        toast.info(t("fileTree.preparingDownload"));
-        const kind = await startWorkspaceDownload(
-          envId,
-          nodePath,
-          isDir,
-          controller.signal,
-          findFileNode(treeDataRef.current, nodePath)?.size,
-        );
-        if (controller.signal.aborted || downloadControllerRef.current !== controller) return;
-        setDownload(null);
-        if (kind === "native") toast.success(t("fileTree.downloadStarted"));
-      } catch (error) {
-        if (controller.signal.aborted || downloadControllerRef.current !== controller) return;
-        setDownload({ path: nodePath, isDir, error: true });
-        console.error("Download failed:", error);
-        toast.error(error instanceof Error && error.message ? error.message : t("fileTree.downloadFailed"));
-      } finally {
-        if (downloadControllerRef.current === controller) downloadControllerRef.current = null;
-      }
-    },
-    [envId, t],
+    (nodePath: string, isDir: boolean) =>
+      startDownload(nodePath, isDir, findFileNode(treeDataRef.current, nodePath)?.size),
+    [startDownload],
   );
 
   const isEmpty = !loading && treeDataRef.current.length === 0;
@@ -228,6 +194,7 @@ export function FileTreeTab({
         uploading={uploads.uploading}
         uploadProgress={uploads.uploadProgress?.percent}
         uploadSaving={uploads.uploadProgress?.saving}
+        onCancelUpload={uploads.uploadCancellable ? uploads.cancelUpload : undefined}
         uploadSection={uploads.uploadProgress ? resolveUploadSection(uploads.uploadProgress.targetDir) : undefined}
         dragOver={interactions.dragOver}
         dropTarget={interactions.dropTarget}

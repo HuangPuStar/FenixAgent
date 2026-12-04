@@ -76,19 +76,6 @@ test("HTML opens in its rendered preview and starts editing only on request", as
   expect(reads).toBe(1);
 });
 
-// 两种模式下载同一份已保存文件，下载入口不能隐式提交当前草稿。
-test("preview and editor download the same workspace file without saving a draft", async () => {
-  render(["draft.txt"], "draft.txt");
-  await settle();
-  const download = () => host.querySelector<HTMLAnchorElement>('a[aria-label="Download"]');
-  expect(download()?.getAttribute("href")).toBe("/web/environments/env-1/fs/draft.txt?preview=true");
-  await startEditing();
-  edit("unsaved draft");
-  expect(download()?.getAttribute("href")).toBe("/web/environments/env-1/fs/draft.txt?preview=true");
-  expect(download()?.download).toBe("draft.txt");
-  expect(writes).toEqual([]);
-});
-
 // 预览与编辑只是同一文件的视图切换，双向切换都不能撤销用户已选择的全屏状态。
 test("switching between preview and editing retains fullscreen until explicitly exited", async () => {
   render(["draft.txt"], "draft.txt");
