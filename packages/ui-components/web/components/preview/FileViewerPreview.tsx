@@ -31,7 +31,7 @@
  *    没有 LaTeX 结构渲染能力）。两者共用同一份状态边界（空文件 / 字节上限 / 源码回退）。
  */
 
-import type { PreviewLocale, PreviewMessages } from "@open-file-viewer/core";
+import type { PreviewContext, PreviewLocale, PreviewMessages } from "@open-file-viewer/core";
 import { imagePlugin, officePlugin, textPlugin } from "@open-file-viewer/core";
 import { FileViewer } from "@open-file-viewer/react";
 import type { TFunction } from "i18next";
@@ -42,6 +42,7 @@ import { useTranslation } from "react-i18next";
 import { UI_COMPONENTS_NS } from "../../i18n/namespace";
 import { Button } from "../../ui/button";
 import { ErrorFallback } from "../../ui/error-fallback";
+import { Spinner } from "../../ui/spinner";
 import { type PageFullscreenState, usePageFullscreen } from "../../ui/use-page-fullscreen";
 import { DocumentPreview } from "./DocumentPreview";
 import { htmlPreviewPlugin } from "./html-plugin";
@@ -91,6 +92,10 @@ export interface FileViewerPreviewProps {
    * 文本类预览反复重取。域模块导出的函数天然满足；不要在 JSX 里写内联箭头函数。
    */
   fetchPreview: PreviewFetch;
+  /** 宿主文件域负责下载原始文件，包含大小分流、错误反馈和取消。 */
+  onDownload?: (path: string) => void;
+  /** 下载准备中禁用重复触发，不影响预览内容加载。 */
+  downloadPending?: boolean;
   /** 预览器内置文案。缺省按当前语言取包内字典（`fileTree.preview.messages.*`）；传值时整块覆盖。 */
   messages?: Partial<PreviewMessages>;
   /** 预览器 locale（第三方格式化与内置词典都按它取）。缺省跟随当前语言：`zh*` → `zh-CN`，其余 → `en-US`。 */
@@ -113,6 +118,15 @@ export interface FileViewerPreviewProps {
 function defaultBuildPreviewUrl(envId: string, filePath: string): string {
   const encodedPath = filePath.split("/").map(encodeURIComponent).join("/");
   return `/web/environments/${envId}/fs/${encodedPath}?preview=true`;
+}
+
+/** 第三方默认兜底会直链下载预览源；这里只显示说明，下载保留在宿主工具栏。 */
+function renderUnsupportedPreview({ viewport, options }: PreviewContext) {
+  const message = document.createElement("p");
+  message.className = "p-4 text-sm text-text-muted";
+  message.textContent = options.messages.unsupportedTitle;
+  viewport.append(message);
+  return { destroy: () => message.remove() };
 }
 
 /**
@@ -185,6 +199,8 @@ export function FileViewerPreview({
   filePath,
   buildPreviewUrl = defaultBuildPreviewUrl,
   fetchPreview,
+  onDownload,
+  downloadPending = false,
   messages,
   locale,
   toolbarActions,
@@ -308,6 +324,8 @@ export function FileViewerPreview({
             height="100%"
             fit="width"
             toolbar={false}
+            fallback="custom"
+            renderFallback={renderUnsupportedPreview}
             theme="auto"
             locale={previewLocale}
             messages={previewMessages}
@@ -352,16 +370,19 @@ export function FileViewerPreview({
         >
           <RefreshCw aria-hidden="true" className={previewSource === null ? "animate-spin" : undefined} />
         </Button>
-        <Button variant="ghost" size="icon-sm" asChild>
-          <a
-            href={previewUrl}
-            download={fileName}
+        {onDownload && (
+          <Button
+            variant="ghost"
+            size="icon-sm"
             aria-label={t("fileTree.preview.download")}
             title={t("fileTree.preview.download")}
+            aria-busy={downloadPending}
+            disabled={downloadPending}
+            onClick={() => onDownload(filePath)}
           >
-            <Download aria-hidden="true" />
-          </a>
-        </Button>
+            {downloadPending ? <Spinner size="xs" /> : <Download aria-hidden="true" />}
+          </Button>
+        )}
         <Button
           variant="ghost"
           size="icon-sm"

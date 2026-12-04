@@ -23,8 +23,10 @@ export interface EditingPaneProps {
   active?: boolean;
   /** The workspace decides whether switching to preview needs a save/discard decision. */
   onPreview?: () => void;
-  /** Host-owned URL for downloading the saved workspace file without submitting the draft. */
-  downloadUrl?: string;
+  /** 下载已保存的工作区文件，由宿主复用统一下载入口，不提交草稿。 */
+  onDownload?: (path: string) => void;
+  /** 下载准备期间禁用重复触发。 */
+  downloadPending?: boolean;
   /** Shares the host's fullscreen choice when switching between preview and editing. */
   fullscreenState?: PageFullscreenState;
   className?: string;
@@ -37,7 +39,8 @@ export function EditingPane({
   kind = "text",
   active = true,
   onPreview,
-  downloadUrl,
+  onDownload,
+  downloadPending = false,
   fullscreenState,
   onQuoteSelection,
   className = "",
@@ -188,16 +191,17 @@ export function EditingPane({
           >
             <RefreshCw aria-hidden="true" className={buffer.loading ? "animate-spin" : undefined} />
           </Button>
-          {downloadUrl && (
-            <Button variant="ghost" size="icon-sm" asChild>
-              <a
-                href={downloadUrl}
-                download={path.split("/").pop() ?? path}
-                aria-label={t("download")}
-                title={t("download")}
-              >
-                <Download aria-hidden="true" />
-              </a>
+          {onDownload && (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label={t("download")}
+              title={t("download")}
+              aria-busy={downloadPending}
+              disabled={downloadPending}
+              onClick={() => onDownload(path)}
+            >
+              {downloadPending ? <Spinner size="xs" /> : <Download aria-hidden="true" />}
             </Button>
           )}
           <Button

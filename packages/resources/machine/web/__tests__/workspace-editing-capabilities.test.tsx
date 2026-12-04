@@ -30,7 +30,7 @@ test.each([false, undefined])("unsupported text capability %s keeps preview with
   render(["note.txt"], "note.txt");
   await settle();
   expect(Boolean(host.querySelector('button[aria-label="Edit"]'))).toBe(false);
-  expect(host.querySelector('a[aria-label="Download"]')).not.toBeNull();
+  expect(button("Download", host).disabled).toBe(false);
   expect(host.querySelector('[role="alert"]')).toBeNull();
 });
 
@@ -57,7 +57,7 @@ test.each([2097152, 2097153, 96468992])("known text size %s determines preview e
   await settle();
   const edit = host.querySelector('button[aria-label="Edit"]:not(:disabled)');
   expect(Boolean(edit)).toBe(size <= 2097152);
-  expect(host.querySelector('a[aria-label="Download"]')).not.toBeNull();
+  expect(button("Download", host).disabled).toBe(false);
 });
 
 // 刷新取得新尺寸后立即重算入口；缺少单个文件的尺寸时仍保留加载阶段的大小保护。

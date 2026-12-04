@@ -41,6 +41,10 @@ export interface PreviewTabProps {
    * 本组件是包内 tab 容器，自身不取数，只把它转交给 `FileViewerPreview`；须为稳定引用（见其同名 prop）。
    */
   fetchPreview: PreviewFetch;
+  /** 下载交给宿主文件域，预览地址不作为下载地址。 */
+  onDownload?: (path: string) => void;
+  /** 宿主准备下载期间禁用重复触发。 */
+  downloadPending?: boolean;
   /** 与预览下载、全屏共用右上角工具栏的宿主操作。 */
   toolbarActions?: ReactNode;
   /** 工作台持有全屏状态，保证切换预览与编辑不退出全屏。 */
@@ -53,6 +57,8 @@ export function PreviewTab({
   filePath,
   buildPreviewUrl,
   fetchPreview,
+  onDownload,
+  downloadPending,
   toolbarActions,
   fullscreenState,
   onQuoteSelection,
@@ -82,6 +88,8 @@ export function PreviewTab({
         filePath={filePath}
         buildPreviewUrl={buildPreviewUrl}
         fetchPreview={fetchPreview}
+        onDownload={onDownload}
+        downloadPending={downloadPending}
         toolbarActions={toolbarActions}
         fullscreenState={fullscreenState}
         onQuoteSelection={onQuoteSelection}

@@ -493,6 +493,7 @@ sequenceDiagram
 7. OSS 属于 main 编排中的 RCS 基础设施，根开发编排同步结构：`oss 健康 → oss-init 成功 → rcs`。共享连接由宿主 `RCS_S3_*` 声明并注入；endpoint 接受 HTTP/HTTPS origin，不带用户信息、path、query 或 fragment，浏览器、主服务和执行机器须均可访问同一地址。传输桶名由 Machine `RCS_FILE_TRANSFER_S3_BUCKET` 声明。RAGFlow/workflow 自有实例保持独立。
 8. 首版只建私有 `fenix-transfers`，对象 key 为 `workspace/{organizationId}/{userId}/{environmentId}/uploads/{uuid}` 或 `downloads/{uuid}`，不含原文件名或本机路径。该桶设置 1 天生命周期，长期业务文件使用其他业务桶；临时副本清理不影响 workspace。生产入口配置与权限见 [文件中转 OSS 运维](../operations/file-transfer-oss.md)。
 9. 用户进度保留 0–100% 浏览器上传字节百分比，之后显示“正在保存文件”；S3 PUT 与执行端提交均成功才结束。原生下载只反馈“已开始下载”。首版不提供续传、后台任务、大目录 ZIP 或传输历史。
+10. 文件树右键、预览工具栏与编辑工具栏的原文件下载共用 Machine 的 `useWorkspaceDownload` → `startWorkspaceDownload`，按同一 20MiB 阈值分流；展示组件只接收下载回调，不把 `preview=true` 的预览地址当作下载地址。编辑时下载已保存的文件，不隐式提交草稿；切换预览文件、环境或卸载时取消旧下载准备请求。
 
 ## 8. 安全与隔离边界
 

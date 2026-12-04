@@ -56,6 +56,7 @@ async function mount(
   filePath = "user/report.html",
   fetchPreview: PreviewFetch = async () => new Response("<h1>report</h1>"),
   onQuoteSelection?: Parameters<typeof FileViewerPreview>[0]["onQuoteSelection"],
+  download: { onDownload: (path: string) => void; downloadPending?: boolean } = { onDownload: () => {} },
 ) {
   const host = document.createElement("div");
   document.body.append(host);
@@ -71,6 +72,7 @@ async function mount(
           fetchPreview={fetchPreview}
           toolbarActions={<button type="button">Edit</button>}
           onQuoteSelection={onQuoteSelection}
+          {...download}
         />
       </I18nextProvider>,
     );
@@ -79,15 +81,41 @@ async function mount(
   return host;
 }
 
-// 下载必须保留原始文件地址和文件名；文件操作在同一工具栏中，图标按钮仍有可访问名称。
-test("preview toolbar exposes an icon download with the original filename alongside host actions", async () => {
-  const host = await mount();
-  const download = host.querySelector<HTMLAnchorElement>('a[aria-label="Download"]');
-  expect(download).not.toBeNull();
-  expect(download?.getAttribute("href")).toBe("/preview/report?preview=true");
-  expect(download?.download).toBe("report.html");
-  expect(download?.textContent).toBe("");
-  expect(download?.parentElement?.textContent).toBe("Edit");
+// 下载由宿主提供，不能把预览源地址直接当作下载链接。
+test("preview toolbar delegates download to the host instead of navigating to the preview URL", async () => {
+  const downloads: string[] = [];
+  const host = await mount("user/report.html", undefined, undefined, { onDownload: (path) => downloads.push(path) });
+  const button = host.querySelector<HTMLButtonElement>('button[aria-label="Download"]');
+  expect(button).not.toBeNull();
+  expect(host.querySelector("a[download]")).toBeNull();
+  act(() => button?.click());
+  expect(downloads).toEqual(["user/report.html"]);
+  expect(button?.textContent).toBe("");
+  expect(button?.parentElement?.textContent).toBe("Edit");
+});
+
+// 下载准备期间按钮不可重复触发，读屏可识别忙碌状态。
+test("preview download is disabled while the host prepares the file", async () => {
+  let downloads = 0;
+  const host = await mount("user/report.html", undefined, undefined, {
+    onDownload: () => downloads++,
+    downloadPending: true,
+  });
+  const button = host.querySelector<HTMLButtonElement>('button[aria-label="Download"]');
+  expect(button?.disabled).toBe(true);
+  expect(button?.getAttribute("aria-busy")).toBe("true");
+  act(() => button?.click());
+  expect(downloads).toBe(0);
+});
+
+// 不支持预览的文件也只能从宿主下载，第三方兜底区不能残留直连预览地址的下载链接。
+test("unsupported files use the host download without an alternate preview URL link", async () => {
+  const downloads: string[] = [];
+  const host = await mount("user/archive.bin", undefined, undefined, { onDownload: (path) => downloads.push(path) });
+  expect(host.textContent).toContain(en.fileTree.preview.messages.unsupportedTitle);
+  expect(host.querySelector("a[download]")).toBeNull();
+  act(() => host.querySelector<HTMLButtonElement>('button[aria-label="Download"]')?.click());
+  expect(downloads).toEqual(["user/archive.bin"]);
 });
 
 // 加载错误是界面提示，不能作为文件原文添加到对话。
@@ -183,7 +211,7 @@ test("preview Refresh reloads the current file while retaining fullscreen and ho
   });
   expect(host.querySelector("iframe")?.getAttribute("src")).toBe("/preview/report?preview=true&retry=1");
   expect(Boolean(host.querySelector(".fixed.inset-0"))).toBe(true);
-  expect(host.querySelector('a[aria-label="Download"]')?.parentElement?.textContent).toBe("Edit");
+  expect(host.querySelector('button[aria-label="Download"]')?.parentElement?.textContent).toBe("Edit");
 });
 
 // 连续刷新时，即使取数适配器在取消后仍回包，旧响应也不能覆盖最新文件内容。
