@@ -36,6 +36,8 @@ export interface UploadFilesOptions {
   onProgress?: (percent: number) => void;
   /** 每批字节发送结束后等待落盘，供加权进度保留 saving 语义。 */
   onSaving?: (saving: boolean) => void;
+  /** 仅浏览器向 OSS 发送正文期间允许用户取消，不涵盖执行端保存。 */
+  onCancellableChange?: (cancellable: boolean) => void;
   signal?: AbortSignal;
 }
 
@@ -213,7 +215,12 @@ async function uploadLargeFile(
     }),
   );
   options.signal?.throwIfAborted();
-  await putTransferObject(initialized.uploadUrl, file, options, policy.uploadTimeoutMs);
+  options.onCancellableChange?.(true);
+  try {
+    await putTransferObject(initialized.uploadUrl, file, options, policy.uploadTimeoutMs);
+  } finally {
+    options.onCancellableChange?.(false);
+  }
   options.signal?.throwIfAborted();
   options.onSaving?.(true);
   try {
@@ -253,8 +260,11 @@ function putTransferObject(url: string, file: File, options: UploadFilesOptions,
       settle(() => reject(new DOMException("Upload cancelled", "AbortError")));
     };
     xhr.upload.onprogress = (event) => {
-      if (!settled && !options.signal?.aborted && event.lengthComputable)
-        options.onProgress?.(uploadProgressPercent(event.loaded, event.total));
+      if (!settled && !options.signal?.aborted && event.lengthComputable) {
+        const percent = uploadProgressPercent(event.loaded, event.total);
+        if (percent === 100) options.onCancellableChange?.(false);
+        options.onProgress?.(percent);
+      }
     };
     xhr.onload = () =>
       settle(() =>

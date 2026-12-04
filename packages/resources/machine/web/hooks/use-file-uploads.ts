@@ -48,6 +48,7 @@ export function useFileUploads({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
+  const [uploadCancellable, setUploadCancellable] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<{
     percent: number;
     saving: boolean;
@@ -55,6 +56,7 @@ export function useFileUploads({
     targetDir: string;
   } | null>(null);
   const uploadControllerRef = useRef<AbortController | null>(null);
+  const cancellableControllerRef = useRef<AbortController | null>(null);
   const envIdRef = useRef(envId);
 
   useEffect(() => {
@@ -82,6 +84,8 @@ export function useFileUploads({
         targetDirOverride !== undefined ? targetDirOverride : (getTargetDir?.() ?? targetDir ?? "");
       const controller = task.controller;
       uploadControllerRef.current = controller;
+      cancellableControllerRef.current = null;
+      setUploadCancellable(false);
       setUploading(true);
       setUploadProgress({ percent: 0, saving: false, targetDir: uploadTargetDir });
       try {
@@ -89,6 +93,11 @@ export function useFileUploads({
           targetDir: uploadTargetDir,
           relativePaths,
           signal: controller.signal,
+          onCancellableChange: (cancellable) => {
+            if (uploadControllerRef.current !== controller || controller.signal.aborted) return;
+            cancellableControllerRef.current = cancellable ? controller : null;
+            setUploadCancellable(cancellable);
+          },
           onProgress: (percent) => {
             if (uploadControllerRef.current !== controller || controller.signal.aborted) return;
             setUploadProgress((previous) => ({
@@ -112,6 +121,8 @@ export function useFileUploads({
       } finally {
         if (uploadControllerRef.current === controller) {
           uploadControllerRef.current = null;
+          cancellableControllerRef.current = null;
+          setUploadCancellable(false);
           setUploading(false);
           setUploadProgress(null);
         }
@@ -138,6 +149,9 @@ export function useFileUploads({
     },
     [enabled, mutationLock, uploadWithinTask],
   );
+
+  // 同步门禁先于 React 重绘关闭，避免旧按钮中断已经开始的执行端保存。
+  const cancelUpload = useCallback(() => cancellableControllerRef.current?.abort(), []);
 
   const handleFileInputChange = useCallback(
     (event: ChangeEvent<HTMLInputElement>) => {
@@ -183,6 +197,8 @@ export function useFileUploads({
     fileInputRef,
     folderInputRef,
     uploading,
+    uploadCancellable,
+    cancelUpload,
     uploadProgress,
     uploadFiles,
     uploadDroppedFiles,

@@ -194,6 +194,7 @@ export function FileTreeTab({
         uploading={uploads.uploading}
         uploadProgress={uploads.uploadProgress?.percent}
         uploadSaving={uploads.uploadProgress?.saving}
+        onCancelUpload={uploads.uploadCancellable ? uploads.cancelUpload : undefined}
         uploadSection={uploads.uploadProgress ? resolveUploadSection(uploads.uploadProgress.targetDir) : undefined}
         dragOver={interactions.dragOver}
         dropTarget={interactions.dropTarget}

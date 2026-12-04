@@ -66,6 +66,8 @@ export interface FileTreeViewProps extends FileTreeInteractionProps {
   /** 当前整次上传的字节进度，保存阶段仍等待服务端确认。 */
   uploadProgress?: number;
   uploadSaving?: boolean;
+  /** 仅上传正文可取消时提供，进入保存阶段后撤回。 */
+  onCancelUpload?: () => void;
   /** 进度条归属分区：树容器按上传落点换算后传入，未提供时按工作区展示。 */
   uploadSection?: "workspace" | "user";
   dragOver: boolean;
@@ -316,14 +318,25 @@ function SectionActions(props: {
   );
 }
 
-function UploadStatus({ percent, saving }: { percent?: number; saving?: boolean }) {
+function UploadStatus({ percent, saving, onCancel }: { percent?: number; saving?: boolean; onCancel?: () => void }) {
   const { t } = useTranslation(UI_COMPONENTS_NS);
 
   return (
     <div className="mx-2 mb-2 space-y-1.5" aria-busy="true">
-      <div className="flex items-center gap-1.5 text-xs text-text-muted" role="status" aria-live="polite">
-        {saving && <Spinner size="xs" />}
-        {saving ? t("fileTree.uploadSaving") : t("fileTree.uploadProgress", { percent: percent ?? 0 })}
+      <div className="flex items-center gap-1.5 text-xs text-text-muted">
+        <span className="flex items-center gap-1.5" role="status" aria-live="polite">
+          {saving && <Spinner size="xs" />}
+          {saving ? t("fileTree.uploadSaving") : t("fileTree.uploadProgress", { percent: percent ?? 0 })}
+        </span>
+        {!saving && onCancel && (
+          <button
+            type="button"
+            className="ml-auto rounded-sm px-1 hover:text-text-primary focus-visible:outline"
+            onClick={onCancel}
+          >
+            {t("confirmDialog.cancel")}
+          </button>
+        )}
       </div>
       <Progress value={percent ?? 0} aria-label={t("fileTree.upload")} className="h-1" />
     </div>
@@ -362,7 +375,7 @@ function FileTreeSections(props: FileTreeViewProps) {
           <SectionActions targetDir="" {...sectionActions} />
         </div>
         {props.uploading && uploadSection === "workspace" && (
-          <UploadStatus percent={props.uploadProgress} saving={props.uploadSaving} />
+          <UploadStatus percent={props.uploadProgress} saving={props.uploadSaving} onCancel={props.onCancelUpload} />
         )}
         <div className="min-h-0 min-w-0 flex-1 overflow-hidden">
           {props.showTree && props.workspaceHasNodes ? (
@@ -396,7 +409,7 @@ function FileTreeSections(props: FileTreeViewProps) {
           <SectionActions targetDir="user" {...sectionActions} />
         </div>
         {props.uploading && uploadSection === "user" && (
-          <UploadStatus percent={props.uploadProgress} saving={props.uploadSaving} />
+          <UploadStatus percent={props.uploadProgress} saving={props.uploadSaving} onCancel={props.onCancelUpload} />
         )}
         <div className="min-h-0 min-w-0 flex-1 overflow-hidden">
           {props.showTree && props.userHasNodes ? (
