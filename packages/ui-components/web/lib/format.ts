@@ -4,7 +4,7 @@
  * 机制最小化：**只做「把后端给的值渲染成本地化串」**——不含 i18n、不含颜色 / 图标 / 布局，
  * 除回退文案外不决定任何展示形态。
  *
- * 单位与符号（`ms` / `s` / `m`、`¥`、`1.2k`）遵循展示约定，直接拼在串里；需要本地化
+ * 单位与符号（`ms` / `s` / `m`、`$`、`1.2k`）是协议量纲的一部分，语言无关，直接拼在串里；需要本地化
  * 的措辞（「令牌数」「耗时」这类标签）由调用方 `t()` 提供，本模块不出文案。
  *
  * 为什么库内不读 i18n：`locale` 缺省为 `undefined`，即**运行时默认区域**（浏览器 / Node 的 `Intl`
@@ -179,17 +179,17 @@ export function formatTokens(count: QuantityFormatValue, options: QuantityFormat
 }
 
 /**
- * 金额原值以人民币展示 → `"¥0.00213"` / `"¥1.20"`；缺失、非有限数与负数回退 `fallback`。
+ * 美元金额 → `"$0.00213"` / `"$1.20"`；缺失、非有限数与负数回退 `fallback`。
  *
- * 小于 0.01 元时改用 3 位有效数字，避免真实计费与免费均显示成 `¥0.00`。
- * 平台按 1:1 使用上游金额，仅替换展示单位，不做汇率换算。
+ * 小于 1 美分时改用 3 位有效数字：按 `toFixed(2)` 会把一次真实计费显示成 `$0.00`，与「免费」无法区分。
+ * 币种符号写死为 `$`——上游计量接口（模型用量）以美元计价，需要多币种展示时应另立原语，不要在这里加分支。
  */
 export function formatCost(cost: QuantityFormatValue, options: QuantityFormatOptions = {}): string {
   if (cost === null || cost === undefined || !Number.isFinite(cost) || cost < 0)
     return options.fallback ?? DEFAULT_FALLBACK;
-  if (cost === 0) return "¥0.00";
-  if (cost < 0.01) return `¥${cost.toPrecision(3)}`;
-  return `¥${cost.toFixed(2)}`;
+  if (cost === 0) return "$0.00";
+  if (cost < 0.01) return `$${cost.toPrecision(3)}`;
+  return `$${cost.toFixed(2)}`;
 }
 
 /**

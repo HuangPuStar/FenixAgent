@@ -36,7 +36,7 @@ export interface ModelManagementModuleConfig {
   readonly modelGatewayAdminUiUrl: string;
   /** 写库凭据的加密密钥；未配置时网关运行时整体不启用，不得返回给浏览器。 */
   readonly modelGatewayCredentialEncryptionKey?: string;
-  /** 新用户默认预算（美元）；未配置时不创建默认预算。 */
+  /** 新用户默认预算原值，按人民币 1:1 使用；Usd 后缀沿用网关协议，不换算，未配置时不创建默认预算。 */
   readonly modelGatewayDefaultUserBudgetUsd?: number;
   /** 默认预算周期（如 `monthly`）；宿主已把 `permanent` / `once` 归一成"未配置"。 */
   readonly modelGatewayDefaultBudgetDuration?: string;

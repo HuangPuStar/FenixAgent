@@ -9,7 +9,7 @@
  * `locale` 由调用方给（各面板取 `i18n.language`）：本模块不持有 i18n 上下文，便于单独断言。
  */
 
-/** 金额呈现：原值按人民币格式展示，不做汇率换算。 */
+/** 模型 cost 与预算按人民币配置，金额原值以人民币格式展示，不做汇率换算。 */
 export function formatCny(value: number, locale: string): string {
   return new Intl.NumberFormat(locale, {
     style: "currency",
