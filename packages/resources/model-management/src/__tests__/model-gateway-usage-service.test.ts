@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { createLiteLlmAdapter } from "@fenix/model-gateway-litellm";
 import type { ModelGatewayAdapter } from "@fenix/model-gateway-sdk";
 import { createModelGatewayUsageService } from "@fenix/model-management/server";
 
@@ -354,5 +355,77 @@ describe("model gateway usage service", () => {
 
     expect(result.totalSpendUsd).toBe(2);
     expect(result.byUser).toEqual([{ userId: "user-1", userName: null, userEmail: null, spendUsd: 2, requests: 1 }]);
+  });
+
+  // 跑真实 Adapter 与归因服务，确保批量、组织和个人查询取全用量，并继续隔离其他来源的 Key。
+  test("批量汇总与单用户查询金额一致且保留 Provider 隔离", async () => {
+    const ownMetrics = [
+      { spend: 6.06, prompt_tokens: 5000, completion_tokens: 500, api_requests: 50 },
+      { spend: 3.09, prompt_tokens: 500, completion_tokens: 50, api_requests: 5 },
+    ];
+    const adapter = createLiteLlmAdapter({
+      baseUrl: "http://litellm.test",
+      adminKey: "master-key",
+      managementUiUrl: "http://litellm.test/ui",
+      timeoutMs: 1000,
+      fetchImpl: async (input, init) => {
+        const url = new URL(new Request(input, init).url);
+        const complete = url.pathname === "/user/daily/activity/aggregated";
+        const scoped = url.searchParams.has("api_key");
+        const results = ownMetrics.slice(0, complete ? 2 : 1).map((metric, index) => ({
+          date: index === 0 ? "2026-08-02" : "2026-08-01",
+          breakdown: {
+            models: {
+              demo: {
+                metrics: { ...metric, spend: metric.spend + (!scoped && index === 0 ? 2 : 0) },
+                api_key_breakdown: {
+                  "key-1": { metrics: metric },
+                  ...(!scoped && index === 0
+                    ? {
+                        "foreign-key": {
+                          metrics: { spend: 2, prompt_tokens: 0, completion_tokens: 0, api_requests: 1 },
+                        },
+                      }
+                    : {}),
+                },
+              },
+            },
+          },
+        }));
+        return Response.json({
+          results,
+          metadata: {
+            page: 1,
+            total_pages: complete ? 1 : 2,
+            has_more: !complete,
+            total_spend: (complete ? 9.15 : 6.06) + (scoped ? 0 : 2),
+          },
+        });
+      },
+    });
+    const service = createModelGatewayUsageService({
+      adapter,
+      listCredentialMappings: async () => [
+        { externalCredentialId: "key-1", organizationId: "org-1", userId: "user-1", agentConfigId: "agent-1" },
+      ],
+    });
+    const query = {
+      gatewayProviderId: "gateway-1",
+      startAt: "2026-08-01",
+      endAt: "2026-08-02",
+      includeBreakdowns: true,
+    };
+    const all = await service.queryUsage(query);
+    const personal = await service.queryUsage({ ...query, userId: "user-1" });
+    const organization = await service.queryUsage({ ...query, organizationId: "org-1" });
+
+    expect(all.totalSpendUsd).toBeCloseTo(9.15);
+    expect(personal.totalSpendUsd).toBeCloseTo(9.15);
+    expect(organization.totalSpendUsd).toBeCloseTo(9.15);
+    expect(all.byOrganization).toEqual(organization.byOrganization);
+    expect(all.byUser).toEqual(personal.byUser);
+    expect(all.byAgent?.[0]?.spendUsd).toBeCloseTo(9.15);
+    expect(all.records.reduce((total, record) => total + record.requests, 0)).toBe(55);
+    expect(all.activeUserCount).toBe(1);
   });
 });
