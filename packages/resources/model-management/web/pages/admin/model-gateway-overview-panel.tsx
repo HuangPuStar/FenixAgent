@@ -20,7 +20,7 @@ import { useTranslation } from "react-i18next";
 import { Bar, BarChart, CartesianGrid, Tooltip, XAxis, YAxis } from "recharts";
 import type { ModelGatewayConfiguration, ModelSyncStatus } from "../../api/model-gateway";
 import { MODELS_NS } from "../../i18n/namespace";
-import { formatCompactNumber, formatUsd } from "../../lib/model-gateway-format";
+import { formatCny, formatCompactNumber } from "../../lib/model-gateway-format";
 import { MODEL_GATEWAY_SYNC_TONES } from "../../lib/model-gateway-status-tones";
 import { buildSevenDayUsageTrend } from "./model-gateway-overview";
 import { GatewayRefreshButton, Metric } from "./model-gateway-shared";
@@ -72,7 +72,7 @@ export function OverviewPanel({
       <div className="grid gap-3 sm:grid-cols-3">
         <Metric
           label={t("modelGateway.overview.recent7dSpend")}
-          value={usage ? formatUsd(usage.totalSpendUsd, i18n.language) : loading ? t("admin.loading") : "—"}
+          value={usage ? formatCny(usage.totalSpendUsd, i18n.language) : loading ? t("admin.loading") : "—"}
           foot={
             usage
               ? t("modelGateway.overview.tokenSummary", {
@@ -116,7 +116,7 @@ export function OverviewPanel({
               <CardTitle className="text-sm">{t("modelGateway.overview.usageTrend")}</CardTitle>
               <p className="mt-1 text-xs text-text-muted">{t("modelGateway.overview.recent7dGateway")}</p>
             </div>
-            <div className="text-xs text-text-muted">{t("modelGateway.overview.amountUsd")}</div>
+            <div className="text-xs text-text-muted">{t("modelGateway.overview.amountCny")}</div>
           </CardHeader>
           <CardContent>
             {!usage ? (
@@ -145,13 +145,13 @@ export function OverviewPanel({
                       tick={{ fill: "var(--color-text-muted)", fontSize: 10 }}
                     />
                     <Tooltip
-                      formatter={(value) => formatUsd(Number(value), i18n.language)}
+                      formatter={(value) => formatCny(Number(value), i18n.language)}
                       labelFormatter={(date) => String(date)}
                     />
                     <Bar
                       dataKey="spend"
                       fill="var(--color-brand)"
-                      name={t("modelGateway.overview.amountUsd")}
+                      name={t("modelGateway.overview.amountCny")}
                       radius={[4, 4, 0, 0]}
                     />
                   </BarChart>

@@ -166,7 +166,7 @@ export const moduleManifest = {
       secret: false,
       restartRequired: true,
       description:
-        "首次激活用户的默认预算（美元，非负数）；未配置时不创建默认预算，因此无默认值。z.coerce 必须保留——部署模板给的是字符串（空串经 coerce 归一为数字 0，与宿主原行等价）。装配期由宿主投影为模块配置 modelGatewayDefaultUserBudgetUsd，改后需重启。",
+        "首次激活用户的默认预算原值（非负数，按人民币 1:1 使用，不做汇率换算）；未配置时不创建默认预算，因此无默认值。USD 后缀沿用网关协议；模型 cost 与预算须统一按人民币数值配置，详见 docs/arch/model-gateway-currency.md。z.coerce 必须保留——部署模板给的是字符串（空串经 coerce 归一为数字 0，与宿主原行等价）。装配期由宿主投影为模块配置 modelGatewayDefaultUserBudgetUsd，改后需重启。",
     },
     {
       moduleId: "model-management",

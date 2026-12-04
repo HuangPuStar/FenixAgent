@@ -98,7 +98,7 @@ export function GatewayRefreshButton({
 /**
  * 指标卡：标签 + 主数值 +（可选）脚注，概览与用量两个 Tab 的指标区共用。
  *
- * 只收口外形，不收口取数与格式：主数值一律由调用方算好（金额经 `formatUsd`、计数经
+ * 只收口外形，不收口取数与格式：主数值一律由调用方算好（金额经 `formatCny`、计数经
  * `formatCompactNumber`），因为两侧的「没有数据时显示什么」并不相同（概览是加载中 / `—`，用量是直接不出卡）。
  */
 export function Metric({ label, value, foot }: { label: string; value: string | number; foot?: string }) {

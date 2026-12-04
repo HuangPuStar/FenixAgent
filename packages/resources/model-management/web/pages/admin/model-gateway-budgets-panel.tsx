@@ -105,7 +105,7 @@ export function ModelGatewayBudgetsPanel({
                   ? t("modelGateway.unlimited")
                   : config?.defaultBudget.maxBudgetUsd === undefined
                     ? t("admin.loading")
-                    : `$${config.defaultBudget.maxBudgetUsd}`
+                    : `¥${config.defaultBudget.maxBudgetUsd}`
               }
               readOnly
             />
@@ -282,7 +282,7 @@ export function ModelGatewayBudgetsPanel({
                         </td>
                         <td className="w-28 px-3 py-3 align-top">
                           <p className="font-medium">
-                            {budget.maxBudgetUsd === null ? t("modelGateway.unlimited") : `$${budget.maxBudgetUsd}`}/
+                            {budget.maxBudgetUsd === null ? t("modelGateway.unlimited") : `¥${budget.maxBudgetUsd}`}/
                             {budget.duration ?? t("modelGateway.once")}
                           </p>
                           <Badge className="mt-1" variant={item.isActivated ? "secondary" : "outline"}>
@@ -292,10 +292,10 @@ export function ModelGatewayBudgetsPanel({
                           </Badge>
                         </td>
                         <td className="px-3 py-3 align-top">
-                          {item.isActivated ? `$${budget.spendUsd.toFixed(2)}` : "—"}
+                          {item.isActivated ? `¥${budget.spendUsd.toFixed(2)}` : "—"}
                         </td>
                         <td className={exhausted ? "px-3 py-3 align-top text-destructive" : "px-3 py-3 align-top"}>
-                          {remaining === null ? "—" : `$${remaining.toFixed(2)}`}
+                          {remaining === null ? "—" : `¥${remaining.toFixed(2)}`}
                         </td>
                         <td className="px-3 py-3 align-top">
                           {progress === null ? (

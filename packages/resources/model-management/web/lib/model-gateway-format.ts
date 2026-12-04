@@ -1,5 +1,5 @@
 /**
- * 模型网关页面的两个数字呈现：金额（USD）与紧凑计数（token / 请求数）。
+ * 模型网关页面的两个数字呈现：金额（CNY）与紧凑计数（token / 请求数）。
  *
  * 拆出来的理由：它们是**纯函数**（`Intl` 的薄封装，无状态、无 DOM），原先私有在
  * `pages/admin/AdminModelGatewayPage.tsx` 的末尾，按 §4.7 该文件按职责拆开后，消费方跨两个面板
@@ -9,11 +9,11 @@
  * `locale` 由调用方给（各面板取 `i18n.language`）：本模块不持有 i18n 上下文，便于单独断言。
  */
 
-/** 金额呈现：按 locale 的货币格式渲染 USD。 */
-export function formatUsd(value: number, locale: string): string {
+/** 模型 cost 与预算按人民币配置，金额原值以人民币格式展示，不做汇率换算。 */
+export function formatCny(value: number, locale: string): string {
   return new Intl.NumberFormat(locale, {
     style: "currency",
-    currency: "USD",
+    currency: "CNY",
   }).format(value);
 }
 
