@@ -9,6 +9,7 @@ import type {
   GatewayUserBudget,
   GatewayUserBudgetResetResult,
 } from "@fenix/model-gateway-sdk";
+import { ModelGatewayError } from "@fenix/model-gateway-sdk";
 
 interface LiteLlmModelInfo {
   model_name?: unknown;
@@ -72,7 +73,12 @@ interface LiteLlmDailyResult {
 
 interface LiteLlmUsageResponse {
   results?: unknown;
-  metadata?: { total_spend?: unknown };
+  metadata?: {
+    total_spend?: unknown;
+    page?: unknown;
+    total_pages?: unknown;
+    has_more?: unknown;
+  };
 }
 
 /**
@@ -243,12 +249,20 @@ function mapModelUsageMetrics(date: string, modelId: string, metric: unknown) {
 }
 
 /**
- * LiteLLM daily activity 返回的是 Virtual Key 的 token_id，
- * 与 /key/generate 返回的 token 相同，可直接作为 Fenix 的 externalCredentialId。
+ * 聚合接口必须返回完整范围，拒绝分页或缺失完整性标记的响应，避免静默漏算。
+ * Key 标识与 /key/generate 返回的 token 相同，可直接作为 Fenix 的 externalCredentialId。
  */
 export function mapLiteLlmUsage(value: unknown): GatewayUsage {
   const response = (value ?? {}) as LiteLlmUsageResponse;
-  const results = Array.isArray(response.results) ? response.results : [];
+  if (
+    !Array.isArray(response.results) ||
+    response.metadata?.page !== 1 ||
+    response.metadata.total_pages !== 1 ||
+    response.metadata.has_more !== false
+  ) {
+    throw new ModelGatewayError("INVALID_RESPONSE", "LiteLLM aggregated daily activity response is incomplete");
+  }
+  const results = response.results;
   const records = [];
   for (const item of results) {
     const daily = (item ?? {}) as LiteLlmDailyResult;
@@ -272,6 +286,7 @@ export function mapLiteLlmUsage(value: unknown): GatewayUsage {
   };
 }
 
+/** v1.93.0 完整聚合端点支持相同筛选参数，避免将日统计分页首页当作全量。 */
 export function buildLiteLlmUsagePath(query: GatewayUsageQuery): string {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(query.startAt) || !/^\d{4}-\d{2}-\d{2}$/.test(query.endAt)) {
     throw new Error("LiteLLM daily activity requires YYYY-MM-DD dates");
@@ -283,5 +298,5 @@ export function buildLiteLlmUsagePath(query: GatewayUsageQuery): string {
   if (query.externalUserId) params.set("user_id", query.externalUserId);
   if (query.externalCredentialId) params.set("api_key", query.externalCredentialId);
   if (query.modelId) params.set("model", query.modelId);
-  return `/user/daily/activity?${params.toString()}`;
+  return `/user/daily/activity/aggregated?${params.toString()}`;
 }
