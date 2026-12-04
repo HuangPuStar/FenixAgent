@@ -189,11 +189,11 @@ describe("formatTokens / formatCost", () => {
     expect(formatTokens(undefined, { fallback: "-" })).toBe("-");
   });
 
-  // 一次真实计费不能显示成 $0.00（与「免费」无法区分），因此小额改用 3 位有效数字。
-  test("金额按档位选精度，0 与缺失分得开", () => {
-    expect(formatCost(0)).toBe("$0.00");
-    expect(formatCost(0.00213)).toBe("$0.00213");
-    expect(formatCost(1.2)).toBe("$1.20");
+  // 金额原值以人民币展示，小额保留 3 位有效数字以区分真实计费与免费。
+  test("金额原值按人民币展示并保留精度，0 与缺失分得开", () => {
+    expect(formatCost(0)).toBe("¥0.00");
+    expect(formatCost(0.00213)).toBe("¥0.00213");
+    expect(formatCost(1.2)).toBe("¥1.20");
     expect(formatCost(null)).toBe("—");
     expect(formatCost(-0.5)).toBe("—");
   });

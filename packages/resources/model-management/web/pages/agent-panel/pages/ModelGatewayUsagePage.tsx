@@ -108,9 +108,9 @@ export function ModelGatewayUsagePage({ providerId }: { providerId: string }) {
                   <p className="text-sm font-medium text-slate-500">{t("gateway.budgetUsage")}</p>
                   {budget ? (
                     <p className="mt-7 text-4xl font-bold tracking-tight">
-                      ${budget.spendUsd.toFixed(2)}
+                      ¥{budget.spendUsd.toFixed(2)}
                       <span className="ml-2 text-xl font-semibold text-slate-500">
-                        /{budget.maxBudgetUsd === null ? t("gateway.unlimited") : `$${budget.maxBudgetUsd.toFixed(2)}`}
+                        /{budget.maxBudgetUsd === null ? t("gateway.unlimited") : `¥${budget.maxBudgetUsd.toFixed(2)}`}
                       </span>
                     </p>
                   ) : (
@@ -144,7 +144,7 @@ export function ModelGatewayUsagePage({ providerId }: { providerId: string }) {
               <div className="mt-6 flex flex-wrap gap-x-10 gap-y-4 text-sm">
                 <Info
                   label={t("gateway.remaining")}
-                  value={remaining === null ? t("gateway.unlimited") : `$${remaining.toFixed(2)}`}
+                  value={remaining === null ? t("gateway.unlimited") : `¥${remaining.toFixed(2)}`}
                 />
                 <Info
                   label={t("gateway.nextReset")}
@@ -218,7 +218,7 @@ function SpendBreakdown({
                 />
               </div>
               <div className="w-24 text-right">
-                <p className="font-semibold">${item.spendUsd.toFixed(2)}</p>
+                <p className="font-semibold">¥{item.spendUsd.toFixed(2)}</p>
                 <p className="text-xs text-slate-500">
                   {item.requests.toLocaleString()} {requestSuffix}
                 </p>

@@ -18,7 +18,7 @@ import { AlertTriangle, RefreshCw, Search } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { ModelSyncStatus } from "../../api/model-gateway";
 import { MODELS_NS } from "../../i18n/namespace";
-import { formatCompactNumber, formatUsd } from "../../lib/model-gateway-format";
+import { formatCny, formatCompactNumber } from "../../lib/model-gateway-format";
 import { resolveModelGatewayQueryBranch } from "../../lib/model-gateway-query";
 import { FILTER_FIELD_CLASS, Metric } from "./model-gateway-shared";
 import type { ModelGatewayFilterOption } from "./use-model-gateway-dashboard";
@@ -179,7 +179,7 @@ export function ModelGatewayUsagePanel({
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <Metric
                 label={t("modelGateway.usagePage.metrics.spend")}
-                value={formatUsd(usageRequest.data.totalSpendUsd, i18n.language)}
+                value={formatCny(usageRequest.data.totalSpendUsd, i18n.language)}
                 foot={t("modelGateway.usagePage.metrics.gatewayOnly")}
               />
               <Metric
@@ -265,7 +265,7 @@ function UsageBreakdown({ title, items }: { title: string; items: Array<[string,
     <div className="rounded-md border p-3">
       <div className="mb-4 flex items-center justify-between gap-3">
         <p className="font-medium">{title}</p>
-        <span className="text-xs text-text-muted">USD</span>
+        <span className="text-xs text-text-muted">CNY</span>
       </div>
       {items.length === 0 ? (
         <p className="text-text-muted">{t("modelGateway.usagePage.noData")}</p>
@@ -280,7 +280,7 @@ function UsageBreakdown({ title, items }: { title: string; items: Array<[string,
                 className="h-2 bg-muted [&>[data-slot=progress-indicator]]:bg-gradient-to-r [&>[data-slot=progress-indicator]]:from-blue-500 [&>[data-slot=progress-indicator]]:to-indigo-500"
                 value={maxSpend > 0 ? (spend / maxSpend) * 100 : 0}
               />
-              <span className="min-w-20 text-right tabular-nums text-text-muted">${spend.toFixed(2)}</span>
+              <span className="min-w-20 text-right tabular-nums text-text-muted">¥{spend.toFixed(2)}</span>
             </div>
           ))}
         </div>
