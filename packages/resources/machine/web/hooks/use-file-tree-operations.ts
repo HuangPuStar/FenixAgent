@@ -149,7 +149,12 @@ export function useFileTreeOperations(options: FileTreeOperationsOptions) {
     return { path: failure.path, error: messages[failure.reason] };
   }
 
-  async function moveToDirectory(paths: string[], targetDir: string): Promise<boolean> {
+  /** 逐项移动，部分成功时将仍可重试的路径交还给目录选择器。 */
+  async function moveToDirectory(
+    paths: string[],
+    targetDir: string,
+    onPartialMove?: (failedPaths: string[]) => void,
+  ): Promise<boolean> {
     return run(
       "write",
       t("fileTree.moveFailed"),
@@ -175,6 +180,7 @@ export function useFileTreeOperations(options: FileTreeOperationsOptions) {
             });
           }
         }
+        if (moved.length && failed.length) onPartialMove?.(failed.map((item) => item.path));
         return complete(task, { moved, deleted: [] }, failed, t("fileTree.moveSucceeded"));
       },
       paths,

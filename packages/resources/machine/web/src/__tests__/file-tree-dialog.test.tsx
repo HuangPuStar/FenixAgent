@@ -17,7 +17,7 @@
 // 文案）；文案内容由 owner 包 `web/i18n/locales/*/uiComponents.json` 保证。
 //
 // 覆盖下降说明（每条都对应一个当时未随包迁移的 owner，不是删除能力）：
-// - 重命名 / 移动的字节数校验（`isValidFileTreeBasename`、`getFileTreeNameByteLength`、`isValidFileTreeMovePath`）
+// - 重命名的字节数校验（`isValidFileTreeBasename`、`getFileTreeNameByteLength`）
 //   2026-09-24（D2）随容器迁入本包 `web/components/FileTreeTab.tsx`，纯函数断言随迁到
 //   `web/__tests__/file-tree-name-validation.test.ts`；服务端同名规则由
 //   `src/server/__tests__/file-path-validator.test.ts` 覆盖。

@@ -33,16 +33,27 @@
     "dialog": {
       "renameTitle": "Rename",
       "renameDescription": "Enter a new file or folder name",
-      "moveTitle": "Move",
-      "moveDescription": "Enter the full destination path",
       "newFileTitle": "New File",
       "newFileDescription": "Enter the new file name",
       "newFolderTitle": "New Folder",
       "newFolderDescription": "Enter the new folder name",
       "invalidName": "The name is required and cannot contain / or NUL, or be . or ..",
       "nameTooLong": "Name is too long (maximum 255 bytes)",
-      "invalidPath": "The destination path is required and cannot contain NUL",
       "confirm": "Confirm"
+    },
+    "moveDialog": {
+      "title": "Move to folder",
+      "selectedOne": "{{count}} item selected",
+      "selectedMany": "{{count}} items selected",
+      "nameSeparator": ", ",
+      "locations": "Locations",
+      "currentPath": "Current path",
+      "folders": "Folders",
+      "empty": "No subfolders",
+      "destination": "Destination folder",
+      "alreadyHere": "Already here",
+      "confirm": "Move here",
+      "conflict": "An item with the same name already exists here. Choose another folder."
     },
     "contextMenu": {
       "delete": "Delete"

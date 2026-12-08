@@ -234,9 +234,10 @@ describe("多选右键菜单", () => {
     expect(win.document.activeElement).toBe(items?.[1]);
   });
 
-  // 批量菜单只提供整组引用与删除，打开菜单不能执行任一操作。
-  test("多选菜单支持引用与删除，打开菜单不触发操作", () => {
+  // 批量菜单提供整组引用、移动与删除，打开菜单不能执行任一操作。
+  test("多选菜单支持整组移动、引用与删除，打开菜单不触发操作", () => {
     const deleted: string[] = [];
+    const moves: string[][] = [];
     let references = 0;
     act(() =>
       root.render(
@@ -248,7 +249,7 @@ describe("多选右键菜单", () => {
             }}
             onDownload={() => {}}
             onRenameRequest={() => {}}
-            onMoveRequest={() => {}}
+            onMoveRequest={(_path, paths) => moves.push(paths)}
             onDeleteRequest={(path) => deleted.push(path)}
             onNewFile={() => {}}
             onNewFolder={() => {}}
@@ -258,15 +259,19 @@ describe("多选右键菜单", () => {
     );
     const menu = win.document.querySelector('[role="menu"]');
     const items = menu?.querySelectorAll("button");
-    expect(items?.length).toBe(2);
+    expect(items?.length).toBe(3);
     expect(items?.[0]?.textContent).toBe(en.fileTree.contextMenu.reference);
-    expect(items?.[1]?.textContent).toBe(en.fileTree.contextMenu.delete);
+    expect(items?.[1]?.textContent).toBe(en.fileTree.contextMenu.move);
+    expect(items?.[2]?.textContent).toBe(en.fileTree.contextMenu.delete);
     expect(deleted).toEqual([]);
     expect(references).toBe(0);
     act(() => items?.[0]?.click());
     expect(references).toBe(1);
     expect(deleted).toEqual([]);
+    expect(moves).toEqual([]);
     act(() => items?.[1]?.click());
+    expect(moves).toEqual([["docs/a.md", "docs/b.md"]]);
+    act(() => items?.[2]?.click());
     expect(deleted).toEqual(["docs/a.md"]);
   });
 });

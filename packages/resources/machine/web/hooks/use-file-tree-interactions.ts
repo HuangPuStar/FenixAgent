@@ -44,6 +44,57 @@ export function useFileTreeInteractions(options: FileTreeInteractionsOptions) {
   const scopeRef = useRef({ envId: options.envId, searchQuery: options.searchQuery });
   const treeVersionRef = useRef(options.treeVersion);
   const upload = useDragCounter();
+  const scrollTimer = useRef<number | null>(null);
+  const scrollStep = useRef(0);
+  const scrollPort = useRef<HTMLElement | null>(null);
+
+  const stopScrolling = useCallback(() => {
+    if (scrollTimer.current !== null) window.clearInterval(scrollTimer.current);
+    scrollTimer.current = null;
+    scrollPort.current = null;
+  }, []);
+
+  const handleDragEnd = useCallback(() => {
+    stopScrolling();
+    dragRef.current = null;
+    setDropTarget(null);
+  }, [stopScrolling]);
+
+  useEffect(() => {
+    // 虚拟列表可能卸载起始行，浏览器仍可在文档内结束拖动。
+    document.addEventListener("dragend", handleDragEnd, true);
+    document.addEventListener("drop", handleDragEnd);
+    window.addEventListener("blur", handleDragEnd);
+    return () => {
+      stopScrolling();
+      document.removeEventListener("dragend", handleDragEnd, true);
+      document.removeEventListener("drop", handleDragEnd);
+      window.removeEventListener("blur", handleDragEnd);
+    };
+  }, [handleDragEnd, stopScrolling]);
+
+  function scrollAtEdge(event: DragEvent<HTMLDivElement>) {
+    const section = (event.target as Element).closest("[data-upload-target]");
+    const port = section?.querySelector<HTMLElement>(".file-tree-scrollport");
+    if (!port || port.clientHeight >= port.scrollHeight) return stopScrolling();
+    const { top, bottom } = port.getBoundingClientRect();
+    const band = Math.min(40, port.clientHeight / 3);
+    if (!band) return stopScrolling();
+    const y = event.clientY;
+    const distance = y < top + band ? y - (top + band) : Math.max(0, y - (bottom - band));
+    if (!distance) return stopScrolling();
+    scrollStep.current = Math.sign(distance) * Math.ceil(12 * Math.min(1, Math.abs(distance) / band));
+    if (scrollPort.current === port) return;
+    stopScrolling();
+    scrollPort.current = port;
+    // dragover 在指针静止时触发稀疏，单独驱动滚动直到指针离开边缘。
+    scrollTimer.current = window.setInterval(() => {
+      if (!port.isConnected || !optionsRef.current.enabled) return stopScrolling();
+      const before = port.scrollTop;
+      port.scrollTop = Math.max(0, Math.min(port.scrollHeight - port.clientHeight, before + scrollStep.current));
+      if (port.scrollTop === before) stopScrolling();
+    }, 16);
+  }
 
   const applySelection = useCallback((next: FileTreeSelection) => {
     selectionRef.current = next;
@@ -64,10 +115,9 @@ export function useFileTreeInteractions(options: FileTreeInteractionsOptions) {
     if (scopeRef.current.envId === options.envId && scopeRef.current.searchQuery === options.searchQuery) return;
     scopeRef.current = { envId: options.envId, searchQuery: options.searchQuery };
     clearSelection();
-    dragRef.current = null;
-    setDropTarget(null);
+    handleDragEnd();
     upload.resetDragCounter();
-  }, [options.envId, options.searchQuery, clearSelection, upload.resetDragCounter]);
+  }, [options.envId, options.searchQuery, clearSelection, upload.resetDragCounter, handleDragEnd]);
 
   useEffect(() => {
     if (treeVersionRef.current === options.treeVersion) return;
@@ -139,11 +189,6 @@ export function useFileTreeInteractions(options: FileTreeInteractionsOptions) {
     setContextMenu(null);
   }
 
-  function handleDragEnd() {
-    dragRef.current = null;
-    setDropTarget(null);
-  }
-
   const internal = (event: DragEvent<HTMLDivElement>) =>
     Array.from(event.dataTransfer?.types ?? []).includes(FILE_TREE_DRAG_MIME);
   const externalFiles = (event: DragEvent<HTMLDivElement>) =>
@@ -167,6 +212,8 @@ export function useFileTreeInteractions(options: FileTreeInteractionsOptions) {
     if (internal(event)) {
       event.preventDefault();
       event.stopPropagation();
+      if (dragRef.current && optionsRef.current.enabled) scrollAtEdge(event);
+      else stopScrolling();
       const target = allowedTarget(event);
       setDropTarget(target);
       event.dataTransfer.dropEffect = target === null ? "none" : "move";
@@ -180,7 +227,10 @@ export function useFileTreeInteractions(options: FileTreeInteractionsOptions) {
   }
   function handleDragLeave(event: DragEvent<HTMLDivElement>) {
     if (internal(event)) {
-      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropTarget(null);
+      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+        stopScrolling();
+        setDropTarget(null);
+      }
     } else if (externalFiles(event)) upload.handleDragLeave(event);
   }
   function handleDrop(event: DragEvent<HTMLDivElement>, uploadTarget?: string) {

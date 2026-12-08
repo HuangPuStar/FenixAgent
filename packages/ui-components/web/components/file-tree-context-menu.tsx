@@ -54,7 +54,7 @@ export interface FileTreeContextMenuProps {
   onReference: () => void;
   onDownload: (path: string, isDir: boolean) => void;
   onRenameRequest: (path: string, name: string) => void;
-  onMoveRequest: (path: string) => void;
+  onMoveRequest: (path: string, paths: string[]) => void;
   onDeleteRequest: (path: string, name: string) => void;
   onNewFile: (parentPath: string) => void;
   onNewFolder: (parentPath: string) => void;
@@ -159,18 +159,18 @@ export function FileTreeContextMenu({
             <Pencil className="size-3.75 shrink-0" aria-hidden />
             {t("fileTree.contextMenu.rename")}
           </button>
-          <button
-            type="button"
-            role="menuitem"
-            className={cn(MENU_ITEM_CLASS, "text-text-secondary hover:text-text-primary")}
-            onClick={() => onMoveRequest(state.path)}
-            disabled={!canMutate}
-          >
-            <Move className="size-3.75 shrink-0" aria-hidden />
-            {t("fileTree.contextMenu.move")}
-          </button>
         </>
       )}
+      <button
+        type="button"
+        role="menuitem"
+        className={cn(MENU_ITEM_CLASS, "text-text-secondary hover:text-text-primary")}
+        onClick={() => onMoveRequest(state.path, state.paths ?? [state.path])}
+        disabled={!canMutate}
+      >
+        <Move className="size-3.75 shrink-0" aria-hidden />
+        {t("fileTree.contextMenu.move")}
+      </button>
       <button
         type="button"
         role="menuitem"

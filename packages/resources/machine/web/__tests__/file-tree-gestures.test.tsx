@@ -170,6 +170,48 @@ describe("内部移动与外部上传", () => {
     expect(uploads).toEqual([]);
   });
 
+  // 即使指针停在普通文件上，也要持续滚动当前分区；回到中部及松手时停止。
+  test("内部拖动在列表上下边缘连续滚动", async () => {
+    const data = transfer();
+    const section = win.document.createElement("section");
+    section.dataset.uploadTarget = "";
+    const port = win.document.createElement("div");
+    port.className = "file-tree-scrollport";
+    Object.defineProperties(port, {
+      clientHeight: { value: 200 },
+      scrollHeight: { value: 2000 },
+      getBoundingClientRect: { value: () => ({ top: 100, bottom: 300 }) },
+    });
+    const file = win.document.createElement("div");
+    file.dataset.nodeId = "docs/b.md";
+    file.dataset.isDir = "false";
+    section.append(port);
+    port.append(file);
+    win.document.body.append(section);
+    const over = (clientY: number) =>
+      act(() => interactions.handleDragOver({ ...event(data, null), target: file, clientY }));
+    const tick = () => new Promise((resolve) => setTimeout(resolve, 60));
+    act(() => interactions.handleDragStart(event(data, "docs/a.md", false), "docs/a.md"));
+    over(299);
+    await tick();
+    const down = port.scrollTop;
+    expect(down).toBeGreaterThan(0);
+    await tick();
+    expect(port.scrollTop).toBeGreaterThan(down);
+    over(200);
+    const stopped = port.scrollTop;
+    await tick();
+    expect(port.scrollTop).toBe(stopped);
+    over(101);
+    await tick();
+    expect(port.scrollTop).toBeLessThan(stopped);
+    act(() => interactions.handleDragEnd());
+    const ended = port.scrollTop;
+    await tick();
+    expect(port.scrollTop).toBe(ended);
+    expect(moves).toEqual([]);
+  });
+
   // 文件行不是目标目录，目录自身及后代也不能成为移动落点。
   test("非法落点与伪造拖动载荷均不执行写操作", () => {
     const data = transfer();

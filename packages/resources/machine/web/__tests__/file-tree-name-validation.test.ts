@@ -1,19 +1,6 @@
-// web/__tests__/file-tree-name-validation.test.ts
-// 文件树重命名 / 移动的前置校验（浏览器侧与服务端文件系统契约对齐的那一层）。
-//
-// 为什么在这里补：`web/src/__tests__/file-tree-dialog.test.tsx` 的「覆盖下降说明」此前记着这三条纯函数
-// 「仍只在宿主 `apps/web/src/shell/artifacts/FileTreeTab.tsx`，随 §1.6 迁移」，因为容器当时不在本包；
-// 2026-09-24（台账 D2）容器迁入 `web/components/FileTreeTab.tsx` 后，欠账的覆盖随实现一起归位。
-// 校验口径必须与后端一致：basename 按 UTF-8 **字节数**限 255（NAME_MAX），且不得含 `/`、NUL，不能是
-// `.` / `..`；移动用完整路径，只挡空值与 NUL（workspace 越界与 symlink 由服务端统一校验）。
-
 import { describe, expect, test } from "bun:test";
 
-import {
-  getFileTreeNameByteLength,
-  isValidFileTreeBasename,
-  isValidFileTreeMovePath,
-} from "../hooks/use-file-tree-input-dialog";
+import { getFileTreeNameByteLength, isValidFileTreeBasename } from "../hooks/use-file-tree-input-dialog";
 
 describe("getFileTreeNameByteLength", () => {
   // 字节数而非字符数是服务端 NAME_MAX 的契约：中文名 1 字符占 3 字节。
@@ -48,19 +35,5 @@ describe("isValidFileTreeBasename", () => {
     expect(isValidFileTreeBasename("a".repeat(256))).toBe(false);
     expect(isValidFileTreeBasename("文".repeat(85))).toBe(true);
     expect(isValidFileTreeBasename("文".repeat(86))).toBe(false);
-  });
-});
-
-describe("isValidFileTreeMovePath", () => {
-  // 移动接受完整目标路径，因此 `a/b` 这类带分隔符的路径必须合法。
-  test("带分隔符的完整路径合法", () => {
-    expect(isValidFileTreeMovePath("docs/a.txt")).toBe(true);
-  });
-
-  // 只有空值与 NUL 被挡：越界与 symlink 逃逸由服务端校验，前端不重复实现。
-  test("空值与 NUL 非法", () => {
-    expect(isValidFileTreeMovePath("")).toBe(false);
-    expect(isValidFileTreeMovePath("   ")).toBe(false);
-    expect(isValidFileTreeMovePath("a\0b")).toBe(false);
   });
 });
