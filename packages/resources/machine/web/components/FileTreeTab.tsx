@@ -2,6 +2,7 @@ import {
   collectDirectoryPaths,
   filterFileTree,
   findFileNode,
+  getRootFileTreePaths,
   getVisibleFileTreePaths,
   type ParsedFileNode,
   parsePathsToTree,
@@ -21,6 +22,7 @@ import { useFileTreeOperations } from "../hooks/use-file-tree-operations";
 import { useFileUploads } from "../hooks/use-file-uploads";
 import { useWorkspaceDownload } from "../hooks/use-workspace-download";
 import type { WorkspaceFilesChange } from "../lib/workspace-file-operations";
+import { FileTreeMoveDialog } from "./file-tree-move-dialog";
 
 /** 上传落点在 user 作用域时归「我的文件」，其余归工作区。 */
 export function resolveUploadSection(targetDir: string): "workspace" | "user" {
@@ -63,6 +65,8 @@ export function FileTreeTab({
   const [expandedPaths, setExpandedPaths] = useState<string[]>([]);
   const [searchExpandedPaths, setSearchExpandedPaths] = useState<string[]>([]);
   const [stale, setStale] = useState(false);
+  const [moveRequest, setMoveRequest] = useState<{ envId: string; paths: string[]; directory: string } | null>(null);
+  if (moveRequest && moveRequest.envId !== envId) setMoveRequest(null);
   const { download, startDownload } = useWorkspaceDownload(envId);
   const cancelEventsRef = useRef<(() => void) | null>(null);
 
@@ -177,6 +181,13 @@ export function FileTreeTab({
     interactions.closeContextMenu();
   }
 
+  function handleMoveRequest(path: string, paths: string[]) {
+    if (!envId || stale || operations.busy) return;
+    const slash = path.lastIndexOf("/");
+    setMoveRequest({ envId, paths: getRootFileTreePaths(paths), directory: slash < 0 ? "" : path.slice(0, slash) });
+    interactions.closeContextMenu();
+  }
+
   const handleDownload = useCallback(
     (nodePath: string, isDir: boolean) =>
       startDownload(nodePath, isDir, findFileNode(treeDataRef.current, nodePath)?.size),
@@ -244,19 +255,33 @@ export function FileTreeTab({
         onReference={handleReference}
         onDownload={handleDownload}
         onRenameRequest={(path, name) => input.open("rename", path, name)}
-        onMoveRequest={(path) => input.open("move", path, path)}
+        onMoveRequest={handleMoveRequest}
         onDeleteRequest={(path) => {
           operations.requestDelete(interactions.contextMenu?.paths ?? [path]);
           interactions.closeContextMenu();
         }}
         onNewFile={(path) => input.open("newFile", path)}
-        onNewFolder={(path) => input.open("newFolder", path)}
+        onNewFolder={input.openFolder}
         onCloseDelete={operations.closeDelete}
         onConfirmDelete={() => {
           void operations.confirmDelete();
         }}
       />
       {input.dialog}
+      {moveRequest && moveRequest.envId === envId && (
+        <FileTreeMoveDialog
+          initialPaths={moveRequest.paths}
+          initialDirectory={moveRequest.directory}
+          tree={treeDataRef.current}
+          submitting={operations.busy}
+          refreshing={loading}
+          stale={stale}
+          onClose={() => setMoveRequest(null)}
+          onRetry={refreshTree}
+          onMove={operations.moveToDirectory}
+          onCreateFolder={input.openFolder}
+        />
+      )}
     </>
   );
 }

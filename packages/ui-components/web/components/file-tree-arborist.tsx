@@ -194,6 +194,7 @@ export function FileTreeArborist({
         )}
         {height > 0 && (
           <ArboristTree
+            className="file-tree-scrollport"
             data={data}
             ref={treeRef}
             idAccessor="path"

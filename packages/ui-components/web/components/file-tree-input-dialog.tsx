@@ -14,6 +14,7 @@ interface FileTreeInputDialogProps {
   cancelLabel: string;
   onValueChange: (value: string) => void;
   onOpenChange: (open: boolean) => void;
+  onCloseAutoFocus?: (event: Event) => void;
   onSubmit: () => void;
 }
 
@@ -29,6 +30,7 @@ export function FileTreeInputDialog({
   cancelLabel,
   onValueChange,
   onOpenChange,
+  onCloseAutoFocus,
   onSubmit,
 }: FileTreeInputDialogProps) {
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
@@ -38,7 +40,7 @@ export function FileTreeInputDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-120">
+      <DialogContent className="sm:max-w-120" onCloseAutoFocus={onCloseAutoFocus}>
         <form onSubmit={handleSubmit}>
           <DialogHeader>
             <DialogTitle>{title}</DialogTitle>

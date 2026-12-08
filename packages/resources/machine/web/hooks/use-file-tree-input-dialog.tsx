@@ -1,6 +1,6 @@
 import { FileTreeInputDialog } from "@fenix/ui-components/components/file-tree-input-dialog";
 import { NS } from "@fenix/web-runtime/i18n/namespace";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { MACHINE_NS } from "../i18n/namespace";
 import type { useFileTreeOperations } from "./use-file-tree-operations";
@@ -25,20 +25,16 @@ export function isValidFileTreeBasename(value: string): boolean {
   );
 }
 
-/** 完整移动路径的服务端边界校验仍由文件 Facade 负责。 */
-export function isValidFileTreeMovePath(value: string): boolean {
-  return !!value.trim() && !value.includes("\0");
-}
-
-type InputKind = "rename" | "move" | "newFile" | "newFolder";
+type InputKind = "rename" | "newFile" | "newFolder";
 interface InputState {
   kind: InputKind;
   path: string;
   value: string;
   error?: string;
+  onCreated?: (path: string) => void;
 }
 
-/** 统一编排既有新建、重命名与完整路径移动弹窗。 */
+/** 编排新建和重命名使用的名称输入弹窗。 */
 export function useFileTreeInputDialog(
   operations: ReturnType<typeof useFileTreeOperations>,
   closeContextMenu: () => void,
@@ -46,43 +42,50 @@ export function useFileTreeInputDialog(
   const { t } = useTranslation(MACHINE_NS);
   const { t: tUi } = useTranslation(NS.UI_COMPONENTS);
   const [input, setInput] = useState<InputState | null>(null);
+  const restoreFocus = useRef<(() => void) | undefined>(undefined);
   const texts = {
     rename: { title: t("fileTree.dialog.renameTitle"), description: t("fileTree.dialog.renameDescription") },
-    move: { title: t("fileTree.dialog.moveTitle"), description: t("fileTree.dialog.moveDescription") },
     newFile: { title: t("fileTree.dialog.newFileTitle"), description: t("fileTree.dialog.newFileDescription") },
     newFolder: { title: t("fileTree.dialog.newFolderTitle"), description: t("fileTree.dialog.newFolderDescription") },
   };
-  function open(kind: InputKind, path: string, value = "") {
+  function open(
+    kind: InputKind,
+    path: string,
+    value = "",
+    callbacks?: { onCreated?: (path: string) => void; onClosed?: () => void },
+  ) {
     if (operations.busy) return;
-    setInput({ kind, path, value });
+    restoreFocus.current = callbacks?.onClosed;
+    setInput({ kind, path, value, onCreated: callbacks?.onCreated });
     closeContextMenu();
   }
   async function submit() {
     if (!input || operations.busy) return;
-    const basename = input.kind !== "move";
-    if (basename ? !isValidFileTreeBasename(input.value) : !isValidFileTreeMovePath(input.value)) {
-      const error = basename
-        ? getFileTreeNameByteLength(input.value) > MAX_FILE_NAME_BYTES
+    if (!isValidFileTreeBasename(input.value)) {
+      const error =
+        getFileTreeNameByteLength(input.value) > MAX_FILE_NAME_BYTES
           ? t("fileTree.dialog.nameTooLong")
-          : t("fileTree.dialog.invalidName")
-        : t("fileTree.dialog.invalidPath");
+          : t("fileTree.dialog.invalidName");
       setInput({ ...input, error });
       return;
     }
-    let success: boolean;
-    if (input.kind === "rename" || input.kind === "move") {
+    if (input.kind === "rename") {
       const parent = input.path.includes("/") ? input.path.slice(0, input.path.lastIndexOf("/")) : "";
-      const destination = input.kind === "move" ? input.value : parent ? `${parent}/${input.value}` : input.value;
-      success = await operations.renamePath(input.path, destination);
-    } else {
-      const path = input.path ? `${input.path}/${input.value}` : input.value;
-      success = await operations.createPath(path, input.kind === "newFolder");
+      const destination = parent ? `${parent}/${input.value}` : input.value;
+      if (await operations.renamePath(input.path, destination)) setInput(null);
+      return;
     }
-    if (success) setInput(null);
+    const path = input.path ? `${input.path}/${input.value}` : input.value;
+    if (await operations.createPath(path, input.kind === "newFolder")) {
+      setInput(null);
+      input.onCreated?.(path);
+    }
   }
   const text = input ? texts[input.kind] : null;
   return {
     open,
+    openFolder: (parent: string, callbacks?: { onCreated?: (path: string) => void; onClosed?: () => void }) =>
+      open("newFolder", parent, "", callbacks),
     dialog: (
       <FileTreeInputDialog
         open={input !== null}
@@ -96,6 +99,12 @@ export function useFileTreeInputDialog(
         onValueChange={(value) => setInput((current) => (current ? { ...current, value, error: undefined } : null))}
         onOpenChange={(opened) => {
           if (!opened && !operations.busy) setInput(null);
+        }}
+        onCloseAutoFocus={(event) => {
+          if (!restoreFocus.current) return;
+          event.preventDefault();
+          restoreFocus.current();
+          restoreFocus.current = undefined;
         }}
         onSubmit={() => {
           void submit();

@@ -113,7 +113,7 @@ export interface FileTreeViewProps extends FileTreeInteractionProps {
   onReference: () => void;
   onDownload: (path: string, isDir: boolean) => void;
   onRenameRequest: (path: string, name: string) => void;
-  onMoveRequest: (path: string) => void;
+  onMoveRequest: (path: string, paths: string[]) => void;
   onDeleteRequest: (path: string, name: string) => void;
   onNewFile: (parentPath: string) => void;
   onNewFolder: (parentPath: string) => void;
