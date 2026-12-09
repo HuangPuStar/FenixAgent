@@ -124,6 +124,13 @@ try {
     return true;
   };
   const noOpen = () => { throw new Error("unexpected fixture open"); };
+  const attached = (marker, locator, newline) => [
+    "Before the box.", "", "<div>", `${marker}ts`,
+    `const sample = "<${"script"}>literal tag</${"script"}>";`,
+    `${marker}${marker[0]}</div>`,
+    `Done: \`${locator}\`. Compare \`${nearMatch}\`. Use \`Result<Widget>\`.`,
+    hidden, "<!-- synthetic hidden note -->", "After the box.",
+  ].join(newline);
   const cases = [
     {id:"unindented-path", candidate:spacedPath, text:wrapped(`Completed: \`${spacedPath}\`. Continue.`), keep:["Completed:","Continue."], hide:[privatePath,"quarterly review (v2).md"]},
     {id:"indented-path", candidate:spacedPath, text:wrapped(`Completed: \`${spacedPath}\`. Continue.`, "    "), keep:["Completed:","Continue."], hide:[privatePath,"quarterly review (v2).md"]},
@@ -132,19 +139,21 @@ try {
     {id:"combined-granted", candidate:spacedPath, text:combined(spacedPath), keep:[nearMatch,"Keep this text.","Result<Widget>","Result<FencedWidget>"], hide:["quarterly review (v2).md","synthetic hidden"], code:[nearMatch,"Result<Widget>","Result<FencedWidget>"], grant:true},
     {id:"opaque-interrupts-code", text:wrapped(`Unfinished \`\n${hidden}\nContinue.`), keep:["Unfinished","Continue."], hide:["synthetic hidden"]},
     {id:"other-turn", candidate:privatePath, other:true, text:combined(privatePath), keep:[privatePath,nearMatch,"Result<Widget>","Result<FencedWidget>"], hide:["synthetic hidden"], code:[privatePath,"Result<Widget>","Result<FencedWidget>"]},
+    {id:"attached-backticks", candidate:spacedPath, text:attached("```", spacedPath, "\r\n"), keep:["Before the box.", "Done: .", nearMatch, "After the box."], hide:["quarterly review (v2).md", "synthetic hidden"], code:["literal tag", nearMatch, "Result<Widget>"], fenced:true},
+    {id:"attached-tilde-other-turn", candidate:privatePath, other:true, text:attached("~~~~", privatePath, "\n"), keep:[privatePath, nearMatch,"After the box."], hide:["synthetic hidden"], code:["literal tag", privatePath, nearMatch, "Result<Widget>"], fenced:true},
   ];
   window.result.publications = [];
-  for (const {id, candidate, other, text, keep, hide = [], code = [], grant} of cases) {
+  for (const {id, candidate, other, text, keep, hide = [], code = [], grant, fenced} of cases) {
     const turnId = `turn-${id}`;
     const items = [
-      {type:"user_message", id:`question-${id}`, turnId, content:"Show file status"},
+      {type:"user_message", id:`question-${id}`, turnId, content:fenced ? text : "Show file status"},
       {type:"assistant_message", id:`answer-${id}`, turnId, chunks:[{type:"message", text}]},
     ];
     if (candidate) items.push({type:"tool_call", toolCall:{id:`write-${id}`, turnId:other ? "unrelated" : turnId, title:"write", status:"complete", rawInput:{file_path:candidate}}});
     let result;
     draw(context => {
       const turn = context.turns.find(turn => turn.turnId === turnId);
-      result = {grants:turn.changedFiles.length, canOpen:Boolean(context.actions.openWorkspaceFile)};
+      result = {grants:turn.changedFiles.length, canOpen:Boolean(context.actions.openWorkspaceFile), userMatches:turn.userText===turn.visibleResult.text};
       return h("section", {key:id}, h("p", {id:"dto"}, turn.visibleResult.text), h("div", {id:"rendered"}, context.renderVisibleResult(turn.visibleResult)));
     }, items, grant ? {authorizeTimelineFile:grantFile, onOpenWorkspaceFile:noOpen} : {});
     await sleep(250);
@@ -158,6 +167,11 @@ try {
       for (const value of hide) assert(!content?.includes(value), `${id}: leaked ${value}`);
     }
     for (const literal of code) assert(richCode.some(content => content.includes(literal)), `${id}: missing actual code ${literal}`);
+    if (fenced) {
+      assert(result.userMatches, `${id}: DTOs disagree`);
+      assert(rich?.querySelector("pre code")?.textContent.includes("literal tag"), `${id}: fence lost its literal`);
+      assert(!rich?.querySelector("pre code")?.textContent.includes("After the box."), `${id}: prose flowed into the code block`);
+    }
     assert(!rich?.querySelector("script, video, iframe, style"), `${id}: raw HTML entered the rich result`);
   }
   assert(probes === 1, "only the explicit authorizer should receive a probe");

@@ -1,5 +1,6 @@
 import { looksLikeOpenUIProgram, type OpenUIDocument, splitOpenUI } from "@peri-code/sdk/openui";
 import { fromMarkdown } from "mdast-util-from-markdown";
+import { type MarkdownNode, markdownCode, stripPublicationHtml, withoutRawHtml } from "./timeline-publication-html";
 
 /** Rich fragments never cross the slot boundary. */
 export interface VisibleFragment {
@@ -170,13 +171,6 @@ function isDeclaredPath(text: string, knownPaths?: ReadonlySet<string>, wrapping
   return isBarePath(value);
 }
 
-type MarkdownNode = {
-  type: string;
-  value?: string;
-  children?: readonly MarkdownNode[];
-  position?: { start: { offset?: number }; end: { offset?: number } };
-};
-
 function endsWithFileDeclaration(text: string) {
   for (const label of text.matchAll(fileDeclaration)) {
     valueLayout.lastIndex = label.index + label[0].length;
@@ -299,70 +293,6 @@ function withoutFileLocators(text: string, knownPaths?: ReadonlySet<string>): st
     .replace(structuralLocator, "$1");
 }
 
-const rawHtml = /<!--|<(\/?)(iframe|script|style|video|audio)\b[^>]*>|<\/?[A-Za-z][\w-]*\b[^>]*>/gi;
-
-// Treat HTML wrappers as transparent to Markdown block parsing, but retain inline HTML tokenization.
-// This allows wrapped code to be recognized without interpreting tag attributes as Markdown.
-const transparentHtml = { extensions: [{ disable: { null: ["htmlFlow"] } }] };
-
-function markdownCode(text: string, unwrapHtml = false) {
-  const code: Array<{ start: number; end: number; inlineValue?: string }> = [];
-  const stack: MarkdownNode[] = [fromMarkdown(text, unwrapHtml ? transparentHtml : undefined)];
-  while (stack.length) {
-    const node = stack.pop()!;
-    if (node.children) for (const child of node.children) stack.push(child);
-    if (node.type !== "code" && node.type !== "inlineCode") continue;
-    const start = node.position?.start.offset;
-    const end = node.position?.end.offset;
-    if (start === undefined || end === undefined) continue;
-    code.push({ start, end, inlineValue: node.type === "inlineCode" ? node.value?.trim() : undefined });
-  }
-  return code.reverse();
-}
-
-function stripHtml(
-  text: string,
-  code: ReturnType<typeof markdownCode>,
-  phase: "opaque" | "wrappers" | "publication",
-): string {
-  let result = "";
-  let copiedTo = 0;
-  let index = 0;
-  rawHtml.lastIndex = 0;
-  for (let match = rawHtml.exec(text); match; match = rawHtml.exec(text)) {
-    while (code[index] && code[index]!.end <= match.index) index++;
-    const span = code[index];
-    if (span && span.start >= copiedTo && span.start <= match.index) {
-      // A tag-like literal can match beyond its fence; resume looking for actual HTML after the code.
-      rawHtml.lastIndex = span.end;
-      continue;
-    }
-    const comment = match[0] === "<!--";
-    const opaque = comment || Boolean(match[2]);
-    if (phase === "opaque" && (!opaque || match[1])) continue;
-    if (phase === "wrappers" && opaque) continue;
-    if (comment) {
-      const end = text.indexOf("-->", rawHtml.lastIndex);
-      rawHtml.lastIndex = end === -1 ? text.length : end + 3;
-    } else if (match[2] && !match[1]) {
-      const closing = new RegExp(String.raw`</\s*${match[2]}\s*>`, "gi");
-      closing.lastIndex = rawHtml.lastIndex;
-      rawHtml.lastIndex = closing.test(text) ? closing.lastIndex : text.length;
-    }
-    result += text.slice(copiedTo, match.index);
-    copiedTo = rawHtml.lastIndex;
-  }
-  return result + text.slice(copiedTo);
-}
-
-function withoutRawHtml(text: string) {
-  if (!text.includes("<")) return text;
-  const code = markdownCode(text, true);
-  const visible = stripHtml(text, code, "opaque");
-  // Parse again after dropping opaque HTML: backticks in discarded bodies cannot delimit published code.
-  return stripHtml(visible, visible === text ? code : markdownCode(visible, true), "wrappers");
-}
-
 function redactKnownInlineFiles(markdown: string, knownPaths?: ReadonlySet<string>): string {
   if (!knownPaths?.size || !markdown.includes("`")) return markdown;
   let result = "";
@@ -383,7 +313,7 @@ function safeMarkdown(text: string, knownPaths?: ReadonlySet<string>): string {
     .trim();
   // Match complete same-turn paths on the publication layout before generic rules can truncate them.
   // Ordinary wrappers no longer suppress real HTML blocks in this authoritative parse.
-  const published = layout.includes("<") ? stripHtml(layout, markdownCode(layout), "publication").trim() : layout;
+  const published = stripPublicationHtml(layout);
   const exact = redactKnownInlineFiles(published, knownPaths);
   const markdown = withoutFileLocators(exact, knownPaths)
     .replace(/\b(?:data|file|blob):(?!(?:[\x60*_~]+)(?=$|[\s.,;:!?，。；：！？、]))[^\s<>]+/gi, "")
