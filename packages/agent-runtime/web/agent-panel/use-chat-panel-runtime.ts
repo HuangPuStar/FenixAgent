@@ -22,7 +22,13 @@ import { useSyncChatState } from "../hooks/use-sync-chat-state";
 import { useUserInputQueue } from "../hooks/use-user-input-queue";
 import { useYjsDebugDump } from "../hooks/use-yjs-debug-dump";
 import { randomUUID } from "../lib/random-uuid";
-import { applyDocHubUpdate, getDocHubGenerations, getDocHubStateVectors, replaceDocHubUpdate } from "../yjs/doc-hub";
+import {
+  applyDocHubUpdate,
+  getDocHubGenerations,
+  getDocHubSessionId,
+  getDocHubStateVectors,
+  replaceDocHubUpdate,
+} from "../yjs/doc-hub";
 import {
   buildYjsUrl,
   createYjsWs,
@@ -73,18 +79,6 @@ export function useChatPanelRuntime({
   const [connectionState, setConnectionState] = useState<ChatWsConnectionState>("disconnected");
   const [initialSyncKey, setInitialSyncKey] = useState<string | null>(null);
   const { proof, resetBaseline, recordBaseline } = useLegacyFallbackPresentation();
-  const {
-    historyRecovery,
-    historyRecoveryRetrying,
-    historyRecoveryAttempt,
-    retryHistoryRecovery: retryRecovery,
-    beginConnection,
-    closeConnection,
-    ownsConnection,
-    isCurrentConnection,
-    recordIncomplete,
-    complete,
-  } = useChatHistoryRecovery();
   const [reconnectAttempt, setReconnectAttempt] = useState(0);
   const [autoReconnecting, setAutoReconnecting] = useState(false);
   const [terminalUiCode, setTerminalUiCode] = useState<TerminalWsUiCode | null>(null);
@@ -112,6 +106,13 @@ export function useChatPanelRuntime({
   const syncChatSearch = typeof window === "undefined" ? "" : window.location.search;
   const syncEnabled = readSyncChatSwitch(syncChatSearch);
   const organizationId = readSyncChatOrganizationId();
+  const {
+    controller: recovery,
+    historyRecovery,
+    historyRecoveryRetrying,
+    historyRecoveryAttempt,
+    retryHistoryRecovery,
+  } = useChatHistoryRecovery(JSON.stringify([organizationId, authState, docHubKey]), rcsSessionKey);
   const syncChat = useSyncChatState({
     enabled: syncEnabled && authState === "ready",
     agentId,
@@ -273,10 +274,7 @@ export function useChatPanelRuntime({
     }
 
     setConnectionState("connecting");
-    // authState === "ready" 时 userId 必有值，此处仅作防御
-    if (!rcsSessionKey) return;
-
-    if (!sessionId) return;
+    if (!rcsSessionKey || !sessionId) return;
     const relayUrl = buildYjsUrl(agentId, {
       instanceUid: sessionId,
       rcsSessionId: rcsSessionKey,
@@ -292,31 +290,35 @@ export function useChatPanelRuntime({
     const yjsWs = createYjsWs({
       url: relayUrl,
       onYjsUpdate: (docName, data, generation) => {
-        if (disposed || !isCurrentConnection(connectionEpoch)) return;
+        if (disposed || !recovery.isCurrentConnection(connectionEpoch)) return;
         try {
+          if (docName !== `chat:${rcsSessionKey}` && docName !== `session:${rcsSessionKey}`) return;
           applyDocHubUpdate(docHubKey, docName, generation ?? "", data);
+          if (docName === `session:${rcsSessionKey}`) recovery.bindSession(getDocHubSessionId(docHubKey), generation);
         } catch (err) {
           console.warn("[Yjs] Failed to apply update:", err);
         }
       },
       onYjsReplace: (docName, generation, data) => {
-        if (disposed || !isCurrentConnection(connectionEpoch)) return;
-        replaceDocHubUpdate(docHubKey, docName, generation, data);
+        if (disposed || !recovery.isCurrentConnection(connectionEpoch)) return;
+        if (docName !== `chat:${rcsSessionKey}` && docName !== `session:${rcsSessionKey}`) return;
+        if (replaceDocHubUpdate(docHubKey, docName, generation, data))
+          recovery.bindSession(getDocHubSessionId(docHubKey), generation, true);
       },
       getYjsStateVectors: () => getDocHubStateVectors(docHubKey, rcsSessionKey),
       getYjsGenerations: () => getDocHubGenerations(docHubKey, rcsSessionKey),
       onError: (error) => {
-        if (!disposed && isCurrentConnection(connectionEpoch)) setClassifiedError(error);
+        if (!disposed && recovery.isCurrentConnection(connectionEpoch)) setClassifiedError(error);
       },
       onHistoryIncomplete: (info) => {
-        if (!disposed) recordIncomplete(connectionEpoch, info);
+        if (!disposed) recovery.recordIncomplete(connectionEpoch, info);
       },
       // 只有服务端显式确认本轮初始同步完成才算恢复：实时 update 会在握手期间穿插到达，
       // 若拿它当证据，缺失文档尚未交付就会提前解除发送门禁。
       onSyncComplete: (info) => {
-        if (disposed || !isCurrentConnection(connectionEpoch)) return;
+        if (disposed || !recovery.isCurrentConnection(connectionEpoch)) return;
         const generations = getDocHubGenerations(docHubKey, rcsSessionKey);
-        complete(connectionEpoch, info, generations);
+        recovery.complete(connectionEpoch, info, generations);
         if (recordBaseline(docHubKey, organizationId, info, rcsSessionKey)) clearRecoveredConnectionError();
         // onopen 早于快照；快速显示实时回复前须确认本轮两个 Doc 都已交付。
         if (
@@ -330,8 +332,8 @@ export function useChatPanelRuntime({
           setInitialSyncKey(docHubKey);
       },
       onClose: (close) => {
-        if (disposed || !ownsConnection(connectionEpoch)) return;
-        closeConnection(connectionEpoch);
+        if (disposed || !recovery.ownsConnection(connectionEpoch)) return;
+        recovery.closeConnection(connectionEpoch);
         handleConnectionLost();
         // 关闭码语义取自策略表（`resolveYjsWsCloseOutcome`，同一份知识，见 yjs-ws.ts）：
         // 终态码（4001 实例回收 / 4002 用户主动停止 / 4004 / 4500 / 4501 / 4502）客户端不会再自动重连，
@@ -352,9 +354,9 @@ export function useChatPanelRuntime({
         if (state === "connecting") {
           // 主动重建会屏蔽旧 socket 回调，恢复身份仍须随每次新连接失效。
           handleConnectionLost();
-          connectionEpoch = beginConnection();
+          connectionEpoch = recovery.beginConnection();
         }
-        if (!ownsConnection(connectionEpoch)) return;
+        if (!recovery.ownsConnection(connectionEpoch)) return;
         if (state === "connecting") {
           resetBaseline();
           setInitialSyncKey(null);
@@ -370,21 +372,25 @@ export function useChatPanelRuntime({
           setAutoReconnecting(false);
           handleConnectionLost();
           // 连接进入错误终态同样结束本次重试态；历史缺失保留，用户可再次点击重试。
-          closeConnection(connectionEpoch);
+          recovery.closeConnection(connectionEpoch);
           setConnectionState("error");
         } else {
-          closeConnection(connectionEpoch);
+          recovery.closeConnection(connectionEpoch);
           handleConnectionLost();
           setConnectionState("disconnected");
         }
       },
       onCommandEpoch: (epoch) => {
-        if (disposed || !isCurrentConnection(connectionEpoch)) return;
+        if (disposed || !recovery.isCurrentConnection(connectionEpoch)) return;
         // 凭据到达后才开始只读补拉；每个连接轮次建立新意图，避免复用旧未知查询。
         sendViaWs({ action: "list_sessions", commandId: `${epoch}.${randomUUID()}` });
       },
-      onActionAck: handleActionAck,
-      onActionError: handleActionError,
+      onActionAck: (ack) => {
+        if (!disposed && recovery.isCurrentConnection(connectionEpoch)) handleActionAck(ack);
+      },
+      onActionError: (error) => {
+        if (!disposed && recovery.isCurrentConnection(connectionEpoch)) handleActionError(error);
+      },
     });
 
     yjsWs.connect();
@@ -417,12 +423,7 @@ export function useChatPanelRuntime({
     handleActionAck,
     handleActionError,
     handleConnectionLost,
-    beginConnection,
-    closeConnection,
-    ownsConnection,
-    isCurrentConnection,
-    recordIncomplete,
-    complete,
+    recovery,
     recordBaseline,
     resetBaseline,
     clearRecoveredConnectionError,
@@ -477,7 +478,7 @@ export function useChatPanelRuntime({
     historyRecoveryRetrying,
     syncDegradedBlocked,
     legacyFallbackUsable,
-    retryHistoryRecovery: retryRecovery,
+    retryHistoryRecovery,
     autoReconnecting,
     terminalUiCode,
     rcsSessionKey,

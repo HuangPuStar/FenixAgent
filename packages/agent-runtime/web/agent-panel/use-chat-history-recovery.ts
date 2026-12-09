@@ -1,5 +1,5 @@
 import type { YjsHistoryIncomplete, YjsWsOptions } from "@fenix/chat-channel";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useInsertionEffect, useMemo, useSyncExternalStore } from "react";
 import type { getDocHubGenerations } from "../yjs/doc-hub";
 
 type SyncComplete = Parameters<NonNullable<YjsWsOptions["onSyncComplete"]>>[0];
@@ -10,61 +10,117 @@ interface RecoveryAttempt {
   covered: Map<string, string>;
 }
 
-/** 跟踪旧历史的当前连接证明；普通实时更新不能结算缺失历史。 */
-export function useChatHistoryRecovery() {
-  const [historyRecovery, setHistoryRecovery] = useState<YjsHistoryIncomplete | null>(null);
-  const [historyRecoveryRetrying, setHistoryRecoveryRetrying] = useState(false);
-  const [historyRecoveryAttempt, setHistoryRecoveryAttempt] = useState(0);
-  const recovery = useRef<YjsHistoryIncomplete | null>(null);
-  const attempt = useRef<RecoveryAttempt>({ epoch: 0, active: false, required: new Map(), covered: new Map() });
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const clearTimer = useCallback(() => {
-    if (timer.current !== null) clearTimeout(timer.current);
-    timer.current = null;
-  }, []);
-  const ownsConnection = useCallback((epoch: number) => attempt.current.epoch === epoch, []);
-  const isCurrentConnection = useCallback(
-    (epoch: number) => attempt.current.active && attempt.current.epoch === epoch,
-    [],
-  );
-  const beginConnection = useCallback(() => {
-    // 新连接可以加载新世代；其完整投递证明必须与届时实际应用的 Doc 世代匹配。
-    attempt.current = {
-      epoch: attempt.current.epoch + 1,
-      active: true,
-      required: new Map((recovery.current?.docs ?? []).map((doc) => [doc, undefined])),
-      covered: new Map(),
-    };
-    return attempt.current.epoch;
-  }, []);
-  const closeConnection = useCallback(
-    (epoch: number) => {
+const EMPTY = {
+  historyRecovery: null,
+  historyRecoveryRetrying: false,
+  historyRecoveryAttempt: 0,
+  retryHistoryRecovery: () => {},
+};
+
+function createHistoryRecovery(rcsSessionKey?: string) {
+  const listeners = new Set<() => void>();
+  let snapshot: Omit<typeof EMPTY, "historyRecovery"> & { historyRecovery: YjsHistoryIncomplete | null } = EMPTY;
+  let attempt: RecoveryAttempt = { epoch: 0, active: false, required: new Map(), covered: new Map() };
+  let active = false;
+  let sessionId: string | null = null;
+  let replacementGeneration: string | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const allowedDocs = new Set(rcsSessionKey ? [`chat:${rcsSessionKey}`, `session:${rcsSessionKey}`] : []);
+  const publish = (next: typeof snapshot) => {
+    snapshot = next;
+    for (const listener of listeners) listener();
+  };
+  const clearTimer = () => {
+    if (timer !== undefined) clearTimeout(timer);
+    timer = undefined;
+  };
+  const finishRetry = () => {
+    clearTimer();
+    if (snapshot.historyRecoveryRetrying) publish({ ...snapshot, historyRecoveryRetrying: false });
+  };
+  const ownsConnection = (epoch: number) => active && attempt.epoch === epoch;
+  const isCurrentConnection = (epoch: number) => ownsConnection(epoch) && attempt.active;
+  return {
+    mount() {
+      active = true;
+      return () => {
+        active = false;
+        attempt.active = false;
+        clearTimer();
+      };
+    },
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    read: () => snapshot,
+    ownsConnection,
+    isCurrentConnection,
+    beginConnection() {
+      if (!active) return -1;
+      replacementGeneration = undefined;
+      // 重连仍是同一个会话，但旧连接的覆盖证明不能继承。
+      attempt = {
+        epoch: attempt.epoch + 1,
+        active: true,
+        required: new Map((snapshot.historyRecovery?.docs ?? []).map((doc) => [doc, undefined])),
+        covered: new Map(),
+      };
+      return attempt.epoch;
+    },
+    closeConnection(epoch: number) {
       if (!ownsConnection(epoch)) return;
-      attempt.current.active = false;
-      attempt.current.covered.clear();
-      clearTimer();
-      setHistoryRecoveryRetrying(false);
+      attempt.active = false;
+      attempt.covered.clear();
+      finishRetry();
     },
-    [ownsConnection, clearTimer],
-  );
-  const recordIncomplete = useCallback(
-    (epoch: number, info: YjsHistoryIncomplete) => {
+    bindSession(next: string | null, generation?: string, replaced = false) {
+      // 首个 ACP id 只是补全初次连接；只有已绑定会话改变或完整换代清空 id 才撤销旧失败。
+      if (!active || (!next && !replaced)) return;
+      if (sessionId && sessionId !== next) {
+        replacementGeneration = generation;
+        attempt.required.clear();
+        attempt.covered.clear();
+        clearTimer();
+        publish({ ...EMPTY, historyRecoveryAttempt: snapshot.historyRecoveryAttempt });
+      } else if (replaced && replacementGeneration !== undefined) {
+        replacementGeneration = generation;
+      }
+      sessionId = next;
+    },
+    recordIncomplete(epoch: number, info: YjsHistoryIncomplete) {
       if (!isCurrentConnection(epoch)) return;
-      // 失败保留本轮所需证明，迟到的同连接差量仍可由显式完成通知结算。
-      attempt.current.required = new Map(info.docs.map((doc) => [doc, info.generation]));
-      attempt.current.covered.clear();
+      if (replacementGeneration !== undefined && replacementGeneration !== info.generation) return;
+      const docs = [...new Set(info.docs.filter((doc) => allowedDocs.has(doc)))];
+      if (!docs.length) return;
+      attempt.required = new Map(docs.map((doc) => [doc, info.generation]));
+      attempt.covered.clear();
       clearTimer();
-      recovery.current = info;
-      setHistoryRecovery(info);
-      setHistoryRecoveryRetrying(false);
+      const retryHistoryRecovery = () => {
+        if (!active || snapshot.retryHistoryRecovery !== retryHistoryRecovery || snapshot.historyRecoveryRetrying)
+          return;
+        timer = setTimeout(() => {
+          if (active && snapshot.retryHistoryRecovery === retryHistoryRecovery) finishRetry();
+        }, 10_000);
+        publish({
+          ...snapshot,
+          historyRecoveryRetrying: true,
+          historyRecoveryAttempt: snapshot.historyRecoveryAttempt + 1,
+        });
+      };
+      publish({
+        ...snapshot,
+        historyRecovery: { ...info, docs },
+        historyRecoveryRetrying: false,
+        retryHistoryRecovery,
+      });
     },
-    [isCurrentConnection, clearTimer],
-  );
-  const complete = useCallback(
-    (epoch: number, info: SyncComplete, generations: ReturnType<typeof getDocHubGenerations>) => {
+    complete(epoch: number, info: SyncComplete, generations: ReturnType<typeof getDocHubGenerations>) {
       const generation = info.generation;
-      if (!isCurrentConnection(epoch) || recovery.current === null || !generation) return;
-      const current = attempt.current;
+      if (!isCurrentConnection(epoch) || snapshot.historyRecovery === null || !generation) return;
+      const current = attempt;
       const applied = new Map(generations.map(({ docName, generation }) => [docName, generation]));
       // 换代使旧证明失效；部分成功也只能在同一世代内累计。
       for (const [docName, proof] of current.covered) {
@@ -89,35 +145,17 @@ export function useChatHistoryRecovery() {
         return;
       current.required.clear();
       current.covered.clear();
-      recovery.current = null;
       clearTimer();
-      setHistoryRecovery(null);
-      setHistoryRecoveryRetrying(false);
+      publish({ ...EMPTY, historyRecoveryAttempt: snapshot.historyRecoveryAttempt });
     },
-    [isCurrentConnection, clearTimer],
-  );
-  const retryHistoryRecovery = useCallback(() => {
-    if (recovery.current === null) return;
-    clearTimer();
-    setHistoryRecoveryRetrying(true);
-    timer.current = setTimeout(() => {
-      timer.current = null;
-      // 超时只重新开放重试按钮，不能替代历史完整性的证明。
-      setHistoryRecoveryRetrying(false);
-    }, 10_000);
-    setHistoryRecoveryAttempt((value) => value + 1);
-  }, [clearTimer]);
-  useEffect(() => () => clearTimer(), [clearTimer]);
-  return {
-    historyRecovery,
-    historyRecoveryRetrying,
-    historyRecoveryAttempt,
-    retryHistoryRecovery,
-    beginConnection,
-    closeConnection,
-    ownsConnection,
-    isCurrentConnection,
-    recordIncomplete,
-    complete,
   };
+}
+
+/** 每次授权换代拥有独立状态和重试闭包；新渲染不会先读取上一代再清理。 */
+export function useChatHistoryRecovery(key: string, rcsSessionKey?: string) {
+  const scope = useMemo(() => ({ key, rcsSessionKey }), [key, rcsSessionKey]);
+  const controller = useMemo(() => createHistoryRecovery(scope.rcsSessionKey), [scope]);
+  useInsertionEffect(() => controller.mount(), [controller]);
+  const snapshot = useSyncExternalStore(controller.subscribe, controller.read, () => EMPTY);
+  return { controller, ...snapshot };
 }

@@ -106,12 +106,13 @@ export function createSessionDocBinding(rcsSessionId: string): SharedDocBinding 
   };
 }
 
+/** 在两个同代投影到齐时提交换代；仅部分到达不改变已发布会话。 */
 export function replaceDocHubUpdate(
   rcsSessionId: string,
   docName: string,
   generation: string,
   update: Uint8Array,
-): void {
+): boolean {
   let entry = hubEntries.get(rcsSessionId);
   if (!entry) {
     entry = { chatDoc: new Y.Doc(), sessionDoc: new Y.Doc(), chatGeneration: null, sessionGeneration: null, refs: 0 };
@@ -134,9 +135,9 @@ export function replaceDocHubUpdate(
     staged.sessionDoc = replacement;
   } else {
     replacement.destroy();
-    return;
+    return false;
   }
-  if (!staged.chatDoc || !staged.sessionDoc) return;
+  if (!staged.chatDoc || !staged.sessionDoc) return false;
   const oldChat = entry.chatDoc;
   const oldSession = entry.sessionDoc;
   entry.chatDoc = staged.chatDoc;
@@ -148,6 +149,14 @@ export function replaceDocHubUpdate(
   oldSession.destroy();
   replacementVersions.set(rcsSessionId, (replacementVersions.get(rcsSessionId) ?? 0) + 1);
   for (const listener of replacementListeners.get(rcsSessionId) ?? []) listener();
+  return true;
+}
+
+/** 读取已提交 Session Doc，不新增订阅或延迟到 React 投影。 */
+export function getDocHubSessionId(key: string): string | null {
+  const session = hubEntries.get(key)?.sessionDoc.getMap("root").get("session");
+  const id: unknown = session instanceof Y.Map ? session.get("sessionId") : null;
+  return typeof id === "string" && id.length ? id : null;
 }
 
 /** 当前 hub Doc 的代次清单；WS 连接据此区分首次装载与真实换代。 */

@@ -394,3 +394,62 @@ test("preserves declaration line semantics for all newline styles", () => {
     expect(visibleFragment(text).markdown).toContain("docs/OTHER");
   }
 });
+
+// 普通 HTML 块可能使起初不是 Markdown 内联代码的文件名在清理后变成代码节点。
+test("filters exact same-turn inline paths again after removing an HTML block", () => {
+  const path = "Synthetic quarterly review (v2).md";
+  const similar = "Synthetic quarterly review (v3).md";
+  const text =
+    "<div>\nCompleted: `" +
+    path +
+    "`. Keep `" +
+    similar +
+    "`.\n</div>\n\nUse `Array<string>`.\n\n<script>local fixture body</script>";
+  const answer = {
+    type: "assistant_message",
+    id: "a",
+    turnId: "t",
+    chunks: [{ type: "message", text }],
+  } satisfies ThreadEntry;
+  const write = {
+    type: "tool_call",
+    toolCall: { id: "write", turnId: "t", title: "write", status: "complete", rawInput: { file_path: path } },
+  } satisfies ThreadEntry;
+  const project = (turnId: string) =>
+    projectTimeline({
+      ...options,
+      entries: [answer, { ...write, toolCall: { ...write.toolCall, turnId } }],
+      resolveFiles: false,
+    });
+  const same = project("t");
+  const turn = same.turns[0]!;
+  for (const visible of [turn.visibleResult.text, same.fragments.get(turn.visibleResult)?.[0]?.markdown]) {
+    expect(visible).not.toContain(path);
+    expect(visible).not.toMatch(/<\/?div>|local fixture body/);
+    expect(visible).toContain("Completed:");
+    expect(visible).toContain(similar);
+    expect(visible).toContain("Array<string>");
+  }
+  expect(same.files).toEqual([]);
+  expect(turn.changedFiles).toEqual([]);
+  const other = project("other");
+  expect(other.turns[0]?.visibleResult.text).toContain(path);
+  expect(other.fragments.get(other.turns[0]!.visibleResult)?.[0]?.markdown).toContain(path);
+});
+
+// 同轮完整路径必须先于通用定位器过滤匹配，否则带空格的文件名会残留后半段。
+test("does not leave a filename suffix after HTML unwrap and locator redaction", () => {
+  const path = "user/notes/private suffix.md";
+  const output = visibleFragment(`<div>\nCompleted: \`${path}\`. Continue.\n</div>`, new Set([path]));
+  for (const visible of [output.plain, output.markdown]) {
+    expect(visible).toBe("Completed: . Continue.");
+  }
+});
+
+// 最终裁去先导空白会改变 Markdown 节点类型，也必须在发布前重审新显现的内联代码。
+test("checks code spans revealed by final whitespace normalization", () => {
+  const path = "Quarterly forecast (draft).md";
+  const output = visibleFragment(`    \`${path}\` is ready.`, new Set([path]));
+  expect(output.plain).toBe("is ready.");
+  expect(output.markdown).toBe("is ready.");
+});

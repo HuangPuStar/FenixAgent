@@ -27,8 +27,8 @@ const classic = context => { current=context; return context.renderDefault(); };
 const custom = context => { current=context; return context.turns.map(turn => h("section",{key:turn.turnKey,"data-turn-id":turn.turnKey,style:{height:"90px"}}, `${turn.userText} ${turn.visibleResult.text}`)); };
 const root = createRoot(document.getElementById("root"),{onCaughtError: error => { window.lastCaught = error.message; }});
 const layout = () => document.querySelector('[data-slot="chat-conversation-content"]').parentElement;
-const draw = renderer => flushSync(() => root.render(h(I18nextProvider,{i18n},h(ChatInterface,{
-  agentId:"env_fixture",rcsSessionId:"rcs_fixture",sessionState:state,projectEntries:()=>entries,
+const draw = (renderer, items = entries) => flushSync(() => root.render(h(I18nextProvider,{i18n},h(ChatInterface,{
+  agentId:"env_fixture",rcsSessionId:"rcs_fixture",sessionState:{...state, structuredMessages:items},projectEntries:()=>items,
   onSendPrompt:async()=>{throw new Error("unexpected submit");},onCancel:()=>{},onCreateSession:()=>null,onRespondPermission:()=>{},onRespondQuestion:()=>{},
   availableCommands:[],availableModes:[],currentModeId:null,onSetMode:()=>{},supportsModeSelection:false,supportsImages:false,
   subscribeExternal,renderTimeline:renderer,
@@ -90,6 +90,26 @@ try {
   assert(restored.turnKey === before.turnKey && Math.abs(offset(before.turnKey) - before.offsetTop) < 4, "classic anchor did not return");
   assert(log === document.querySelector('[role="log"]'), "scroll shell node changed");
   window.result.restored = restored;
+  const privatePath = "Synthetic quarterly review (v2).md";
+  const nearMatch = "Synthetic quarterly review (v3).md";
+  const assistantText = `<div>\nCompleted: \`${privatePath}\`. Compare \`${nearMatch}\`.\n</div>\n\nUse \`Array<string>\`.\n\n<script>fixture hidden body</${"script"}>`;
+  const fileItems = [
+    {type:"user_message", id:"u-file", turnId:"t-file", content:"Show file status"},
+    {type:"assistant_message", id:"a-file", turnId:"t-file", chunks:[{type:"message", text:assistantText}]},
+    {type:"tool_call", toolCall:{id:"write-file", turnId:"t-file", title:"write", status:"complete", rawInput:{file_path:privatePath}}},
+  ];
+  draw(context => {
+    const turn = context.turns[0];
+    assert(!turn.changedFiles.length && !context.actions.openWorkspaceFile, "candidate received implicit file access");
+    return h("section", null, h("p", {id:"safe-plain"}, turn.visibleResult.text), h("div", {id:"safe-rich"}, context.renderVisibleResult(turn.visibleResult)));
+  }, fileItems);
+  await sleep(300);
+  for (const id of ["safe-plain", "safe-rich"]) {
+    const text = document.getElementById(id)?.textContent;
+    assert(text?.includes("Completed:") && text.includes(nearMatch) && text.includes("Array<string>"), `${id} lost ordinary prose or code`);
+    assert(!text.includes(privatePath) && !text.includes("fixture hidden body"), `${id} exposed a private candidate or HTML body`);
+  }
+  window.result.safeText = true;
   document.getElementById("result").textContent = "PASS";
   document.documentElement.dataset.result = "pass";
 } catch(error) {

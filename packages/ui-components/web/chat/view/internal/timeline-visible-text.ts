@@ -300,11 +300,9 @@ function withoutFileLocators(text: string, knownPaths?: ReadonlySet<string>): st
 }
 
 const rawHtml = /<!--|<(iframe|script|style|video|audio)\b[^>]*>|<\/?[A-Za-z][\w-]*\b[^>]*>/gi;
-/<!--[\s\S]*?(?:-->|$)|<(iframe|script|style|video|audio)\b[^>]*>[\s\S]*?(?:<\/\s*\1\s*>|$)|<\/?[A-Za-z][\w-]*\b[^>]*>/gi;
 
-function removeRawHtmlAndKnownInlineFiles(text: string, knownPaths?: ReadonlySet<string>): string {
-  if (!text.includes("<") && !(knownPaths?.size && text.includes("`"))) return text;
-  const code: Array<{ start: number; end: number; redact: boolean }> = [];
+function markdownCode(text: string) {
+  const code: Array<{ start: number; end: number; inlineValue?: string }> = [];
   const stack: MarkdownNode[] = [fromMarkdown(text)];
   while (stack.length) {
     const node = stack.pop()!;
@@ -313,10 +311,14 @@ function removeRawHtmlAndKnownInlineFiles(text: string, knownPaths?: ReadonlySet
     const start = node.position?.start.offset;
     const end = node.position?.end.offset;
     if (start === undefined || end === undefined) continue;
-    const value = node.value?.trim();
-    code.push({ start, end, redact: node.type === "inlineCode" && !!value && !!knownPaths?.has(value) });
+    code.push({ start, end, inlineValue: node.type === "inlineCode" ? node.value?.trim() : undefined });
   }
-  code.reverse();
+  return code.reverse();
+}
+
+function removeRawHtmlAndKnownInlineFiles(text: string, knownPaths?: ReadonlySet<string>): string {
+  if (!text.includes("<") && !(knownPaths?.size && text.includes("`"))) return text;
+  const code = markdownCode(text);
   let result = "";
   let copiedTo = 0;
   let index = 0;
@@ -328,12 +330,12 @@ function removeRawHtmlAndKnownInlineFiles(text: string, knownPaths?: ReadonlySet
   rawHtml.lastIndex = 0;
   for (let match = rawHtml.exec(text); match; match = rawHtml.exec(text)) {
     while (code[index] && code[index]!.end <= match.index) {
-      const { start, end, redact } = code[index++]!;
-      if (redact) drop(start, end);
+      const { start, end, inlineValue } = code[index++]!;
+      if (inlineValue && knownPaths?.has(inlineValue)) drop(start, end);
     }
     const span = code[index];
     if (span && span.start <= match.index) {
-      if (span.redact) drop(span.start, span.end);
+      if (span.inlineValue && knownPaths?.has(span.inlineValue)) drop(span.start, span.end);
       // A tag-like literal can match beyond its fence; resume looking for actual HTML after the code.
       rawHtml.lastIndex = span.end;
     } else {
@@ -349,15 +351,30 @@ function removeRawHtmlAndKnownInlineFiles(text: string, knownPaths?: ReadonlySet
     }
   }
   for (; index < code.length; index++) {
-    const { start, end, redact } = code[index]!;
-    if (redact) drop(start, end);
+    const { start, end, inlineValue } = code[index]!;
+    if (inlineValue && knownPaths?.has(inlineValue)) drop(start, end);
   }
   return result + text.slice(copiedTo);
 }
 
+function redactKnownInlineFiles(markdown: string, knownPaths?: ReadonlySet<string>): string {
+  if (!knownPaths?.size || !markdown.includes("`")) return markdown;
+  let result = "";
+  let copiedTo = 0;
+  for (const { start, end, inlineValue } of markdownCode(markdown)) {
+    if (!inlineValue || !knownPaths.has(inlineValue)) continue;
+    result += markdown.slice(copiedTo, start);
+    copiedTo = end;
+  }
+  return result + markdown.slice(copiedTo);
+}
+
 function safeMarkdown(text: string, knownPaths?: ReadonlySet<string>): string {
-  return withoutFileLocators(
-    removeRawHtmlAndKnownInlineFiles(text, knownPaths)
+  const stripped = removeRawHtmlAndKnownInlineFiles(text, knownPaths);
+  // An HTML block can hide Markdown code nodes. Match the newly exposed paths before generic rules can truncate them.
+  const cleaned = stripped === text ? stripped : redactKnownInlineFiles(stripped, knownPaths);
+  const markdown = withoutFileLocators(
+    cleaned
       .replace(/^ {0,3}\[[^\]\n]+\]:[^\n]*(?:\n|$)/gm, "")
       .replace(/!?\[([^\]\n]*)\]\((?:[^()\n]|\([^()\n]*\))*\)/g, "$1"),
     knownPaths,
@@ -365,6 +382,8 @@ function safeMarkdown(text: string, knownPaths?: ReadonlySet<string>): string {
     .replace(/\b(?:data|file|blob):(?!(?:[\x60*_~]+)(?=$|[\s.,;:!?，。；：！？、]))[^\s<>]+/gi, "")
     .replace(/(^|[\s`(["'=])(?:@?\.{0,2}\/|[A-Za-z]:[\\/])[^\s`<>\])"']*/gi, "$1")
     .trim();
+  // Link and layout cleanup can also expose inline code; both publications use this final result.
+  return markdown === cleaned ? markdown : redactKnownInlineFiles(markdown, knownPaths).trim();
 }
 
 function plainText(markdown: string): string {

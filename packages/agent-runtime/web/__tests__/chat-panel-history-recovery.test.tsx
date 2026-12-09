@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { createPublicError, encodeYjsReplaceFrame, encodeYjsUpdateFrame } from "@fenix/chat-channel";
+import {
+  createPublicError,
+  encodeYjsReplaceFrame,
+  encodeYjsUpdateFrame,
+  initSessionDocStructure,
+  setSessionInfo,
+} from "@fenix/chat-channel";
 import { act } from "react";
 import * as Y from "yjs";
 import {
@@ -387,4 +393,58 @@ describe("ChatPanel 历史恢复证明", () => {
       harness.unmount();
     }
   });
+});
+
+// 同一 socket 上的真实会话换代会撤销旧恢复闭包；只有新会话的同代证明可结算新失败。
+test("ACP session replacement retires recovery and rejects obsolete generation frames", () => {
+  installFakeWebSocket();
+  const h = renderRuntime();
+  const socket = legacySockets()[0]!;
+  const key = h.latest.current!.rcsSessionKey!;
+  const chat = `chat:${key}`;
+  const session = `session:${key}`;
+  const send = (type: string, generation: string, docs: string[]) =>
+    act(() =>
+      socket.onmessage?.({
+        data: JSON.stringify({ type, generation, docs, reason: "backpressure", bytes: 100, limitBytes: 10 }),
+      } as MessageEvent),
+    );
+  const seed = (id: string, generation: string, replace: boolean) => {
+    const doc = new Y.Doc();
+    try {
+      initSessionDocStructure(doc);
+      setSessionInfo(doc, { sessionId: id, status: "ready" });
+      const encode = replace ? encodeYjsReplaceFrame : encodeYjsUpdateFrame;
+      act(() => socket.onmessage?.({ data: encode(session, generation, Y.encodeStateAsUpdate(doc)) } as MessageEvent));
+    } finally {
+      doc.destroy();
+    }
+  };
+  try {
+    act(() => socket.open());
+    deliverDoc(socket, chat, "g-A");
+    seed("ses-A", "g-A", false);
+    send("yjs:history-incomplete", "g-A", [chat, session]);
+    expect(h.latest.current?.historyRecovery?.docs).toEqual([chat, session]);
+    const oldRetry = h.latest.current!.retryHistoryRecovery;
+    seed("ses-B", "g-B", true);
+    expect(h.latest.current?.historyRecovery?.docs).toEqual([chat, session]);
+    deliverDoc(socket, chat, "g-B", true);
+    expect(h.latest.current?.historyRecovery).toBeNull();
+    send("yjs:history-incomplete", "g-A", [chat]);
+    send("yjs:history-incomplete", "g-B", ["chat:unrelated"]);
+    expect(h.latest.current?.historyRecovery).toBeNull();
+    send("yjs:history-incomplete", "g-B", [session]);
+    expect(h.latest.current?.historyRecovery?.docs).toEqual([session]);
+    act(oldRetry);
+    expect(legacySockets()).toEqual([socket]);
+    expect(h.latest.current?.historyRecoveryRetrying).toBe(false);
+    send("yjs:sync-complete", "g-A", [session]);
+    send("yjs:sync-complete", "g-B", [chat]);
+    expect(h.latest.current?.historyRecovery?.docs).toEqual([session]);
+    send("yjs:sync-complete", "g-B", [session]);
+    expect(h.latest.current?.historyRecovery).toBeNull();
+  } finally {
+    h.unmount();
+  }
 });
