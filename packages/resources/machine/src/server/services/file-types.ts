@@ -59,6 +59,8 @@ export interface FileReadOptions {
   includeVersion?: boolean;
   /** 请求与正文核对一致的修改时间，供 HTTP 条件缓存使用。 */
   includeMtime?: boolean;
+  /** 预览旧路径失效时由远程节点确认缺失，并返回 404。 */
+  confirmMissingPath?: boolean;
 }
 export type ReadMode = "text" | "binary" | "auto";
 /** mtimeMs 仅携带与正文核对一致的修改时间；缺失且无内容版本时，HTTP 读取禁止缓存。 */

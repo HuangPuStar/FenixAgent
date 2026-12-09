@@ -224,7 +224,7 @@ export function FileViewerPreview({
   // LaTeX 交给包内的结构渲染器。分类只算一次，分流与插件链共用同一份口径。
   const category = useMemo(() => classifyFile(filePath), [filePath]);
   const isDocument = isDocumentCategory(category);
-  const [previewSource, setPreviewSource] = useState<string | Blob | null>(() => (loadAsBlob ? null : previewUrl));
+  const [previewSource, setPreviewSource] = useState<string | Blob | null>(null);
   // 失败态只留结构（有状态码 / 无状态码），文案在渲染时按当前语言取：这里能拿到的错误要么是只带 `status`
   // 的 `PreviewSourceError`（`message` 是本地诊断串，不是服务端信封），要么是宿主域模块的异常，两类都没有
   // 可直接上屏的本地化正文。此前这里存的是 `error.message` 并原样上屏，界面因此会出现
@@ -239,16 +239,17 @@ export function FileViewerPreview({
   useEffect(() => {
     const separator = previewUrl.includes("?") ? "&" : "?";
     const requestUrl = reloadKey === 0 ? previewUrl : `${previewUrl}${separator}retry=${reloadKey}`;
-    if (!loadAsBlob) {
-      setPreviewSource(requestUrl);
-      setLoadError(null);
-      return;
-    }
-
     const controller = new AbortController();
     setPreviewSource(null);
     setLoadError(null);
-    void loadByteAccuratePreviewSource(requestUrl, fetchPreview, { signal: controller.signal })
+    // iframe 和原生媒体只接收预览 URL，先读响应状态以免把错误响应交给播放器。
+    const source = loadAsBlob
+      ? loadByteAccuratePreviewSource(requestUrl, fetchPreview, { signal: controller.signal })
+      : fetchPreview(requestUrl, { method: "HEAD", signal: controller.signal }).then((response) => {
+          if (!response.ok) throw new PreviewSourceError(response.status);
+          return requestUrl;
+        });
+    void source
       .then((source) => {
         if (!controller.signal.aborted) setPreviewSource(source);
       })
@@ -282,9 +283,11 @@ export function FileViewerPreview({
       <div className="flex-1 flex flex-col items-center justify-center p-4 gap-3" role="alert">
         {/* 文案取包内字典：状态码来自 PreviewSourceError（宿主域模块抛的其它错误只有通用文案，原始错误进 console） */}
         <span className="text-xs font-medium text-red-500">
-          {loadError.status === undefined
-            ? t("fileTree.preview.loadFailedUnknown")
-            : t("fileTree.preview.loadFailed", { status: loadError.status })}
+          {loadError.status === 404
+            ? t("fileTree.preview.fileMissing")
+            : loadError.status === undefined
+              ? t("fileTree.preview.loadFailedUnknown")
+              : t("fileTree.preview.loadFailed", { status: loadError.status })}
         </span>
         <button type="button" className="text-xs text-primary hover:underline" onClick={refresh}>
           {t("fileTree.preview.retry")}

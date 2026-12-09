@@ -7,6 +7,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import type { PreviewFetch } from "../components/preview/preview-source";
 import en from "../i18n/locales/en/uiComponents.json";
+import zh from "../i18n/locales/zh/uiComponents.json";
 import { UI_COMPONENTS_NS } from "../i18n/namespace";
 
 const win = initializeHappyDomWindow(new Window());
@@ -37,13 +38,14 @@ void i18n.init({
   lng: "en",
   initAsync: false,
   defaultNS: UI_COMPONENTS_NS,
-  resources: { en: { [UI_COMPONENTS_NS]: en } },
+  resources: { en: { [UI_COMPONENTS_NS]: en }, zh: { [UI_COMPONENTS_NS]: zh } },
 });
 let root: Root | undefined;
-afterEach(() => {
+afterEach(async () => {
   act(() => root?.unmount());
   root = undefined;
   win.document.body.replaceChildren();
+  await i18n.changeLanguage("en");
 });
 afterAll(() => {
   for (const [key, value] of saved) {
@@ -127,6 +129,7 @@ test("preview error messages keep their native context menu", async () => {
   );
   const message = host.querySelector('[role="alert"] span');
   if (!message) throw new Error("Expected preview load error");
+  expect(message.textContent).toBe("Failed to load preview (HTTP 503)");
   const range = document.createRange();
   range.selectNodeContents(message);
   document.getSelection()?.removeAllRanges();
@@ -135,6 +138,40 @@ test("preview error messages keep their native context menu", async () => {
   act(() => message.dispatchEvent(event));
   expect(event.defaultPrevented).toBe(false);
   expect(document.querySelector('[data-selection-action="quote"]')).toBeNull();
+});
+
+// 首次打开与手动重试收到 404 时都说明引用的路径已失效，仍允许再次加载。
+test("缺失文件预览及其重试显示原路径可能已移动或删除", async () => {
+  await i18n.changeLanguage("zh");
+  const urls: string[] = [];
+  const host = await mount("note.txt", async (url) => {
+    urls.push(String(url));
+    return new Response("", { status: 404 });
+  });
+  const alert = () => host.querySelector('[role="alert"]');
+  expect(alert()?.textContent).toContain("文件不存在，可能已移动或删除");
+  await act(async () => alert()?.querySelector("button")?.click());
+  expect(urls).toEqual(["/preview/report?preview=true", "/preview/report?preview=true&retry=1"]);
+  expect(alert()?.textContent).toContain("文件不存在，可能已移动或删除");
+});
+
+// HTML 的 iframe 无法读取 HTTP 状态，失效 URL 不应交给 iframe 当作文件正文渲染。
+test("HTML 预览通过 HEAD 识别缺失文件且重试仍显示缺失提示", async () => {
+  await i18n.changeLanguage("zh");
+  const checks: Array<{ url: string; method: string | undefined }> = [];
+  const host = await mount("missing.html", async (url, init) => {
+    checks.push({ url: String(url), method: init?.method });
+    return new Response("", { status: 404 });
+  });
+  const alert = () => host.querySelector('[role="alert"]');
+  expect(alert()?.textContent).toContain("文件不存在，可能已移动或删除");
+  await act(async () => alert()?.querySelector("button")?.click());
+  expect(checks).toEqual([
+    { url: "/preview/report?preview=true", method: "HEAD" },
+    { url: "/preview/report?preview=true&retry=1", method: "HEAD" },
+  ]);
+  expect(alert()?.textContent).toContain("文件不存在，可能已移动或删除");
+  expect(host.querySelector("iframe")).toBeNull();
 });
 
 // 文档预览的渲染/源码标签不是文件正文。

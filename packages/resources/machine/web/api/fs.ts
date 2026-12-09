@@ -137,7 +137,7 @@ export function buildPreviewSourceUrl(environmentId: string, filePath: string): 
 /**
  * 读取预览源文件，作为取数原语注入给 `@fenix/ui-components` 的预览器（`fetchPreview`）。
  *
- * 两个消费点：文本类预览取字节（保留 UTF-8 / UTF-16 真实字节数）、HTML 预览的「源码」页取正文。
+ * 支持取正文原始字节，以及 HTML 和媒体等 URL 预览的 HEAD 状态检查。
  *
  * 为什么是裸 `fetch`（§5.3 能力缺口，非本模块取巧）：该路由回的是**文件字节 / HTML 正文**，
  * `request()` 只解 `{ success, data }` JSON 信封，非 JSON 分支会先把 body 消费掉并归一为

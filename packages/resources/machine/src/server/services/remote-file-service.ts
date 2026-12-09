@@ -7,7 +7,7 @@ import { getMachineDatabase } from "../db";
 import { getEnvironmentById } from "../environment-port";
 import { getMachineSandboxRoutePort, type SandboxRouteResult } from "../sandbox-route-port";
 import { waitForFileWsConnection } from "../transport/file-op-retry";
-import { type FileOpOptions, isFileWsConnected, sendFileOpAndWait } from "../transport/file-ws-port";
+import { type FileOpOptions, type FileOpResult, isFileWsConnected, sendFileOpAndWait } from "../transport/file-ws-port";
 import {
   type FileReadOptions,
   FileServiceError,
@@ -141,6 +141,29 @@ export async function remoteListDir(machineId: string, envId: string, queryPath:
   return (result.data as { entries: RemoteFileEntry[] }).entries;
 }
 
+/** 旧节点仅串行化原生异常；只识别回执开头的 ENOENT，避免路径文本干扰判断。 */
+function isLegacyMissingPath(result: FileOpResult): boolean {
+  return (
+    result.errorCode === undefined &&
+    result.statusCode === undefined &&
+    /^ENOENT: no such file or directory(?:,|$)/.test(result.error ?? "")
+  );
+}
+
+/** 正常预览刷新直接读正文；旧节点明确报告读路径缺失时，才追加一次 stat。 */
+async function throwReadResponseError(
+  machineId: string,
+  envId: string,
+  path: string,
+  result: FileOpResult,
+  options?: FileReadOptions,
+): Promise<never> {
+  if (options?.includeVersion || (options?.confirmMissingPath && result.errorCode === "not_found"))
+    throwContentResponseError(result);
+  if (options?.confirmMissingPath && isLegacyMissingPath(result)) await remoteStat(machineId, envId, path, options);
+  throw new Error(result.error ?? "Remote file read failed");
+}
+
 /** 获取远程文件 stat 信息 */
 export async function remoteStat(
   machineId: string,
@@ -156,7 +179,10 @@ export async function remoteStat(
     ...(options?.includeVersion ? { includeVersion: true } : {}),
   });
   if (result.status === "error") {
-    if (options?.includeVersion) throwContentResponseError(result);
+    if (options?.includeVersion || (options?.confirmMissingPath && result.errorCode === "not_found"))
+      throwContentResponseError(result);
+    if (options?.confirmMissingPath && isLegacyMissingPath(result))
+      throw new FileServiceError("文件不存在", "not_found", 404);
     throw new Error(result.error as string);
   }
   const info = result.data as { size: number; isDirectory: boolean; modifiedAt: number; version?: string };
@@ -183,10 +209,7 @@ export async function remoteReadFile(
     environmentId: envId,
     ...(options?.includeVersion ? { includeVersion: true } : {}),
   });
-  if (result.status === "error") {
-    if (options?.includeVersion) throwContentResponseError(result);
-    throw new Error(result.error as string);
-  }
+  if (result.status === "error") return throwReadResponseError(machineId, envId, filePath, result, options);
   const snapshot = result.data as { content?: string; data?: string; version?: string };
   if (options?.includeVersion) verifySnapshot(Buffer.from(snapshot.content ?? ""), snapshot.version);
   return result.data as {
@@ -214,11 +237,10 @@ export async function remoteReadBinaryFile(
     ...(options?.includeVersion ? { includeVersion: true } : {}),
   });
   if (result.status === "error") {
-    if (options?.includeVersion) throwContentResponseError(result);
-    if (result.errorCode === "payload_too_large" && result.statusCode === 413) {
+    if (!options?.includeVersion && result.errorCode === "payload_too_large" && result.statusCode === 413) {
       throw new AppError("单文件下载上限 92MB", "payload_too_large", 413);
     }
-    throw new Error(result.error as string);
+    return throwReadResponseError(machineId, envId, filePath, result, options);
   }
   const snapshot = result.data as { content?: string; data?: string; version?: string };
   if (options?.includeVersion) verifySnapshot(Buffer.from(snapshot.data ?? "", "base64"), snapshot.version);

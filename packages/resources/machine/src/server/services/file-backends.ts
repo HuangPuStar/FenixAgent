@@ -120,11 +120,11 @@ class RemoteBackend implements BackEnd {
   }
   async read(envId: string, path: string, mode: ReadMode, options?: FileReadOptions): Promise<ReadResult> {
     if (!options?.includeMtime || options.includeVersion) return this.readContent(envId, path, mode, options);
-    const before = await remoteStat(this.machineId, envId, path);
+    const before = await remoteStat(this.machineId, envId, path, options);
     const result = await this.readContent(envId, path, mode, options);
     let after: Awaited<ReturnType<typeof remoteStat>>;
     try {
-      after = await remoteStat(this.machineId, envId, path);
+      after = await remoteStat(this.machineId, envId, path, options);
     } catch (error) {
       if (result.type === "binary" && result.stream instanceof Readable) result.stream.destroy();
       throw error;
