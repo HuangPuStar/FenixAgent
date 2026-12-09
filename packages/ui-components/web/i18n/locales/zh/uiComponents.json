@@ -444,6 +444,7 @@
       "retry": "重试",
       "loadFailed": "文件预览加载失败（HTTP {{status}}）",
       "loadFailedUnknown": "文件预览加载失败",
+      "fileMissing": "文件不存在，可能已移动或删除",
       "componentError": "预览组件加载失败",
       "renderTab": "渲染预览",
       "sourceTab": "源码",

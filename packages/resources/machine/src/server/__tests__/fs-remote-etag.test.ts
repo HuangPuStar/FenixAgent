@@ -9,6 +9,7 @@ import {
   stubMachineEnvironment,
   stubMachineEnvironmentRecord,
 } from "../testing";
+import type { FileOpResult } from "../transport/file-ws-port";
 
 const ENV_ID = "env-preview-etag";
 const MACHINE_ID = "machine-preview-etag";
@@ -24,11 +25,21 @@ let statCount: number;
 let textReadFails: boolean;
 let versioned: boolean;
 let reportedSize: number | undefined;
+let connected: boolean;
+let statError: FileOpResult | undefined;
+let binaryReadError: FileOpResult | Error | undefined;
+
+const missing = { status: "error", errorCode: "not_found", statusCode: 404 } satisfies FileOpResult;
+const legacyMissingRead = {
+  status: "error",
+  error: "ENOENT: no such file or directory, open '/workspace/user/note.txt'",
+} satisfies FileOpResult;
 
 /** 请求真实文件路由，仅替换其外部认证、环境和 file-ws 依赖。 */
-function read(query = "?preview=true", etag?: string): Promise<Response> {
+function read(query = "?preview=true", etag?: string, method = "GET"): Promise<Response> {
   return routes.handle(
     new Request(`http://localhost/environments/${ENV_ID}/fs/${FILE_PATH}${query}`, {
+      method,
       headers: etag ? { "If-None-Match": etag } : {},
     }),
   );
@@ -44,6 +55,9 @@ beforeEach(() => {
   textReadFails = false;
   versioned = false;
   reportedSize = undefined;
+  connected = true;
+  statError = undefined;
+  binaryReadError = undefined;
   initializeMachineModuleConfig({ defaultMachineId: MACHINE_ID });
   stubMachineEnvironmentRecord({ id: ENV_ID, organizationId: "org-preview", userId: "user-preview" });
   stubDb({ select: () => ({ from: () => ({ where: () => ({ limit: async () => [{ id: MACHINE_ID }] }) }) }) });
@@ -52,7 +66,7 @@ beforeEach(() => {
     authContext: { organizationId: "org-preview", userId: "user-preview", role: "member" },
   });
   stubFileWsTransport({
-    isFileWsConnected: () => true,
+    isFileWsConnected: () => connected,
     getFileCapabilities: () => ({ contentVersion: versioned, uploadOverwrite: versioned }),
     sendFileOpAndWait: async (machineId, operation, params) => {
       expect(machineId).toBe(MACHINE_ID);
@@ -62,10 +76,15 @@ beforeEach(() => {
       if (operation === "stat") {
         expect(params.includeVersion).toBeUndefined();
         if (++statCount === statFailureAt) throw new Error("injected file stat failure");
+        if (statError) return statError;
         return {
           status: "ok",
           data: { size: reportedSize ?? Buffer.byteLength(content), modifiedAt, isDirectory: false },
         };
+      }
+      if (operation === "read_binary" && binaryReadError) {
+        if (binaryReadError instanceof Error) throw binaryReadError;
+        return binaryReadError;
       }
       if (operation === "read" && textReadFails) return { status: "error", error: "not a text file" };
       if (operation !== "read" && operation !== "read_binary") throw new Error(`Unexpected operation: ${operation}`);
@@ -82,6 +101,20 @@ beforeEach(() => {
       return { status: "ok", data: snapshot };
     },
   });
+});
+
+// URL 渲染的预览只查询状态，避免为了显示错误提示而重复读取整份正文。
+test.each([
+  { reply: undefined, status: 200 },
+  { reply: missing, status: 404 },
+  { reply: { status: "error", errorCode: "operation_timeout", statusCode: 503 }, status: 503 },
+])("预览 HEAD 仅 stat 并返回 $status", async ({ reply, status }) => {
+  statError = reply;
+  const response = await read("?preview=true", undefined, "HEAD");
+  expect(response.status).toBe(status);
+  expect(response.headers.get("cache-control")).toBe("no-store");
+  expect(await response.text()).toBe("");
+  expect(operations).toEqual(["stat"]);
 });
 
 afterEach(resetAllStubs);
@@ -143,6 +176,59 @@ test("重复 retry 地址的预览刷新始终读取新内容", async () => {
   expect(refreshed.headers.get("cache-control")).toBe("no-store");
   expect(await refreshed.text()).toBe("版本三");
   expect(operations).toEqual(["read_binary", "read_binary"]);
+});
+
+// 首次打开历史引用时，节点的 stat 已明确指出旧路径缺失，不能把它降级成服务故障。
+test.each([
+  missing,
+  { status: "error", error: "ENOENT: no such file or directory, stat '/workspace/user/note.txt'" },
+])("首次预览确认路径不存在时返回 404", async (reply) => {
+  statError = reply;
+  const response = await read();
+  expect(response.status).toBe(404);
+  expect(await response.json()).toMatchObject({ error: { type: "not_found" } });
+  expect(operations).toEqual(["stat"]);
+});
+
+// 旧节点普通读只回传 errno 文案，手动重试必须先用同一节点的 stat 确认，再将旧引用判为失效。
+test("预览重试确认旧路径不存在后返回 404", async () => {
+  binaryReadError = legacyMissingRead;
+  statError = missing;
+  const response = await read("?preview=true&retry=1");
+  expect(response.status).toBe(404);
+  expect(await response.json()).toMatchObject({ error: { type: "not_found" } });
+  expect(operations).toEqual(["read_binary", "stat"]);
+});
+
+// 路径仍然存在时，旧节点的读错误不能单凭文案归为 404。
+test("预览重试的 stat 未确认路径缺失时仍返回 503", async () => {
+  binaryReadError = legacyMissingRead;
+  const response = await read("?preview=true&retry=1");
+  expect(response.status).toBe(503);
+  expect(await response.json()).toMatchObject({ error: { type: "file_service_unavailable" } });
+  expect(operations).toEqual(["read_binary", "stat"]);
+});
+
+// 文件通道的断连和超时不得触发路径探测或被当作引用失效。
+test.each(["?preview=true", "?preview=true&retry=1"])("文件通道未连接时 %s 返回 503", async (query) => {
+  connected = false;
+  const response = await read(query);
+  expect(response.status).toBe(503);
+  expect(await response.json()).toMatchObject({ error: { type: "file_service_unavailable" } });
+  expect(operations).toEqual([]);
+});
+
+// 即使后来能确认路径已经不存在，本次超时仍应作为服务故障返回。
+test.each([
+  new Error("file_op timeout for read_binary"),
+  { status: "error", errorCode: "operation_timeout", statusCode: 503, error: "File operation timed out" },
+])("预览重试超时后直接返回 503", async (error) => {
+  binaryReadError = error;
+  statError = missing;
+  const response = await read("?preview=true&retry=1");
+  expect(response.status).toBe(503);
+  expect(await response.json()).toMatchObject({ error: { type: "file_service_unavailable" } });
+  expect(operations).toEqual(["read_binary"]);
 });
 
 // 并发写入时不能将旧正文标记为新版本，也不能错误返回 304 丢弃本次正文。

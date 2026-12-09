@@ -124,7 +124,7 @@ export function createWebFsRoutes(deps: WebMachineRouteDependencies) {
   app.get(
     "/:id/fs/*",
     // biome-ignore lint/suspicious/noExplicitAny: Elysia 在 response schema + 错误分支组合下类型推断不稳定
-    async ({ store, params, query, headers, error, set }: any) => {
+    async ({ store, params, query, headers, request, error, set }: any) => {
       const authCtx = store.authContext!;
       // biome-ignore lint/suspicious/noExplicitAny: Elysia splat param not typed
       let rawFilePath = (params as any)["*"] as string;
@@ -151,6 +151,12 @@ export function createWebFsRoutes(deps: WebMachineRouteDependencies) {
       }
       try {
         const fs = await machineFileFacade.open(authCtx, params.id);
+        if (preview && request.method === "HEAD") {
+          set.headers["Cache-Control"] = "no-store";
+          const target = await fs.stat(rawFilePath, { confirmMissingPath: true });
+          if (target.isDirectory) return error(400, { error: { type: "validation_error", message: "目标是目录" } });
+          return new Response(null);
+        }
         const includeVersion = queryRecord?.includeVersion;
         if (includeVersion !== undefined && includeVersion !== "true" && includeVersion !== "false")
           return error(400, { error: { type: "validation_error", message: "includeVersion must be boolean" } });
@@ -159,6 +165,7 @@ export function createWebFsRoutes(deps: WebMachineRouteDependencies) {
         const result = await fs.read(rawFilePath, mode, {
           includeVersion: includeVersion === "true",
           includeMtime: !forceRefresh,
+          ...(preview ? { confirmMissingPath: true } : {}),
         });
         let etag: string | undefined;
         if (!forceRefresh) {

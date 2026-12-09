@@ -233,15 +233,21 @@ beforeEach(async () => {
   win.localStorage.clear();
   workspaceWidth = 800;
   treeDelay = undefined;
-  const mockFetch = async (input: Parameters<typeof fetch>[0]) => {
-    if (String(input).includes("/fs/tree")) {
+  const mockFetch = async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    const path = new URL(String(input), "https://localhost").pathname;
+    if (path.endsWith("/fs/tree")) {
       await treeDelay;
       return new Response(
         JSON.stringify({ success: true, data: { paths: Object.keys(fileSizes), mtimes: {}, sizes: fileSizes } }),
         { headers: { "content-type": "application/json" } },
       );
     }
-    return String(input).includes(".txt")
+    if (path.endsWith("/fs/page.html")) {
+      return new Response(init?.method === "HEAD" ? null : "<p>Read-only preview</p>", {
+        headers: { "content-type": "text/html" },
+      });
+    }
+    return path.endsWith(".txt")
       ? new Response("Read-only preview", { headers: { "content-type": "text/plain" } })
       : new Response("Preview unavailable", { status: 404 });
   };

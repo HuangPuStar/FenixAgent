@@ -444,6 +444,7 @@
       "retry": "Retry",
       "loadFailed": "Failed to load preview (HTTP {{status}})",
       "loadFailedUnknown": "Failed to load preview",
+      "fileMissing": "The file was not found. It may have been moved or deleted.",
       "componentError": "Failed to load the preview component",
       "renderTab": "Preview",
       "sourceTab": "Source",
