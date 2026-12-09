@@ -150,6 +150,8 @@ export interface ChatInterfaceProps {
   partialAfterTurnIds?: readonly string[];
   timelineHistoryReady?: boolean;
   timelineAccessScope?: string;
+  /** The host owns the protocol registry; an unverified error never enters the slot. */
+  acceptTimelinePublicError?: (value: unknown) => boolean;
   authorizeTimelineFile?: TimelineFileAuthorizer;
   agentId?: string;
   readonly?: boolean;

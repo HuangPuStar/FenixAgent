@@ -254,11 +254,17 @@ function declaredValueEnd(text: string, start: number, knownPaths?: ReadonlySet<
 function redactDeclaredFiles(text: string, knownPaths?: ReadonlySet<string>): string {
   let result = "";
   let copiedTo = 0;
+  let labelLine = 0;
+  const breaks = /\r\n?|\n/g;
+  let nextBreak = breaks.exec(text);
   for (const label of text.matchAll(fileDeclaration)) {
+    while (nextBreak && nextBreak.index < label.index) {
+      labelLine = breaks.lastIndex;
+      nextBreak = breaks.exec(text);
+    }
     if (label.index < copiedTo) continue;
     valueLayout.lastIndex = label.index + label[0].length;
     valueLayout.exec(text);
-    const labelLine = Math.max(text.lastIndexOf("\r", label.index - 1), text.lastIndexOf("\n", label.index - 1)) + 1;
     const { depth } = readQuotePrefix(text, labelLine);
     let valueStart = valueLayout.lastIndex;
     lineBreak.lastIndex = valueStart;
@@ -293,15 +299,65 @@ function withoutFileLocators(text: string, knownPaths?: ReadonlySet<string>): st
     .replace(structuralLocator, "$1");
 }
 
+const rawHtml = /<!--|<(iframe|script|style|video|audio)\b[^>]*>|<\/?[A-Za-z][\w-]*\b[^>]*>/gi;
+/<!--[\s\S]*?(?:-->|$)|<(iframe|script|style|video|audio)\b[^>]*>[\s\S]*?(?:<\/\s*\1\s*>|$)|<\/?[A-Za-z][\w-]*\b[^>]*>/gi;
+
+function removeRawHtmlAndKnownInlineFiles(text: string, knownPaths?: ReadonlySet<string>): string {
+  if (!text.includes("<") && !(knownPaths?.size && text.includes("`"))) return text;
+  const code: Array<{ start: number; end: number; redact: boolean }> = [];
+  const stack: MarkdownNode[] = [fromMarkdown(text)];
+  while (stack.length) {
+    const node = stack.pop()!;
+    if (node.children) for (const child of node.children) stack.push(child);
+    if (node.type !== "code" && node.type !== "inlineCode") continue;
+    const start = node.position?.start.offset;
+    const end = node.position?.end.offset;
+    if (start === undefined || end === undefined) continue;
+    const value = node.value?.trim();
+    code.push({ start, end, redact: node.type === "inlineCode" && !!value && !!knownPaths?.has(value) });
+  }
+  code.reverse();
+  let result = "";
+  let copiedTo = 0;
+  let index = 0;
+  const drop = (start: number, end: number) => {
+    if (start < copiedTo) return;
+    result += text.slice(copiedTo, start);
+    copiedTo = end;
+  };
+  rawHtml.lastIndex = 0;
+  for (let match = rawHtml.exec(text); match; match = rawHtml.exec(text)) {
+    while (code[index] && code[index]!.end <= match.index) {
+      const { start, end, redact } = code[index++]!;
+      if (redact) drop(start, end);
+    }
+    const span = code[index];
+    if (span && span.start <= match.index) {
+      if (span.redact) drop(span.start, span.end);
+      // A tag-like literal can match beyond its fence; resume looking for actual HTML after the code.
+      rawHtml.lastIndex = span.end;
+    } else {
+      if (match[0] === "<!--") {
+        const end = text.indexOf("-->", rawHtml.lastIndex);
+        rawHtml.lastIndex = end === -1 ? text.length : end + 3;
+      } else if (match[1]) {
+        const closing = new RegExp(String.raw`</\s*${match[1]}\s*>`, "gi");
+        closing.lastIndex = rawHtml.lastIndex;
+        rawHtml.lastIndex = closing.test(text) ? closing.lastIndex : text.length;
+      }
+      drop(match.index, rawHtml.lastIndex);
+    }
+  }
+  for (; index < code.length; index++) {
+    const { start, end, redact } = code[index]!;
+    if (redact) drop(start, end);
+  }
+  return result + text.slice(copiedTo);
+}
+
 function safeMarkdown(text: string, knownPaths?: ReadonlySet<string>): string {
   return withoutFileLocators(
-    text
-      .replace(/<!--[\s\S]*?(?:-->|$)/g, "")
-      .replace(
-        /<(?:iframe|script|style|video|audio)\b[^>]*>[\s\S]*?(?:<\/\s*(?:iframe|script|style|video|audio)\s*>|$)/gi,
-        "",
-      )
-      .replace(/<\/?[A-Za-z][\w-]*\b[^>]*>/g, "")
+    removeRawHtmlAndKnownInlineFiles(text, knownPaths)
       .replace(/^ {0,3}\[[^\]\n]+\]:[^\n]*(?:\n|$)/gm, "")
       .replace(/!?\[([^\]\n]*)\]\((?:[^()\n]|\([^()\n]*\))*\)/g, "$1"),
     knownPaths,

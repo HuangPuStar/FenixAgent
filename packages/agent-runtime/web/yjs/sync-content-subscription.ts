@@ -209,7 +209,8 @@ export function createSyncContentSubscription(deps: SyncContentSubscriptionDeps)
       basedDocs.delete(docId);
       const position = laterDirectory?.indexOf(docId) ?? -1;
       const preceding = position > 0 ? laterDirectory?.[position - 1] : undefined;
-      deps.releaseDoc(docId, preceding && !docIds.includes(preceding) ? preceding : undefined);
+      // 分批补回时，先恢复的块仍需证明其后被释放的块延续同一轮。
+      deps.releaseDoc(docId, preceding);
     }
   }
 

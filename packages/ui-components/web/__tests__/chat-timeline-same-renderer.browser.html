@@ -24,7 +24,7 @@ const subscribeExternal = listener => { emit = listener; subscribes++; return ()
 const i18n = createInstance();
 await i18n.init({lng:"en", defaultNS:UI_COMPONENTS_NS, resources:{en:{[UI_COMPONENTS_NS]:en}}});
 const classic = context => { current=context; return context.renderDefault(); };
-const custom = context => { current=context; return context.turns.map(turn => h("section",{key:turn.turnKey,"data-turn-id":turn.turnKey,style:{height:"90px"}}, turn.userText + " " + turn.visibleResult.text)); };
+const custom = context => { current=context; return context.turns.map(turn => h("section",{key:turn.turnKey,"data-turn-id":turn.turnKey,style:{height:"90px"}}, `${turn.userText} ${turn.visibleResult.text}`)); };
 const root = createRoot(document.getElementById("root"),{onCaughtError: error => { window.lastCaught = error.message; }});
 const layout = () => document.querySelector('[data-slot="chat-conversation-content"]').parentElement;
 const draw = renderer => flushSync(() => root.render(h(I18nextProvider,{i18n},h(ChatInterface,{
@@ -39,26 +39,53 @@ function Body({context}) {
   const [mode, setMode] = useState("classic");
   changeMode = setMode;
   current=context;
-  return mode === "classic" ? classic(context) : custom(context);
+  return mode === "classic" ? h("section", null, h("header", {id: "custom-header"}, "Custom header"), classic(context)) : custom(context);
 }
 const stable = context => h(Body, {context});
+function selectText(node) {
+  const range = document.createRange();
+  range.selectNodeContents(node);
+  const selection = window.getSelection();
+  selection.removeAllRanges();
+  selection.addRange(range);
+  document.dispatchEvent(new MouseEvent("mouseup", {bubbles:true}));
+}
+const rail = () => document.querySelector(".chat-prompt-rail-anchor");
+const popover = () => document.querySelector(".chat-selection-quote-popover button");
 try {
   draw(stable);
   await sleep(1050);
   const log = document.querySelector('[role="log"]');
   const scroller = layout();
-  scroller.scrollTop = 1244;
+  assert(rail()?.parentElement === log, "classic rail must be outside the scroller");
+  selectText(document.getElementById("custom-header"));
+  await sleep(30);
+  assert(!popover(), "classic popover accepted a custom header");
+  selectText(document.querySelector("#chat-entry-u-0"));
+  await sleep(30);
+  assert(popover(), "classic body selection lost its quote action");
+  popover().click();
+  await sleep(30);
+  assert(document.querySelector('[data-slot="chat-composer-quote-preview"]')?.textContent.includes("Question 0"), "classic quote did not reach CE composer");
+  const anchorNode = document.getElementById("chat-entry-u-11");
+  scroller.scrollTop += anchorNode.getBoundingClientRect().top - scroller.getBoundingClientRect().top + 24;
   await sleep(220);
   const before = current.scrollAnchor.captureTurnAnchor();
   assert(!before.atBottom && before.turnKey, "expected historical anchor");
   const topBefore = scroller.scrollTop;
   flushSync(() => changeMode("custom"));
   await sleep(280);
+  assert(!rail(), "custom body retained legacy prompt jump rail");
+  selectText(log.querySelector("[data-turn-id]"));
+  await sleep(30);
+  assert(!popover(), "custom body retained legacy quote action");
+  window.getSelection().removeAllRanges();
   const after = current.scrollAnchor.captureTurnAnchor();
   window.result = {before, after, scrollBefore:topBefore, scrollAfter:scroller.scrollTop, sameLog:log===document.querySelector('[role="log"]')};
   assert(Math.abs(offset(before.turnKey) - before.offsetTop) < 4, `same renderer drifted ${offset(before.turnKey) - before.offsetTop}px`);
   flushSync(() => changeMode("classic"));
   await sleep(280);
+  assert(rail()?.parentElement === log, "classic rail did not return with its targets");
   const restored = current.scrollAnchor.captureTurnAnchor();
   assert(restored.turnKey === before.turnKey && Math.abs(offset(before.turnKey) - before.offsetTop) < 4, "classic anchor did not return");
   assert(log === document.querySelector('[role="log"]'), "scroll shell node changed");

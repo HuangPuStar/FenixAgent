@@ -1,4 +1,3 @@
-// apps/web/src/__tests__/sync-chat-projection.test.ts
 // 新同步协议 content Doc → 只读 StructuredMessage 投影的回归。
 //
 // 记录形状取自 sync/live/live-writer.ts 与 sync/history/block-builder.ts 的写入契约：
@@ -6,7 +5,7 @@
 // 这里直接构造等价 Y.Doc 字节，不经过后端，也不改旧 Chat Doc。
 
 import { describe, expect, test } from "bun:test";
-import { createPublicError, ensureEntry, initChatDocStructure } from "@fenix/chat-channel";
+import { createPublicError, ensureEntry, initChatDocStructure, isPublicError } from "@fenix/chat-channel";
 import {
   chatDocEntriesToStructuredMessages,
   structuredToThreadEntries,
@@ -483,6 +482,7 @@ test("binds an exact-source legacy error-only segment to the same turn", () => {
         hasLater: false,
         historyReady: true,
         resolveFiles: false,
+        acceptPublicError: isPublicError,
       }).turns;
     const merge = createSyncMessageMerger();
     const initial = project(merge([], sync))[0]!;

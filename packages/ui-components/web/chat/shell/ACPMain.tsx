@@ -21,6 +21,7 @@ import { ChatHeader } from "./ChatHeader";
 import { ChatInterface, type ChatInterfaceHandle } from "./ChatInterface";
 import type {
   BoundMcpOption,
+  ChatInterfaceProps,
   ChatNotice,
   ChatSpaceItem,
   ChatStatsSummary,
@@ -80,10 +81,7 @@ interface ACPMainProps {
   /** Peri Task 详情抽屉注入槽（透传给 ChatInterface，见 `chat-interface-types`） */
   renderPeriTaskDetail?: (task: PeriTaskViewProjection, close: () => void) => ReactNode;
 
-  /**
-   * 桌面侧边栏展开状态（受控）。不传时为非受控、默认展开。
-   * 源实现把该状态持久化在 localStorage 键 `acp-sidebar-open`，持久化已移交宿主。
-   */
+  /** 不传时默认展开，持久化由宿主负责。 */
   sidebarOpen?: boolean;
   /** 侧边栏展开状态变化回调（宿主可在此持久化，如写入 localStorage `acp-sidebar-open`） */
   onSidebarOpenChange?: (open: boolean) => void;
@@ -98,6 +96,7 @@ interface ACPMainProps {
   partialAfterTurnIds?: readonly string[];
   timelineHistoryReady?: boolean;
   timelineAccessScope?: string;
+  acceptTimelinePublicError?: ChatInterfaceProps["acceptTimelinePublicError"];
   authorizeTimelineFile?: TimelineFileAuthorizer;
   /** 协议层更早历史加载中（透传给 ChatInterface）。 */
   historyLoading?: boolean;
@@ -208,6 +207,7 @@ export function ACPMain({
   timelineHistoryReady,
   timelineAccessScope,
   authorizeTimelineFile,
+  acceptTimelinePublicError,
   historyLoading,
   historyScopeKey,
   onLoadEarlierHistory,
@@ -473,6 +473,7 @@ export function ACPMain({
               partialAfterTurnIds={partialAfterTurnIds}
               timelineHistoryReady={timelineHistoryReady}
               timelineAccessScope={timelineAccessScope}
+              acceptTimelinePublicError={acceptTimelinePublicError}
               authorizeTimelineFile={authorizeTimelineFile}
               historyLoading={historyLoading}
               historyScopeKey={historyScopeKey}

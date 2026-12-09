@@ -69,6 +69,39 @@ test("健康接管静默，缺失历史展示唯一恢复提示", async () => {
   }
 });
 
+// 首次历史证明未送达时只开放恢复；有状态的会话正文和旧动作仍不可达。
+test("当前快照未绑定时仍能看到恢复入口并发起重试", async () => {
+  let rendered = false;
+  const h = await renderPanel(() => {
+    rendered = true;
+    return null;
+  }, "history-recovery-scope");
+  try {
+    act(() => syncSockets()[0]!.closeFromServer(1011, "closed"));
+    h.receive({
+      type: "yjs:history-incomplete",
+      docs: [`chat:${h.key}`],
+      generation: "notices-g1",
+      reason: "too_large",
+      bytes: 100,
+      limitBytes: 10,
+    });
+    const alert = h.container.querySelector(`[role="alert"]`);
+    expect(alert?.textContent).toContain("History sync incomplete");
+    expect(h.container.querySelector(`[role="log"]`)).toBeNull();
+    expect(rendered).toBe(false);
+    const retry = alert?.querySelector("button");
+    expect(retry?.disabled).toBe(false);
+    const socketsBefore = legacySockets().length;
+    act(() => retry!.click());
+    expect(legacySockets()).toHaveLength(socketsBefore + 1);
+    expect(h.container.querySelector(`[role="alert"] button`)?.getAttribute("aria-busy")).toBe("true");
+    expect(rendered).toBe(false);
+  } finally {
+    h.cleanup();
+  }
+});
+
 // 本轮失败归属于消息，重复 WS/Agent 投影不应再堆顶部卡片；独立操作失败仍可见。
 test("消息与顶部同 ID 只出现一次，独立操作错误保留", async () => {
   const h = await renderPanel();

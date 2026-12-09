@@ -59,10 +59,10 @@ export function useTimelineScroll(scope: string, readonly: boolean) {
 
   const restore = useCallback(
     (anchor: TimelineScrollAnchor | null) => {
-      cancel();
       const saved = anchor && snapshots.get(anchor);
       const scroll = scrollRef.current;
       if (!saved || !scroll?.isConnected || performance.now() - saved.capturedAt > 500) return;
+      cancel();
       snapshots.delete(saved.anchor);
       const nodesByKey = () => {
         const entries = new Map<string, HTMLElement>();

@@ -1,6 +1,6 @@
 import "./chat-navigation-aids.css";
 
-import { useEffect, useMemo, useState } from "react";
+import { type RefObject, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useStickToBottomContext } from "use-stick-to-bottom";
 import { PreviewRail, type PreviewRailItem } from "../../components/preview-rail";
@@ -52,6 +52,7 @@ function summarizePrompt(content: string, untitled: string): string {
 }
 
 interface PromptJumpRailProps {
+  targetRoot?: RefObject<HTMLElement | null>;
   entries: UserMessageEntry[];
 }
 
@@ -66,7 +67,7 @@ interface PromptJumpRailProps {
  * （beui 的根是「轨道 + 内容」并排的容器，这里是浮在会话之上的轨道，故不把 ConversationContent 塞成它的 children）。
  * 必须置于 Conversation 内，锚点查询与滚动均限定在该会话的滚动层。
  */
-export function PromptJumpRail({ entries }: PromptJumpRailProps) {
+export function PromptJumpRail({ entries, targetRoot }: PromptJumpRailProps) {
   const { t } = useTranslation(UI_COMPONENTS_NS);
   const { scrollRef, stopScroll } = useStickToBottomContext();
   const promptEntries = useMemo(() => entries.filter((entry) => !isSystemReminderPrompt(entry)), [entries]);
@@ -102,19 +103,22 @@ export function PromptJumpRail({ entries }: PromptJumpRailProps) {
     // `data-[active-prompt]:` 工具类承担，原 `chat-entry--active-prompt` 类名已随样式迁移删除）。
     // 迁移到本包时保持该约定不变，宿主必须沿用 `chat-entry-${entryId}` 作为消息节点 id。
     const activePrompt = activeId
-      ? scrollRef.current?.querySelector<HTMLElement>(`#${window.CSS.escape(`chat-entry-${activeId}`)}`)
+      ? (targetRoot ? targetRoot.current : scrollRef.current)?.querySelector<HTMLElement>(
+          `#${window.CSS.escape(`chat-entry-${activeId}`)}`,
+        )
       : null;
     activePrompt?.setAttribute("data-active-prompt", "");
     return () => activePrompt?.removeAttribute("data-active-prompt");
-  }, [activeId, scrollRef]);
+  }, [activeId, scrollRef, targetRoot]);
 
   useEffect(() => {
     const scrollRoot = scrollRef.current;
+    const targets = targetRoot ? targetRoot.current : scrollRoot;
     if (!scrollRoot || visiblePrompts.length === 0) return;
 
     const anchors = visiblePrompts.map(({ entry }) => ({
       id: entry.id,
-      element: scrollRoot.querySelector<HTMLElement>(`#${window.CSS.escape(`chat-entry-${entry.id}`)}`),
+      element: targets?.querySelector<HTMLElement>(`#${window.CSS.escape(`chat-entry-${entry.id}`)}`),
     }));
     let animationFrameId: number | null = null;
 
@@ -149,7 +153,7 @@ export function PromptJumpRail({ entries }: PromptJumpRailProps) {
       scrollRoot.removeEventListener("scroll", scheduleActivePromptUpdate);
       window.removeEventListener("resize", scheduleActivePromptUpdate);
     };
-  }, [scrollRef, visiblePrompts]);
+  }, [scrollRef, targetRoot, visiblePrompts]);
 
   if (promptEntries.length <= 1) return null;
   return (
@@ -174,7 +178,9 @@ export function PromptJumpRail({ entries }: PromptJumpRailProps) {
         onActiveChange={setActiveId}
         onItemSelect={(item) => {
           const scroll = scrollRef.current;
-          const target = scroll?.querySelector<HTMLElement>(`#${window.CSS.escape(`chat-entry-${item.id}`)}`);
+          const target = (targetRoot ? targetRoot.current : scroll)?.querySelector<HTMLElement>(
+            `#${window.CSS.escape(`chat-entry-${item.id}`)}`,
+          );
           if (!scroll || !target) return;
           stopScroll();
           // scrollIntoView 会连带滚动 overflow-hidden 祖先，预览卡溢出时会推移整个消息视口。
@@ -197,12 +203,14 @@ export function PromptJumpRail({ entries }: PromptJumpRailProps) {
 
 interface SelectionAction {
   text: string;
+  root: HTMLElement;
   left: number;
   top: number;
 }
 
 /** `ChatSelectionAction` 的 props：选区文本通过 `onQuote` 交回宿主，`contextScope` 原样透传。 */
 export interface ChatSelectionActionProps {
+  selectionRoot?: RefObject<HTMLElement | null>;
   /** 会话上下文标识（源实现作为 CustomEvent detail.contextScope 透传）。 */
   contextScope?: string;
   /** 用户点击「添加到对话」时回调，替代源实现的 `chat:quote` window 事件。 */
@@ -212,14 +220,12 @@ export interface ChatSelectionActionProps {
 /**
  * 只对聊天正文内的用户选区显示“添加到对话”，popover 使用 fixed 避免被滚动层裁剪。
  *
- * 复制自 `packages/agent-runtime/web/components/chat/chat-navigation-aids.tsx`（旧路径，已于 2026-09-21 由 f2741a82d 删除）。
- * 纯化改动点：`chat:quote` window 自定义事件改为 `onQuote` 回调 prop（不再 `window.dispatchEvent`）；
- * 命名空间与键前缀收敛到包内；选区判定改为依赖消息容器的稳定锚点
- * `data-slot="chat-conversation-content"`（由 `view/ChatView.tsx` 的 `ConversationContent` 提供，
- * 原实现锚定的是 `.chat-conversation-content` 语义类名，样式迁移后类名已删除）。
+ * 自定义时间线仅在显式渲染原版正文时提供原版选区入口，且只接受该正文内部的选区。
  */
-export function ChatSelectionAction({ contextScope, onQuote }: ChatSelectionActionProps) {
+export function ChatSelectionAction({ contextScope, onQuote, selectionRoot }: ChatSelectionActionProps) {
   const { t } = useTranslation(UI_COMPONENTS_NS);
+  const { contentRef } = useStickToBottomContext();
+  const rootRef = selectionRoot ?? contentRef;
   const [selectionAction, setSelectionAction] = useState<SelectionAction | null>(null);
 
   useEffect(() => {
@@ -230,11 +236,8 @@ export function ChatSelectionAction({ contextScope, onQuote }: ChatSelectionActi
         return;
       }
       const range = selection.getRangeAt(0);
-      const ancestor =
-        range.commonAncestorContainer.nodeType === Node.TEXT_NODE
-          ? range.commonAncestorContainer.parentElement
-          : range.commonAncestorContainer;
-      if (!(ancestor instanceof Element) || !ancestor.closest('[data-slot="chat-conversation-content"]')) {
+      const root = rootRef.current;
+      if (!root?.contains(range.commonAncestorContainer)) {
         setSelectionAction(null);
         return;
       }
@@ -243,6 +246,7 @@ export function ChatSelectionAction({ contextScope, onQuote }: ChatSelectionActi
       const bounds = range.getBoundingClientRect();
       setSelectionAction({
         text,
+        root,
         left: Math.max(12, Math.min(window.innerWidth - 140, bounds.left + bounds.width / 2 - 60)),
         top: Math.max(12, bounds.top - 42),
       });
@@ -253,7 +257,7 @@ export function ChatSelectionAction({ contextScope, onQuote }: ChatSelectionActi
       document.removeEventListener("mouseup", update);
       document.removeEventListener("keyup", update);
     };
-  }, []);
+  }, [rootRef]);
 
   if (!selectionAction) return null;
   return (
@@ -265,7 +269,8 @@ export function ChatSelectionAction({ contextScope, onQuote }: ChatSelectionActi
         type="button"
         className="min-h-8 px-3 py-2 text-xs font-semibold text-sky-700"
         onClick={() => {
-          onQuote?.(selectionAction.text, contextScope);
+          if (selectionAction.root === rootRef.current && selectionAction.root.isConnected)
+            onQuote?.(selectionAction.text, contextScope);
           window.getSelection()?.removeAllRanges();
           setSelectionAction(null);
         }}

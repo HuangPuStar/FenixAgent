@@ -70,6 +70,7 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
     timelineHistoryReady,
     timelineAccessScope,
     authorizeTimelineFile,
+    acceptTimelinePublicError,
     onLoadEarlierHistory,
     flushContext,
     onNotice,
@@ -89,7 +90,6 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
 ) {
   const { t } = useTranslation(UI_COMPONENTS_NS);
 
-  // 从 Yjs chatState 获取当前活跃会话 ID
   const activeSessionId = chatState?.activeSessionId ?? null;
   const composerContextScope = rcsSessionId ?? activeSessionId ?? undefined;
 
@@ -97,7 +97,6 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
   const canCancel = sessionState?.canCancel ?? false;
   const sessionReady = sessionState?.sessionStatus !== "initializing";
 
-  // 数据层窗口先截到最近 100 条，投影函数与 ChatView 只处理窗口内条目；更早内容由“显示更早”分批揭示。
   const structuredMessages = sessionState?.structuredMessages;
   const timelineWindow = useChatMessageWindow(
     structuredMessages ?? EMPTY_STRUCTURED_MESSAGES,
@@ -111,7 +110,6 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
 
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const errorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // 追踪用户主动取消操作，避免取消后触发错误提示
   const userCancelledRef = useRef(false);
   const [promptUsage, setPromptUsage] = useState<TokenUsage | null>(null);
 
@@ -173,11 +171,9 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
     actionFailedMessage: t("chat.components.userInputQueue.actionFailed"),
   });
 
-  // 提交分流（peri steer 交互 1）：队列可用且（turn 运行中 或 队列非空）时，提交入队而不是直发——
-  // 运行中提交不打断当前执行；队列非空时也不越过队首直接插队。
+  // 运行中提交不打断当前执行，队列非空时也不能插队。
   const queueSubmitActive = queue.enabled && (isLoading || queue.hasItems);
 
-  // 提交链路（归一化 ContentBlock[] + 无会话时缓存 prompt 并等待就绪）
   const handleChatInputSubmit = useChatInputSubmit({
     isLoading,
     activeSessionId,
@@ -196,10 +192,7 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
     sendPromptFailedMessage: t("chat.components.chatInterface.sendPromptFailed"),
   });
 
-  // OpenUI 按钮动作：`open_url` 交给浏览器，其余动作按用户消息走同一条提交链路
-  // （无会话懒创建、运行中入队、失败回执都由 `useChatInputSubmit` 处理，这里不绕过它）。
-  // 可用性与输入岛一致：只读、会话未就绪或 turn 运行中都禁用；`send` 入口再同步校验一次，
-  // 避免 handler 在状态切换的同一帧里被已渲染的按钮触发。
+  // OpenUI 与输入岛共用可用性及提交链路，不得绕过队列和错误回执。
   const openUIAction = useMemo<OpenUIActionHandler>(
     () => ({
       enabled: !isLoading && !readonly && sessionReady,
@@ -216,9 +209,7 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
     [isLoading, readonly, sessionReady, handleChatInputSubmit],
   );
 
-  // Todo 面板状态 — 从当前聊天渲染条目中提取最新 TodoWrite 工具调用。
-  // 使用 renderEntries 而不是直接读取 structuredMessages，确保输入框上方的 Todo
-  // 列表与当前消息投影保持一致；执行计划等非消息条目不会影响此列表。
+  // Todo 跟随当前消息投影，而非窗口外的结构化消息。
   const todoItems = useMemo(() => deriveTodoItems(renderEntries), [renderEntries]);
 
   const changedFiles = useMemo(() => extractChangedFiles(renderEntries), [renderEntries]);
@@ -243,7 +234,6 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
     return requestCreateSession();
   }, [isLoading, resetThreadState, requestCreateSession, t, onNotice]);
 
-  // 当 contextKey 变化时自动开始新会话（仅在 contextKey 有值且发生变化时触发）
   const contextKeyRef = useRef(contextKey);
   useEffect(() => {
     if (contextKey !== undefined && contextKeyRef.current !== undefined && contextKeyRef.current !== contextKey) {
@@ -263,7 +253,6 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
   );
 
   const handleCancel = useCallback(() => {
-    // 标记为用户主动取消，后续错误提示不弹出
     userCancelledRef.current = true;
     onCancel();
   }, [onCancel]);
@@ -276,16 +265,14 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
     [chatState?.permissions],
   );
 
-  // AskUserQuestion 待应答问题（Session Doc pendingQuestions 投影，已过滤 pending+未过期）：
-  // 依赖收窄到 Map 引用本身（快照中其他字段变化不触发重建）
+  // 只依赖已过滤的待应答问题 Map，流式正文不重建问题列表。
   const pendingQuestions = useMemo(() => {
     const map = sessionState?.pendingQuestions;
     if (!map || map.size === 0) return [];
     return Array.from(map.values());
   }, [sessionState?.pendingQuestions]);
 
-  // 按 Ctrl + Alt + Shift + D 即时输出当前完整状态快照。对象结构全部保留，
-  // 仅递归遮蔽密钥、token、密码、cookie 等敏感字段。
+  // 调试快照保留对象结构，递归遮蔽凭据。
   useChatDebugSnapshot(() => ({
     capturedAt: new Date(),
     props: {
@@ -318,7 +305,64 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
     sessionState,
   }));
 
-  // 按会话与 taskId 读取最新投影，不持有会在流式更新后陈旧的任务对象。
+  const timelineBefore =
+    renderTimeline && timelineWindow.hiddenCount > 0 ? structuredMessages?.[timelineWindow.hiddenCount - 1] : undefined;
+  const timeline = useMemo(
+    () =>
+      renderTimeline
+        ? {
+            renderer: renderTimeline,
+            scope: JSON.stringify([
+              timelineAccessScope,
+              historyScopeKey,
+              agentId,
+              rcsSessionId,
+              detailSessionId,
+              activeSessionId,
+            ]),
+            agentId,
+            sessionId: activeSessionId ?? undefined,
+            snapshot: sessionState ?? undefined,
+            before: timelineBefore,
+            readonly: Boolean(readonly),
+            historyReady: timelineHistoryReady ?? sessionState?.sessionStatus === "ready",
+            hasLaterHistory,
+            partialAfterTurnIds,
+            sessionReady,
+            connectionState,
+            onQuote: handleQuote,
+            onSuggest: handleApplySuggestedPrompt,
+            authorizeFile: authorizeTimelineFile,
+            acceptPublicError: acceptTimelinePublicError,
+            onOpenFile: onOpenWorkspaceFile,
+            openUI: openUIAction,
+          }
+        : undefined,
+    [
+      renderTimeline,
+      timelineAccessScope,
+      historyScopeKey,
+      agentId,
+      rcsSessionId,
+      detailSessionId,
+      activeSessionId,
+      sessionState,
+      timelineBefore,
+      readonly,
+      timelineHistoryReady,
+      hasLaterHistory,
+      partialAfterTurnIds,
+      sessionReady,
+      connectionState,
+      handleQuote,
+      handleApplySuggestedPrompt,
+      authorizeTimelineFile,
+      acceptTimelinePublicError,
+      onOpenWorkspaceFile,
+      openUIAction,
+    ],
+  );
+
   const taskScope = `${rcsSessionId ?? ""}:${activeSessionId ?? ""}`;
   const { task: selectedPeriTask, select, close } = usePeriTaskSelection(taskScope, periTasks);
 
@@ -326,7 +370,6 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
     <OpenUIActionProvider value={openUIAction}>
       <div className="chat-interface-root flex h-full min-w-0 min-h-0 flex-1 overflow-hidden">
         <div className="chat-interface-column relative flex flex-1 min-h-0 min-w-0 flex-col overflow-hidden bg-white">
-          {/* Peri Task 详情抽屉（宿主渲染；未注入时任务行只读） */}
           {renderPeriTaskDetail && selectedPeriTask ? renderPeriTaskDetail(selectedPeriTask, close) : null}
 
           <ChatView
@@ -343,61 +386,20 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
             earlierMessageCount={timelineWindow.hiddenCount}
             historyLoading={timelineWindow.loading}
             onLoadEarlierHistory={timelineWindow.loadEarlier}
-            timeline={
-              renderTimeline
-                ? {
-                    renderer: renderTimeline,
-                    scope: JSON.stringify([
-                      timelineAccessScope,
-                      historyScopeKey,
-                      agentId,
-                      rcsSessionId,
-                      detailSessionId,
-                      activeSessionId,
-                    ]),
-                    agentId,
-                    sessionId: activeSessionId ?? undefined,
-                    snapshot: sessionState ?? undefined,
-                    before:
-                      timelineWindow.hiddenCount > 0 ? structuredMessages?.[timelineWindow.hiddenCount - 1] : undefined,
-                    readonly: Boolean(readonly),
-                    historyReady: timelineHistoryReady ?? sessionState?.sessionStatus === "ready",
-                    hasLaterHistory,
-                    partialAfterTurnIds,
-                    sessionReady,
-                    connectionState,
-                    onQuote: handleQuote,
-                    onSuggest: handleApplySuggestedPrompt,
-                    authorizeFile: authorizeTimelineFile,
-                    onOpenFile: onOpenWorkspaceFile,
-                    openUI: openUIAction,
-                  }
-                : undefined
-            }
+            timeline={timeline}
             preWindowed
           />
 
           <div className="relative z-20 shrink-0 bg-white">
-            {/* 交互区域只显示一种状态：阻塞型权限/提问覆盖非阻塞任务状态。 */}
             {pendingPermissions.length > 0 ? (
               <PermissionPanel requests={pendingPermissions} onRespond={onRespondPermission} />
             ) : pendingQuestions.length > 0 ? (
-              // 提问卡片与输入岛同源、但不相等：先套输入岛的宽度容器，再按每侧一条台阶收进
-              // （两个常量都定义在 `../composer/ChatComposer`）；卡片自身不声明宽度。
-              // 2026-09-24：此前它沿用 `panels/chat-interaction-region.css` 的 px 台阶
-              // `min(756px, calc(100% - 64px))`——那条是写死的 px，与输入岛宽度不同源，宽屏下比输入岛宽、
-              // 中宽屏下 `calc(100% - 64px)` 近似拉满（用户反馈「卡片横跨整个聊天区」）。
-              // 权限卡片仍走那条旧台阶：本次范围只含提问卡片（同样是一层包装即可切换，未顺手改）。
               <div className={CHAT_COMPOSER_WIDTH_CLASS}>
                 <div className={CHAT_COMPOSER_TOP_CARD_INSET_CLASS}>
                   <QuestionPanel questions={pendingQuestions} onRespond={onRespondQuestion} />
                 </div>
               </div>
             ) : (
-              // 状态面板与下方的输入岛同源、但不相等：先套输入岛的宽度容器，再按每侧一条台阶收进
-              // （`CHAT_COMPOSER_WIDTH_CLASS` + `CHAT_COMPOSER_TOP_CARD_INSET_CLASS`，两个常量都定义在
-              // `../composer/ChatComposer`）。面板自身不声明宽度——差只来自这一条台阶，没有第二套口径
-              //（2026-09-23：此前面板自带一条与输入岛不同源的 px 台阶，先改成等宽，再改为每侧 5 刻度）。
               <div className={CHAT_COMPOSER_WIDTH_CLASS}>
                 <div className={CHAT_COMPOSER_TOP_CARD_INSET_CLASS}>
                   <ChatStatusPanel
@@ -415,8 +417,7 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
               </div>
             )}
 
-            {/* 待发送队列（peri steer）：贴在输入岛上方，与状态面板同宽同台阶。
-              有失败提示时即使队列为空也要渲染——否则「第一次入队就没送达」的提示无处可见。 */}
+            {/* 首次入队失败在没有队列项时也必须可见。 */}
             {queue.enabled && (queue.hasItems || queue.failure) && (
               <div className={CHAT_COMPOSER_WIDTH_CLASS}>
                 <div className={CHAT_COMPOSER_TOP_CARD_INSET_CLASS}>

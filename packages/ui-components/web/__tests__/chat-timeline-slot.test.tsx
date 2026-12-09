@@ -1,136 +1,35 @@
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
-import { initializeHappyDomWindow } from "@fenix/ui-components/testing";
-import { Window } from "happy-dom";
-import { createInstance } from "i18next";
 import { act, isValidElement, type ReactNode, useLayoutEffect } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { I18nextProvider } from "react-i18next";
 import { useStickToBottomContext } from "use-stick-to-bottom";
 import type { ComposerExternalEvent } from "../chat/composer/composer-effects";
-import { ChatInterface } from "../chat/shell/ChatInterface";
 import type {
   ChatInterfaceProps,
   ChatTimelineRenderContext,
   ChatTimelineRenderer,
 } from "../chat/shell/chat-interface-types";
-import type { SessionStateSnapshot, ThreadEntry } from "../chat/types";
-import en from "../i18n/locales/en/uiComponents.json";
-import { UI_COMPONENTS_NS } from "../i18n/namespace";
-
-const win = initializeHappyDomWindow(new Window());
-for (const [key, value] of Object.entries({
-  window: win,
-  document: win.document,
-  navigator: win.navigator,
-  HTMLElement: win.HTMLElement,
-  Element: win.Element,
-  FileReader: win.FileReader,
-  ResizeObserver: win.ResizeObserver,
-  MutationObserver: win.MutationObserver,
-  customElements: win.customElements,
-  getComputedStyle: win.getComputedStyle.bind(win),
-  requestAnimationFrame: win.requestAnimationFrame.bind(win),
-  cancelAnimationFrame: win.cancelAnimationFrame.bind(win),
-  IS_REACT_ACT_ENVIRONMENT: true,
-}))
-  Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
-
-const i18n = createInstance();
-await i18n.init({
-  lng: "en",
-  initAsync: false,
-  defaultNS: UI_COMPONENTS_NS,
-  resources: { en: { [UI_COMPONENTS_NS]: en } },
-});
-const answer = "Answer 🐱";
-const openUI =
-  '\n\n```openui\nroot = Stack([Button("Interactive button", @OpenUrl("https://example.test/secret"), "secondary")])\n```';
-const state: SessionStateSnapshot = {
-  sessionStatus: "ready",
-  status: "idle",
-  loading: null,
-  canCancel: false,
-  acpSessionId: "ses_timeline",
-  pendingQuestions: new Map(),
-  structuredMessages: [
-    { type: "user_message", id: "u", turnId: "t", content: "Visible question", ts: 0, seq: 0 },
-    {
-      type: "assistant_message",
-      id: "a",
-      turnId: "t",
-      chunks: [{ type: "message", text: answer + openUI }],
-      ts: 0,
-      seq: 1,
-    },
-  ],
-};
-const fileEntry: ThreadEntry = {
-  type: "tool_call",
-  toolCall: { id: "tool", turnId: "t", title: "write", status: "complete", rawInput: { file_path: "user/note.txt" } },
-};
-const entries: ThreadEntry[] = [
-  { type: "user_message", id: "u", turnId: "t", content: "Visible question" },
-  { type: "assistant_message", id: "a", turnId: "t", chunks: [{ type: "message", text: answer + openUI }] },
+import {
+  answer,
+  captureTimeline,
+  container,
+  context,
+  entries,
   fileEntry,
-];
-const projectEntries = () => entries;
-const onSendPrompt = mock(async () => {});
-const nop = () => {};
-let root: Root;
-let container: HTMLElement;
-let context: ChatTimelineRenderContext;
+  later,
+  log,
+  mountTimeline,
+  nop,
+  onSendPrompt,
+  renderDefault,
+  renderer,
+  show,
+  state,
+  textarea,
+  unmountTimeline,
+  win,
+} from "./helpers/chat-timeline-fixture";
 
-beforeEach(() => {
-  const host = win.document.createElement("div");
-  win.document.body.append(host);
-  container = host as unknown as HTMLElement;
-  root = createRoot(container, { onCaughtError: nop });
-  onSendPrompt.mockClear();
-});
-afterEach(() => {
-  act(() => root.unmount());
-  container.remove();
-});
-
-function show(props: Partial<ChatInterfaceProps> = {}) {
-  root.render(
-    <I18nextProvider i18n={i18n}>
-      <ChatInterface
-        agentId="env_timeline"
-        rcsSessionId="rcs_timeline"
-        historyScopeKey="epoch-1"
-        sessionState={state}
-        onSendPrompt={onSendPrompt}
-        onCancel={nop}
-        onCreateSession={() => null}
-        onRespondPermission={nop}
-        onRespondQuestion={nop}
-        availableCommands={[]}
-        availableModes={[]}
-        currentModeId={null}
-        onSetMode={nop}
-        supportsModeSelection={false}
-        supportsImages={false}
-        modelName={undefined}
-        projectEntries={projectEntries}
-        {...props}
-      />
-    </I18nextProvider>,
-  );
-}
-
-const renderer: ChatTimelineRenderer = (next) => {
-  context = next;
-  return next.turns.map((turn) => (
-    <section key={turn.turnKey} data-turn-id={turn.turnKey}>
-      {turn.visibleResult.text}
-    </section>
-  ));
-};
-const renderDefault: ChatTimelineRenderer = (next) => next.renderDefault();
-const log = () => container.querySelector('[role="log"]');
-const textarea = () => container.querySelector("textarea");
-const later = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+beforeEach(mountTimeline);
+afterEach(unmountTimeline);
 
 // 无插槽走原版且没有锚点/文件探测；启用后双向切换复用原滚动节点、输入、附件和外部订阅。
 test("preserves the legacy fast path and the live composer while swapping only the body", async () => {
@@ -180,10 +79,13 @@ test("validates visible-result capability, quote ranges and readonly draft permi
   const node = prior.renderVisibleResult(turn.visibleResult);
   expect(isValidElement(node)).toBe(true);
   if (isValidElement(node)) expect(JSON.stringify(node.props)).not.toContain("OpenUrl");
+  const quote = () => container.querySelectorAll(`[data-slot="chat-composer-quote"]`);
   act(() => prior.actions.quoteVisibleText?.(turn.turnKey, { start: 0, end: 100 }));
-  expect(container.textContent).not.toContain("Answer 100");
+  act(() => prior.actions.quoteVisibleText?.(turn.turnKey, { start: 0, end: 8 }));
+  expect(quote()).toHaveLength(0);
   act(() => prior.actions.quoteVisibleText?.(turn.turnKey, { start: 0, end: 6 }));
-  expect(container.textContent).toContain("Answer");
+  expect(quote()).toHaveLength(1);
+  expect(quote()[0]?.querySelector(`[data-slot="chat-composer-quote-preview"]`)?.textContent).toBe("Answer");
   act(() => prior.actions.applySuggestedPrompt?.("draft only"));
   expect(textarea()?.value).toBe("draft only");
   expect(onSendPrompt).not.toHaveBeenCalled();
@@ -194,6 +96,20 @@ test("validates visible-result capability, quote ranges and readonly draft permi
   await act(async () => show({ renderTimeline: renderer, historyScopeKey: "epoch-3" }));
   act(() => prior.actions.applySuggestedPrompt?.("stale callback"));
   expect(textarea()?.value).not.toBe("stale callback");
+});
+
+// 用量只更新 CE 外壳；快照变化才重新发布替换正文。
+test("does not rerender the timeline for token-usage-only updates", async () => {
+  const renderTimeline = mock(renderer);
+  const props = { renderTimeline, tokenUsage: { inputTokens: 1 } };
+  await act(async () => show(props));
+  const calls = renderTimeline.mock.calls.length;
+  expect(calls).toBeGreaterThan(0);
+  await act(async () => show({ ...props, tokenUsage: { inputTokens: 2 } }));
+  expect(renderTimeline).toHaveBeenCalledTimes(calls);
+  await act(async () => show({ ...props, sessionState: { ...state, activeTurnId: "t", activeTurnStatus: "running" } }));
+  expect(renderTimeline.mock.calls.length).toBeGreaterThan(calls);
+  expect(context.turns[0]?.presentation.outcome).toBe("pending");
 });
 
 // 文件只在 CE 探测通过后发放，打开时重验；撤权与过期回调不打开路径。
@@ -232,7 +148,7 @@ test("isolates a synchronous renderer error and retires previously issued nodes"
   await act(async () =>
     show({
       renderTimeline: (next) => {
-        context = next;
+        captureTimeline(next);
         old = next.renderVisibleResult(next.turns[0]!.visibleResult);
         return "retained slot";
       },
@@ -298,7 +214,7 @@ test("restores nearby anchors, corrects delayed layout and cancels stale correct
   const renderRows =
     (rows: Array<[string, number]>): ChatTimelineRenderer =>
     (next) => {
-      context = next;
+      captureTimeline(next);
       return <ScrollProbe context={next} rows={rows} />;
     };
   await act(async () =>
@@ -328,6 +244,13 @@ test("restores nearby anchors, corrects delayed layout and cancels stale correct
     }),
   );
   expect(scroll.scrollTop).toBe(200);
+  const handle = context.scrollAnchor;
+  const used = handle.captureTurnAnchor();
+  expect(used?.turnKey).toContain('"b"');
+  handle.restoreTurnAnchor(used);
+  const fresh = handle.captureTurnAnchor();
+  handle.restoreTurnAnchor(fresh);
+  handle.restoreTurnAnchor(used);
   const neighbor = log()?.querySelector<HTMLElement>("[data-turn-id]");
   if (!neighbor) throw new Error("missing neighboring anchor");
   neighbor.getBoundingClientRect = () =>

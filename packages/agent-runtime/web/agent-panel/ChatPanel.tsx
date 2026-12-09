@@ -13,6 +13,7 @@
 // 包不得依赖 apps（`web-package-not-to-app`）：宿主保留的槽位/keep-alive 装配在
 // `apps/web/src/pages/agent-panel/ChatArea.tsx`，它经包出口 `@fenix/agent-runtime/web` 取本组件。
 
+import { isPublicError } from "@fenix/chat-channel";
 import { ACPMain } from "@fenix/ui-components/chat/shell/ACPMain";
 import { PublicErrorCard } from "@fenix/ui-components/chat/view/PublicErrorCard";
 import { UI_COMPONENTS_NS } from "@fenix/ui-components/i18n/namespace";
@@ -246,6 +247,31 @@ function ChatPanelView({
     );
   }
 
+  const historyRecoveryNotice = historyRecovery && (
+    <div className="pointer-events-none absolute inset-x-0 top-3 z-40 flex justify-center px-4">
+      <div
+        role="alert"
+        className="pointer-events-auto flex max-w-full flex-wrap items-center gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive shadow-sm"
+      >
+        <span>{t("historyRecoveryIncomplete", { count: historyRecovery.docs.length })}</span>
+        <button
+          type="button"
+          className="rounded border border-destructive/30 px-2 py-0.5 font-medium hover:bg-destructive/10 disabled:opacity-50"
+          disabled={historyRecoveryRetrying}
+          aria-busy={historyRecoveryRetrying}
+          onClick={retryHistoryRecovery}
+        >
+          {historyRecoveryRetrying ? t("historyRecoveryRetrying") : t("historyRecoveryRetry")}
+        </button>
+      </div>
+    </div>
+  );
+
+  // 未证明当前快照只阻止会话正文，已认证用户仍能恢复历史。
+  if (authState === "ready" && hostPorts.renderTimeline && !timelineSnapshotBound && historyRecovery) {
+    return <div className="relative h-full">{historyRecoveryNotice}</div>;
+  }
+
   // 错误状态（容器形态复用空态骨架那一串：卡片自带底色与描边，缺的是居中与撑满）
   if (!autoReconnecting && (connectionState === "error" || connectionState === "disconnected") && classifiedError) {
     return (
@@ -308,25 +334,7 @@ function ChatPanelView({
           />
         ))}
         {promptRecoveryNotice}
-        {historyRecovery && (
-          <div className="pointer-events-none absolute inset-x-0 top-3 z-40 flex justify-center px-4">
-            <div
-              role="alert"
-              className="pointer-events-auto flex max-w-full flex-wrap items-center gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive shadow-sm"
-            >
-              <span>{t("historyRecoveryIncomplete", { count: historyRecovery.docs.length })}</span>
-              <button
-                type="button"
-                className="rounded border border-destructive/30 px-2 py-0.5 font-medium hover:bg-destructive/10 disabled:opacity-50"
-                disabled={historyRecoveryRetrying}
-                aria-busy={historyRecoveryRetrying}
-                onClick={retryHistoryRecovery}
-              >
-                {historyRecoveryRetrying ? t("historyRecoveryRetrying") : t("historyRecoveryRetry")}
-              </button>
-            </div>
-          </div>
-        )}
+        {historyRecoveryNotice}
         {syncChat.history.hasLater && (
           <div className="pointer-events-none absolute inset-x-0 top-16 z-30 flex justify-center px-4">
             <div
@@ -387,6 +395,7 @@ function ChatPanelView({
           historyScopeKey={historyScopeKey}
           renderTimeline={timelineActive ? hostPorts.renderTimeline : undefined}
           timelineAccessScope={hostPorts.timelineAccessScope}
+          acceptTimelinePublicError={isPublicError}
           authorizeTimelineFile={hostPorts.authorizeTimelineFile}
           hasLaterHistory={syncChat.history.hasLater}
           partialAfterTurnIds={syncChat.projection.partialAfterTurnIds}

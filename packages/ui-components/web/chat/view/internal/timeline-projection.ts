@@ -1,4 +1,3 @@
-import errorMessages from "../../../i18n/locales/en/uiComponents.json";
 import { extractChangedFiles } from "../../lib/extract-changed-files";
 import type { ChatTimelineTurn, ChatVisibleResult, TurnPresentation } from "../../shell/chat-interface-types";
 import type { PublicErrorInfo, SessionStateSnapshot, StructuredMessage, ThreadEntry } from "../../types";
@@ -27,14 +26,14 @@ export function timelineEntryKey(scope: string, entry: ThreadEntry): string {
 }
 
 /** Public errors have a code and registered safe message, never exception/cause/detail fields. */
-export function copyTimelineError(error?: PublicErrorInfo | null): PublicErrorInfo | undefined {
-  if (!error || typeof error.type !== "string" || !/^err_[0-9a-f]{32}$/.test(error.id)) return;
-  const [domain, reason] = error.type.split(".");
-  const catalog: Record<string, Record<string, string>> = errorMessages.chat.components.publicError;
-  const group = domain && Object.hasOwn(catalog, domain) ? catalog[domain] : undefined;
-  const message = group && reason && Object.hasOwn(group, reason) ? group[reason] : undefined;
-  if (message !== error.message) return;
-  return Object.freeze({ type: error.type, id: error.id, message });
+export function copyTimelineError(
+  error: PublicErrorInfo | null | undefined,
+  accept?: (value: unknown) => boolean,
+): PublicErrorInfo | undefined {
+  if (!error || !accept) return;
+  const { type, id, message } = error;
+  const projection = { type, id, message };
+  return accept(projection) ? Object.freeze(projection) : undefined;
 }
 
 export interface TimelineFileCandidate {
@@ -98,6 +97,7 @@ interface TimelineProjectionInput {
   hasLater: boolean;
   historyReady: boolean;
   resolveFiles: boolean;
+  acceptPublicError?: (value: unknown) => boolean;
 }
 
 /** Projects only the CE window; outside evidence is limited to the known cut boundary. */
@@ -112,6 +112,7 @@ export function projectTimeline({
   hasLater,
   historyReady,
   resolveFiles,
+  acceptPublicError,
 }: TimelineProjectionInput) {
   const groups = new Map<string, ThreadEntry[]>();
   for (const entry of entries) {
@@ -146,7 +147,7 @@ export function projectTimeline({
       let text = "";
       for (const chunk of entry.chunks) if (chunk.type === "message") text += chunk.text;
       if (text) chunks.push({ ...visibleFragment(text, knownPaths), id: entry.id });
-      publicError = copyTimelineError(entry.error) ?? publicError;
+      publicError = copyTimelineError(entry.error, acceptPublicError) ?? publicError;
     }
     const visibleResult = Object.freeze({
       text: chunks

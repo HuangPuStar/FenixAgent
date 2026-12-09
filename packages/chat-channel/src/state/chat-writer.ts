@@ -622,6 +622,7 @@ export function upsertPendingQuestion(ydoc: Y.Doc, projection: QuestionProjectio
   if (pending.has(projection.questionId)) return;
   const map = new Y.Map<unknown>();
   map.set("questionId", projection.questionId);
+  if (projection.turnId !== undefined) map.set("turnId", projection.turnId);
   map.set("questions", projection.questions);
   map.set("description", projection.description ?? null);
   map.set("status", projection.status);

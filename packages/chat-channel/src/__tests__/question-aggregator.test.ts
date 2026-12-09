@@ -95,6 +95,7 @@ test("question_requested projects pendingQuestions with 120s expiresAt", () => {
   expect(pending.size).toBe(1);
   const question = pending.get("iqa_1")!;
   expect(question.get("status")).toBe("pending");
+  expect(question.get("turnId")).toBe("turn_1");
   expect(question.get("answer")).toBeNull();
   const expiresAt = new Date(question.get("expiresAt") as string).getTime();
   // 超时对齐 acp-link 的应答等待上限：expiresAt 落在 (now, now + DEFAULT_QUESTION_TIMEOUT_MS] 区间

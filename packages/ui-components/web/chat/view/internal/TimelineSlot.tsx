@@ -1,4 +1,4 @@
-import { Component, createContext, type ReactNode, useContext, useInsertionEffect, useMemo } from "react";
+import { Component, createContext, type ReactNode, useContext, useInsertionEffect, useMemo, useRef } from "react";
 import { type OpenUIActionHandler, OpenUIActionProvider } from "../../openui/action-context";
 import type {
   ChatTimelineRenderContext,
@@ -32,6 +32,7 @@ export interface TimelineSlotOptions {
   onSuggest?: (text: string) => void;
   authorizeFile?: TimelineFileAuthorizer;
   onOpenFile?: (environmentId: string, relativePath: string) => void;
+  acceptPublicError?: (value: unknown) => boolean;
   openUI: OpenUIActionHandler;
 }
 
@@ -59,11 +60,7 @@ const Publication = createContext<{
 
 function PublishedDefault({ ticket }: { ticket: symbol }) {
   const publication = useContext(Publication);
-  return publication?.ticket === ticket ? (
-    <div className="contents" data-ce-default-timeline="">
-      {publication.defaultBody}
-    </div>
-  ) : null;
+  return publication?.ticket === ticket ? publication.defaultBody : null;
 }
 
 function PublishedResult({ ticket, result }: { ticket: symbol; result: ChatVisibleResult }) {
@@ -148,6 +145,7 @@ export function TimelineSlot({ options, entries, defaultBody, ...presentation }:
     hasLaterHistory,
     historyReady,
     authorizeFile,
+    acceptPublicError,
     onOpenFile,
   } = options;
   const { hasEarlierHistory, earlierMessageCount, historyLoading } = presentation;
@@ -165,6 +163,7 @@ export function TimelineSlot({ options, entries, defaultBody, ...presentation }:
         hasLater: hasLaterHistory,
         historyReady,
         resolveFiles: canResolveFiles,
+        acceptPublicError,
       }),
     [
       entries,
@@ -177,6 +176,7 @@ export function TimelineSlot({ options, entries, defaultBody, ...presentation }:
       hasLaterHistory,
       historyReady,
       canResolveFiles,
+      acceptPublicError,
     ],
   );
   const files = useTimelineFiles(scope, projection.files, agentId, canResolveFiles ? authorizeFile : undefined);
@@ -186,20 +186,27 @@ export function TimelineSlot({ options, entries, defaultBody, ...presentation }:
     () => ({ scope, renderer, revoked: false, controller: null as AbortController | null }),
     [scope, renderer],
   );
-  const retire = () => {
-    lease.revoked = true;
-    lease.controller?.abort();
-    lease.controller = null;
-  };
+  const retire = useMemo(
+    () => () => {
+      lease.revoked = true;
+      const controller = lease.controller;
+      lease.controller = null;
+      controller?.abort();
+    },
+    [lease],
+  );
   useInsertionEffect(() => {
     lease.revoked = false;
     lease.controller = new AbortController();
+    return retire;
+  }, [lease, retire]);
+  const openFile = useRef(onOpenFile);
+  useInsertionEffect(() => {
+    openFile.current = onOpenFile;
     return () => {
-      lease.revoked = true;
-      lease.controller?.abort();
-      lease.controller = null;
+      openFile.current = undefined;
     };
-  }, [lease]);
+  }, [onOpenFile]);
   const turns = useMemo(() => withTimelineFiles(projection.turns, grants), [projection.turns, grants]);
   const scroll = useTimelineScroll(scope, readonly);
   // Separate scroll lifetime from streamed data: already scheduled corrections survive token updates.
@@ -281,7 +288,7 @@ export function TimelineSlot({ options, entries, defaultBody, ...presentation }:
     replayState: snapshot?.replayState ?? null,
     timelineEmpty: snapshot?.timelineEmpty ?? null,
     connectionState: options.connectionState,
-    sessionError: copyTimelineError(snapshot?.agentPublicError) ?? null,
+    sessionError: copyTimelineError(snapshot?.agentPublicError, acceptPublicError) ?? null,
     pendingUserActionTurnIds: pendingTurns,
     hasUnattributedPendingUserAction: snapshot?.hasUnattributedPendingUserAction ?? false,
     hasEarlierHistory,
@@ -321,11 +328,11 @@ export function TimelineSlot({ options, entries, defaultBody, ...presentation }:
           ? (fileId: string) => {
               const grant = grants.find((file) => file.fileId === fileId);
               const signal = lease.controller?.signal;
-              if (!grant || !signal || !files.isCurrent(fileId)) return;
+              if (!grant || !signal || !files.isCurrent(grant)) return;
               void verifyTimelineFile(authorizeFile, agentId, grant.path, signal).then((allowed) => {
-                if (signal.aborted || lease.controller?.signal !== signal || !files.isCurrent(fileId)) return;
-                if (allowed) onOpenFile(agentId, grant.path);
-                else files.revoke(fileId);
+                if (signal.aborted || lease.controller?.signal !== signal || !files.isCurrent(grant)) return;
+                if (allowed) openFile.current?.(agentId, grant.path);
+                else files.revoke(grant);
               });
             }
           : undefined,

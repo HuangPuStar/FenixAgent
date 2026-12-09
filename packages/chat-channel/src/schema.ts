@@ -192,6 +192,8 @@ export interface QuestionItemProjection {
  */
 export interface QuestionProjection {
   questionId: string;
+  /** 历史快照可能没有轮次归属，读取时不得猜测。 */
+  turnId?: string;
   status: QuestionStatus;
   questions: QuestionItemProjection[];
   description: string | null;

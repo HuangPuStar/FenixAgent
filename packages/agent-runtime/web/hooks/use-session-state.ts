@@ -122,9 +122,11 @@ function computeMetaSnapshot(ydoc: Y.Doc): SessionMetaSnapshot {
       if (question.get("status") !== "pending") continue;
       const expiresAt = question.get("expiresAt") as string | undefined;
       if (expiresAt && new Date(expiresAt).getTime() <= now) continue;
-      noteWaiting(question.get("turnId"));
+      const turnId = question.get("turnId");
+      noteWaiting(turnId);
       pendingQuestions.set(questionId, {
         questionId,
+        ...(typeof turnId === "string" && turnId ? { turnId } : {}),
         status: "pending",
         questions: (question.get("questions") as QuestionProjection["questions"]) ?? [],
         description: (question.get("description") as string | null | undefined) ?? null,

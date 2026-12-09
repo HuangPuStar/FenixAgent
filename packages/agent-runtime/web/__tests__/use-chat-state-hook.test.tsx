@@ -230,6 +230,7 @@ describe("useSessionState hook 生命周期", () => {
       // 待应答（保留）：pending + 未过期
       upsertPendingQuestion(doc, {
         questionId: "iqa_active",
+        turnId: "turn-waiting",
         status: "pending",
         questions: [
           {
@@ -258,6 +259,7 @@ describe("useSessionState hook 生命周期", () => {
       // 过期（剔除）：pending 但 expiresAt 已过（前端本地剔除兜底，与后端定时器同刻失效）
       upsertPendingQuestion(doc, {
         questionId: "iqa_stale",
+        turnId: "turn-stale",
         status: "pending",
         questions: [],
         description: null,
@@ -272,6 +274,8 @@ describe("useSessionState hook 生命周期", () => {
 
     const pending = harness.latest.value?.pendingQuestions;
     expect(pending?.size).toBe(1);
+    expect(harness.latest.value?.pendingUserActionTurnIds).toEqual(["turn-waiting"]);
+    expect(harness.latest.value?.hasUnattributedPendingUserAction).toBe(false);
     expect(pending?.get("iqa_active")?.questions[0]?.options).toEqual([
       { label: "production", description: "Prod" },
       { label: "staging", description: null },

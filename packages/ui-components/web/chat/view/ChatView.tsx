@@ -1,7 +1,9 @@
 import "./ChatView.css";
 
-import React, { useCallback, useMemo } from "react";
+import React, { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
+import { useStickToBottomContext } from "use-stick-to-bottom";
 import { UI_COMPONENTS_NS } from "../../i18n/namespace";
 import { Spinner } from "../../ui/spinner";
 import { buildChatRenderBlocks } from "../lib/chat-render-layout";
@@ -23,6 +25,33 @@ import { timelineEntryKey } from "./internal/timeline-projection";
 // 统一聊天视图 — Anthropic 编辑式排版
 // 无气泡间距，用垂直 rhythm 区分消息块
 // =============================================================================
+
+/** Keep classic-only actions mounted with their actual classic targets. */
+function ClassicTimelineBody({
+  children,
+  entries,
+  sessionId,
+  onQuote,
+}: {
+  children: ReactNode;
+  entries: Extract<ThreadEntry, { type: "user_message" }>[];
+  sessionId?: string;
+  onQuote?: (text: string, sessionId?: string) => void;
+}) {
+  const body = useRef<HTMLDivElement>(null);
+  const { scrollRef } = useStickToBottomContext();
+  const [overlay, setOverlay] = useState<HTMLElement | null>(null);
+  useEffect(() => {
+    setOverlay(scrollRef.current?.parentElement ?? null);
+  }, [scrollRef]);
+  return (
+    <div className="contents" data-ce-default-timeline="" ref={body}>
+      {children}
+      {overlay && createPortal(<PromptJumpRail entries={entries} targetRoot={body} />, overlay)}
+      <ChatSelectionAction contextScope={sessionId} onQuote={onQuote} selectionRoot={body} />
+    </div>
+  );
+}
 
 interface ChatViewProps {
   entries: ThreadEntry[];
@@ -206,7 +235,7 @@ export const ChatView = React.memo(
     return (
       <SubAgentToolCallGroupContext.Provider value={renderSubAgentToolGroup}>
         <Conversation className="min-h-0 flex-1">
-          <PromptJumpRail entries={userEntries} />
+          {!timeline && <PromptJumpRail entries={userEntries} />}
           <ConversationContent
             // 源 `.chat-conversation-content` 的声明；`sm:` 级重复是为了压过 `ConversationContent`
             // 自带的 `sm:py-12`（变体工具类在样式表里晚于基础工具类，仅写基础 `pt/pb` 会被它顶掉）。
@@ -218,7 +247,11 @@ export const ChatView = React.memo(
                 key={JSON.stringify([timeline.scope, timeline.readonly])}
                 options={timeline}
                 entries={visibleEntries}
-                defaultBody={renderDefaultBody()}
+                defaultBody={
+                  <ClassicTimelineBody entries={userEntries} sessionId={sessionId} onQuote={onQuote}>
+                    {renderDefaultBody()}
+                  </ClassicTimelineBody>
+                }
                 emptyTitle={finalEmptyTitle}
                 emptyDescription={finalEmptyDescription}
                 hasEarlierHistory={showEarlier}
@@ -231,7 +264,7 @@ export const ChatView = React.memo(
             )}
             <ConversationScrollButtons hasUserMessages={hasUserMessages} />
           </ConversationContent>
-          <ChatSelectionAction contextScope={sessionId} onQuote={onQuote} />
+          {!timeline && <ChatSelectionAction contextScope={sessionId} onQuote={onQuote} />}
         </Conversation>
       </SubAgentToolCallGroupContext.Provider>
     );

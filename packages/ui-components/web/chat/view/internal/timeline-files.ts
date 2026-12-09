@@ -1,4 +1,4 @@
-import { useEffect, useInsertionEffect, useMemo, useState } from "react";
+import { useInsertionEffect, useMemo, useSyncExternalStore } from "react";
 import type { ChatTimelineTurn, TimelineFileAuthorizer } from "../../shell/chat-interface-types";
 import type { TimelineFileCandidate } from "./timeline-projection";
 
@@ -7,23 +7,108 @@ interface Grant extends TimelineFileCandidate {
 }
 
 const NO_GRANTS: readonly Grant[] = [];
+const MAX_PROBES = 4;
+const PROBE_TIMEOUT_MS = 5_000;
+const candidateId = ({ turnKey, path }: TimelineFileCandidate) => JSON.stringify([turnKey, path]);
 
-/** Probe the same CE file-read endpoint that will check the eventual preview, without fetching file bytes. */
+/** A deadline denies authorization even if the host ignores cancellation and returns true later. */
 export async function verifyTimelineFile(
   authorize: TimelineFileAuthorizer,
   environmentId: string,
   path: string,
   signal: AbortSignal,
-) {
+): Promise<boolean> {
+  if (signal.aborted) return false;
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  const timer = setTimeout(abort, PROBE_TIMEOUT_MS);
+  signal.addEventListener("abort", abort, { once: true });
+  const cancelled = new Promise<false>((resolve) => {
+    controller.signal.addEventListener("abort", () => resolve(false), { once: true });
+  });
   try {
-    return (await authorize(environmentId, path, signal)) === true && !signal.aborted;
+    const proof = Promise.resolve(authorize(environmentId, path, controller.signal));
+    return (await Promise.race([proof, cancelled])) === true && !controller.signal.aborted;
   } catch {
-    if (!signal.aborted) console.warn("Chat timeline file: authorization-probe-failed");
+    if (!controller.signal.aborted) console.warn("Chat timeline file: authorization-probe-failed");
     return false;
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", abort);
   }
 }
 
-/** Scope file IDs to a specific authorized window and bound concurrent reads. */
+interface Probe {
+  candidate: TimelineFileCandidate;
+  controller?: AbortController;
+  settled?: boolean;
+  grant?: Grant;
+}
+
+function createFileWindow(environmentId?: string, authorize?: TimelineFileAuthorizer) {
+  let probes = new Map<string, Probe>();
+  const cancelled = new Set<AbortController>();
+  const listeners = new Set<() => void>();
+  let snapshot = NO_GRANTS;
+  let running = 0;
+  const publish = () => {
+    const next = [...probes.values()].flatMap((probe) => (probe.grant ? [probe.grant] : []));
+    if (snapshot.length === next.length && snapshot.every((grant, index) => grant === next[index])) return;
+    snapshot = next;
+    for (const listener of listeners) listener();
+  };
+  function pump() {
+    for (const controller of cancelled) controller.abort();
+    cancelled.clear();
+    publish();
+    if (!authorize || !environmentId || running >= MAX_PROBES) return;
+    for (const [key, probe] of probes) {
+      if (running >= MAX_PROBES) break;
+      if (probe.controller || probe.settled) continue;
+      const controller = new AbortController();
+      probe.controller = controller;
+      running++;
+      void verifyTimelineFile(authorize, environmentId, probe.candidate.path, controller.signal).then((allowed) => {
+        running--;
+        probe.controller = undefined;
+        probe.settled = true;
+        if (allowed && probes.get(key) === probe) probe.grant = { ...probe.candidate, fileId: crypto.randomUUID() };
+        pump();
+      });
+    }
+  }
+  return {
+    replace(candidates: readonly TimelineFileCandidate[]) {
+      const next = new Map<string, Probe>();
+      for (const candidate of candidates) {
+        const key = candidateId(candidate);
+        next.set(key, probes.get(key) ?? next.get(key) ?? { candidate });
+      }
+      for (const [key, probe] of probes) {
+        if (!next.has(key) && probe.controller) cancelled.add(probe.controller);
+      }
+      // Revoke before any layout cleanup can invoke an old action; abort/listeners run after commit.
+      probes = next;
+    },
+    pump,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    snapshot: () => snapshot,
+    isCurrent: (grant: Grant) => probes.get(candidateId(grant))?.grant === grant,
+    revoke(grant: Grant) {
+      const probe = probes.get(candidateId(grant));
+      if (probe?.grant !== grant) return;
+      probe.grant = undefined;
+      publish();
+    },
+  };
+}
+
+/** Keep grants per candidate within one authorization scope and publish each independent proof. */
 export function useTimelineFiles(
   scope: string,
   candidates: readonly TimelineFileCandidate[],
@@ -31,53 +116,27 @@ export function useTimelineFiles(
   authorize?: TimelineFileAuthorizer,
 ) {
   const candidateKey = JSON.stringify(candidates);
-  const request = useMemo(
-    () => ({ scope, environmentId, authorize, candidateKey, active: false, denied: new Set<string>() }),
-    [scope, environmentId, authorize, candidateKey],
-  );
-  const [resolved, setResolved] = useState<{ request: typeof request; grants: readonly Grant[] }>();
-  useInsertionEffect(() => {
-    request.active = true;
-    return () => {
-      request.active = false;
-    };
-  }, [request]);
-  useEffect(() => {
-    if (!request.authorize || !request.environmentId || request.candidateKey === "[]") return;
-    const authorizeFile = request.authorize;
-    const id = request.environmentId;
-    const controller = new AbortController();
-    const items = JSON.parse(request.candidateKey) as TimelineFileCandidate[];
-    void (async () => {
-      const grants: Grant[] = [];
-      for (const [index] of items.entries()) {
-        if (index % 4 !== 0 || controller.signal.aborted) continue;
-        const batch = items.slice(index, index + 4);
-        const allowed = await Promise.all(
-          batch.map(({ path }) => verifyTimelineFile(authorizeFile, id, path, controller.signal)),
-        );
-        for (const [batchIndex, item] of batch.entries()) {
-          if (allowed[batchIndex]) grants.push({ turnKey: item.turnKey, path: item.path, fileId: crypto.randomUUID() });
-        }
-      }
-      if (!controller.signal.aborted) setResolved({ request, grants });
-    })();
-    return () => controller.abort();
-  }, [request]);
-  const grants = resolved?.request === request ? resolved.grants : NO_GRANTS;
-  return {
-    grants,
-    isCurrent: (fileId: string) => request.active && !request.denied.has(fileId),
-    revoke: (fileId: string) => {
-      if (!request.active) return;
-      request.denied.add(fileId);
-      setResolved((current) =>
-        current?.request === request
-          ? { request, grants: current.grants.filter((grant) => grant.fileId !== fileId) }
-          : current,
-      );
+  const items = useMemo(() => JSON.parse(candidateKey) as TimelineFileCandidate[], [candidateKey]);
+  const authority = useMemo(() => ({ scope, environmentId, authorize }), [scope, environmentId, authorize]);
+  const window = useMemo(() => createFileWindow(authority.environmentId, authority.authorize), [authority]);
+  useInsertionEffect(
+    () => () => {
+      window.replace([]);
+      queueMicrotask(window.pump);
     },
-  };
+    [window],
+  );
+  useInsertionEffect(() => {
+    window.replace(items);
+    queueMicrotask(window.pump);
+  }, [window, items]);
+  const snapshot = useSyncExternalStore(window.subscribe, window.snapshot, () => NO_GRANTS);
+  const grants = useMemo(() => {
+    if (!snapshot.length) return NO_GRANTS;
+    const current = new Set(items.map(candidateId));
+    return snapshot.filter((grant) => current.has(candidateId(grant)) && window.isCurrent(grant));
+  }, [items, snapshot, window]);
+  return { grants, isCurrent: window.isCurrent, revoke: window.revoke };
 }
 
 /** Drop locators before data crosses into the renderer. */

@@ -425,6 +425,7 @@ function applyQuestionRequested(pair: DocPair, event: NormalizedEvent): ApplyRes
   // cancelled / interrupted / failed 则表示 Agent 确已不能消费答案，仍须拒绝；没有
   // active turn 同样拒绝，避免孤立的旧帧在当前会话创建无归属问题。
   if (
+    !active.turnId ||
     !active.turnStatus ||
     active.turnStatus === "cancelling" ||
     active.turnStatus === "cancelled" ||
@@ -439,6 +440,7 @@ function applyQuestionRequested(pair: DocPair, event: NormalizedEvent): ApplyRes
 
   upsertPendingQuestion(pair.session, {
     questionId,
+    turnId: active.turnId,
     status: "pending",
     questions: extractQuestionItems(event.update.questions),
     description: typeof event.update.description === "string" ? event.update.description : null,

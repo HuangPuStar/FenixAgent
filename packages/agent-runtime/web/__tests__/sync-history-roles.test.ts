@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import type { StructuredMessage } from "@fenix/chat-channel";
 import { Conversation } from "@fenix/ui-components/chat/primitives/conversation";
 import { PromptJumpRail } from "@fenix/ui-components/chat/view/chat-navigation-aids";
@@ -8,6 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { I18nextProvider } from "react-i18next";
 import * as Y from "yjs";
 import { createSyncMessageMerger } from "../hooks/sync-chat-messages";
+import { createSyncContentSubscription } from "../yjs/sync-content-subscription";
 import { createSyncContentProjectionHub } from "../yjs/sync-doc-hub";
 
 interface HistoryPart {
@@ -160,5 +161,74 @@ test("无角色实时记录保持既有角色契约", () => {
   } finally {
     hub.dispose();
     doc.destroy();
+  }
+});
+
+// 两个相邻块同时释放，一次补页的第二块超时：先返回的块仍证明本轮不完整。
+test("retains adjacent turn evidence until every continuation block returns", () => {
+  const ids = Array.from({ length: 10 }, (_, index) => `sync/content/g/${index}/block`);
+  const retainedDocs = new Set<string>();
+  const subscribed: string[][] = [];
+  const hub = createSyncContentProjectionHub({ onProjection: () => {} });
+  const timeouts: Array<() => void> = [];
+  const realTimeout = globalThis.setTimeout;
+  const timeout = spyOn(globalThis, "setTimeout").mockImplementation(((callback: () => void, delay?: number) => {
+    if (delay === 5_000) {
+      timeouts.push(callback);
+      return 0;
+    }
+    return realTimeout(callback, delay);
+  }) as typeof setTimeout);
+  const subscription = createSyncContentSubscription({
+    retainedDocs,
+    initialBlocks: 3,
+    maxRetainedBlocks: 5,
+    hydration: { addPending: () => {}, extendInitial: () => {} },
+    subscribe: (batch) => {
+      subscribed.push([...batch]);
+      return true;
+    },
+    retainDoc: () => {},
+    releaseDoc: (id, predecessor) => {
+      hub.release(id, predecessor);
+    },
+    onSubscribed: () => {},
+    onHistoryState: () => {},
+    hiddenMessageCount: () => 0,
+    growProjectionWindow: () => {},
+    fail: (code) => {
+      throw new Error(code);
+    },
+  });
+  const deliver = (id: string) => {
+    const block = ids.indexOf(id);
+    const turn = block >= 6 && block <= 8 ? "continued" : `turn-${block}`;
+    const doc = contentDoc([{ entryId: `${turn}:assistant`, role: "assistant", text: `segment ${block}` }]);
+    expect(hub.applyUpdate({ docId: id, generation: "g", payload: Y.encodeStateAsUpdate(doc) })).toBe(true);
+    doc.destroy();
+    subscription.noteBase(id);
+  };
+  try {
+    subscription.applyDirectory(ids, true);
+    subscribed.at(-1)!.forEach(deliver);
+    expect(subscription.loadEarlier(ids)).toBe(true);
+    expect(retainedDocs.has(ids[7]!)).toBe(false);
+    expect(retainedDocs.has(ids[8]!)).toBe(false);
+    subscribed.at(-1)!.forEach(deliver);
+    expect(hub.snapshot().partialAfterTurnIds).toEqual(["continued"]);
+    expect(subscription.loadLater(ids)).toBe(true);
+    expect(subscribed.at(-1)).toEqual([ids[7], ids[8]]);
+    deliver(ids[7]!);
+    timeouts.at(-1)!();
+    expect(hub.snapshot().partialAfterTurnIds).toEqual(["continued"]);
+    expect(hub.snapshot().messages.some(({ id }) => id === "turn-9:assistant")).toBe(true);
+    expect(subscription.loadLater(ids)).toBe(true);
+    expect(subscribed.at(-1)).toEqual([ids[8]]);
+    deliver(ids[8]!);
+    expect(hub.snapshot().partialAfterTurnIds).toBeUndefined();
+  } finally {
+    timeout.mockRestore();
+    subscription.reset();
+    hub.dispose();
   }
 });
