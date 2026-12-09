@@ -6,6 +6,56 @@ import type { StructuredMessage } from "@fenix/chat-channel";
 export type AssistantMessage = Extract<StructuredMessage, { type: "assistant_message" }>;
 export type AssistantChunk = AssistantMessage["chunks"][number];
 
+export type SyncTextEntry = Extract<StructuredMessage, { type: "assistant_message" | "user_message" }>;
+
+/** Copy turn evidence across only an exact, role-matched source identity; legacy owns conflicting facts. */
+export function retainExactTurnFacts<T extends SyncTextEntry>(
+  chosen: T,
+  legacy: SyncTextEntry,
+  sync: SyncTextEntry,
+): T {
+  if (!legacy.sourceEntryId || legacy.sourceEntryId !== sync.sourceEntryId || legacy.type !== sync.type) return chosen;
+  const turnId = legacy.turnId ?? sync.turnId;
+  const entryStatus = legacy.entryStatus ?? sync.entryStatus;
+  if (chosen.turnId === turnId && chosen.entryStatus === entryStatus && chosen.sourceEntryId === legacy.sourceEntryId)
+    return chosen;
+  return { ...chosen, sourceEntryId: legacy.sourceEntryId, turnId, entryStatus };
+}
+
+function sourceIdentity(message: StructuredMessage): string | undefined {
+  if (message.type !== "user_message" && message.type !== "assistant_message") return;
+  return message.sourceEntryId ? `${message.type}\u0000${message.sourceEntryId}` : undefined;
+}
+
+/** Retained presentation entries can reuse exact turn evidence even when they have no alignable text. */
+export function bindProvenSourceTurns(
+  legacy: readonly StructuredMessage[],
+  sync: readonly StructuredMessage[],
+  previous: readonly StructuredMessage[],
+): readonly StructuredMessage[] {
+  const needsProof = legacy.some(
+    (entry) =>
+      (entry.type === "user_message" || entry.type === "assistant_message") && !entry.turnId && entry.sourceEntryId,
+  );
+  if (!needsProof) return legacy;
+  const bySource = new Map<string, string | null>();
+  for (const list of [sync, previous]) {
+    for (const entry of list) {
+      if ((entry.type !== "user_message" && entry.type !== "assistant_message") || !entry.turnId) continue;
+      const source = sourceIdentity(entry);
+      if (!source) continue;
+      const known = bySource.get(source);
+      bySource.set(source, known === undefined || known === entry.turnId ? entry.turnId : null);
+    }
+  }
+  return legacy.map((entry) => {
+    if ((entry.type !== "user_message" && entry.type !== "assistant_message") || entry.turnId) return entry;
+    const source = sourceIdentity(entry);
+    const turnId = source ? bySource.get(source) : undefined;
+    return turnId ? { ...entry, turnId } : entry;
+  });
+}
+
 /** 旧投影的一个助手文本段：`index` 是 legacy 数组下标，`ordinal` 是 `entryId#N` 的 N。 */
 export interface EntrySegment {
   readonly message: AssistantMessage;

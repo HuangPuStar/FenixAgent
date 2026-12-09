@@ -16,10 +16,10 @@ import { createSyncContentSubscription, type SyncContentSubscription } from "./s
 import { createSyncContentTap, noteProcessedAck } from "./sync-content-tap";
 import {
   createSyncContentProjectionHub,
-  parseContentDocId,
   SYNC_PROJECTION_MESSAGE_STEP,
   type SyncContentProjectionHub,
 } from "./sync-doc-hub";
+import { parseContentDocId } from "./sync-doc-parse";
 import { createSyncFrameRouter } from "./sync-frame-router";
 import { createSyncHydrationTracker } from "./sync-hydration-tracker";
 import {
@@ -131,7 +131,7 @@ export function createSyncChatSession(options: SyncChatSessionOptions): SyncChat
     retainedDocs.clear();
     seenDeliveries.clear();
   }
-  function releaseSharedDoc(docId: string): void {
+  function releaseSharedDoc(docId: string, precedingDocId?: string): void {
     // 先释放协议侧的 retain 计数，再销毁只读投影镜像；两步都允许对已释放条目幂等。
     retainedDocs.delete(docId);
     try {
@@ -139,7 +139,7 @@ export function createSyncChatSession(options: SyncChatSessionOptions): SyncChat
     } catch {
       // 连接拆除期间可能已释放，忽略。
     }
-    projectionHub.release(docId);
+    projectionHub.release(docId, precedingDocId);
     if (state.subscribedDocIds.includes(docId)) {
       setState({
         subscribedDocIds: Object.freeze(state.subscribedDocIds.filter((item) => item !== docId)),
@@ -191,8 +191,8 @@ export function createSyncChatSession(options: SyncChatSessionOptions): SyncChat
     hydration,
     subscribe: sendSubscribe,
     retainDoc: retainSharedDoc,
-    releaseDoc: (docId) => {
-      releaseSharedDoc(docId);
+    releaseDoc: (docId, precedingDocId) => {
+      releaseSharedDoc(docId, precedingDocId);
       // 内容块被窗口淘汰后，包含它的页镜像若已无驻留块也应同步释放。
       frameRouter.prunePageMirrors();
     },

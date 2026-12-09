@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { initializeHappyDomWindow } from "@fenix/ui-components/testing";
 import { Window } from "happy-dom";
 import { createInstance } from "i18next";
-import { act, isValidElement, type ReactNode } from "react";
+import { act, isValidElement, type ReactNode, useLayoutEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import { useStickToBottomContext } from "use-stick-to-bottom";
@@ -372,5 +372,116 @@ test("keeps OpenUI actions readonly in expansion but live in the authorized orig
     expect(onSendPrompt).not.toHaveBeenCalled();
   } finally {
     open.mockRestore();
+  }
+});
+
+// 同一会话复验拒绝后应撤回原授权文件。
+test("denied recheck withdraws the mounted renderer's file grant", async () => {
+  let allowed = true;
+  const authorize = mock(async () => allowed);
+  const open = mock((_env: string, _path: string) => {});
+  await act(async () =>
+    show({ renderTimeline: renderer, authorizeTimelineFile: authorize, onOpenWorkspaceFile: open }),
+  );
+  const fileId = context.turns[0]!.changedFiles[0]!.fileId;
+  allowed = false;
+  await act(async () => context.actions.openWorkspaceFile?.(fileId));
+  expect(open).toHaveBeenCalledTimes(0);
+  expect(authorize).toHaveBeenCalledTimes(2);
+  expect(context.turns[0]!.changedFiles).toEqual([]);
+});
+
+// 同一渲染器故障回退后，旧回调不能修改原版草稿。
+test("same-renderer fallback closes its previous publication", async () => {
+  let shouldThrow = false;
+  const stable: ChatTimelineRenderer = (next) => {
+    if (shouldThrow) throw new Error("fixture failure");
+    return renderer(next);
+  };
+  await act(async () => show({ renderTimeline: stable }));
+  const issued = context;
+  shouldThrow = true;
+  const error = spyOn(console, "error").mockImplementation(nop);
+  try {
+    await act(async () => show({ renderTimeline: stable, connectionState: "connected" }));
+    expect(log()?.textContent).toContain("Visible question");
+    act(() => issued.actions.applySuggestedPrompt?.("draft should be revoked"));
+    expect(textarea()?.value).not.toBe("draft should be revoked");
+  } finally {
+    error.mockRestore();
+  }
+});
+
+// 无关的流式文本变化不得撤销仍有授权的文件打开。
+test("a same-scope streamed token must not cancel authorized file opening", async () => {
+  let pending: ((value: boolean) => void) | undefined;
+  let recheckSignal: AbortSignal | undefined;
+  let requests = 0;
+  const authorize = mock(async (_env: string, _relativePath: string, signal: AbortSignal) => {
+    if (++requests === 1) return true;
+    recheckSignal = signal;
+    return new Promise<boolean>((resolve) => {
+      pending = resolve;
+    });
+  });
+  const open = mock((_env: string, _relativePath: string) => {});
+  const props = { renderTimeline: renderer, authorizeTimelineFile: authorize, onOpenWorkspaceFile: open };
+  await act(async () => show(props));
+  const fileId = context.turns[0]!.changedFiles[0]!.fileId;
+  act(() => context.actions.openWorkspaceFile?.(fileId));
+  expect(recheckSignal?.aborted).toBe(false);
+  await act(async () =>
+    show({
+      ...props,
+      sessionState: { ...state, loading: { kind: "thinking", since: 2 } },
+      projectEntries: () => [
+        entries[0]!,
+        { type: "assistant_message", id: "a", turnId: "t", chunks: [{ type: "message", text: "one more token" }] },
+        fileEntry,
+      ],
+    }),
+  );
+  expect(context.turns[0]!.changedFiles[0]!.fileId).toBe(fileId);
+  await act(async () => {
+    pending?.(true);
+  });
+  expect(open).toHaveBeenCalledWith("env_timeline", "user/note.txt");
+});
+
+// 真实挂载槽从 CE 分页的后沿证明中读取 partialAfter，而不是宿主自己猜。
+test("publishes a proved right boundary through ChatInterface", async () => {
+  await act(async () => show({ renderTimeline: renderer, hasLaterHistory: true, partialAfterTurnIds: ["t"] }));
+  expect(context.turns[0]?.partialAfter).toBe(true);
+  expect(context.turns[0]?.presentation.completeness).toBe("partial");
+  await act(async () => show({ renderTimeline: renderer, hasLaterHistory: false, partialAfterTurnIds: ["t"] }));
+  expect(context.turns[0]?.partialAfter).toBeUndefined();
+});
+
+// React 提交故障 fallback 前，旧子树的 layout cleanup 也不能写入草稿。
+test("fallback rejects action from retiring child layout cleanup", async () => {
+  let shouldThrow = false;
+  function Body({ previous }: { previous: ChatTimelineRenderContext }) {
+    useLayoutEffect(
+      () => () => {
+        previous.actions.applySuggestedPrompt?.("fixture layout cleanup draft");
+      },
+      [previous],
+    );
+    return <p>custom</p>;
+  }
+  const stable: ChatTimelineRenderer = (next) => {
+    if (shouldThrow) throw new Error("fixture render failure");
+    return <Body previous={next} />;
+  };
+  await act(async () => show({ renderTimeline: stable }));
+  expect(textarea()?.value).toBe("");
+  shouldThrow = true;
+  const error = spyOn(console, "error").mockImplementation(nop);
+  try {
+    await act(async () => show({ renderTimeline: stable, connectionState: "connected" }));
+    expect(log()?.textContent).toContain("Visible question");
+    expect(textarea()?.value).not.toBe("fixture layout cleanup draft");
+  } finally {
+    error.mockRestore();
   }
 });

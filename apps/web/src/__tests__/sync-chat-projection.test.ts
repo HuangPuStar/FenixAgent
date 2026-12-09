@@ -6,13 +6,20 @@
 // 这里直接构造等价 Y.Doc 字节，不经过后端，也不改旧 Chat Doc。
 
 import { describe, expect, test } from "bun:test";
+import { createPublicError, ensureEntry, initChatDocStructure } from "@fenix/chat-channel";
+import {
+  chatDocEntriesToStructuredMessages,
+  structuredToThreadEntries,
+} from "@fenix/web-runtime/chat/structured-to-thread";
 import * as Y from "yjs";
+import { createSyncMessageMerger } from "../../../../packages/agent-runtime/web/hooks/sync-chat-messages";
 import {
   createSyncContentProjectionHub,
   emptySyncChatProjection,
-  parseContentDocId,
   type SyncChatProjection,
 } from "../../../../packages/agent-runtime/web/yjs/sync-doc-hub";
+import { parseContentDocId } from "../../../../packages/agent-runtime/web/yjs/sync-doc-parse";
+import { projectTimeline } from "../../../../packages/ui-components/web/chat/view/internal/timeline-projection";
 
 const GENERATION = "gen_projection01";
 
@@ -132,6 +139,7 @@ describe("sync content Doc 只读投影", () => {
         id: "turn_1:assistant",
         entryBaseId: "turn_1:assistant",
         sourceEntryId: "turn_1:assistant",
+        turnId: "turn_1",
         entryBoundaryOrdinal: 0,
         entryBoundaryToolId: null,
         entryBoundaryCount: 0,
@@ -153,7 +161,15 @@ describe("sync content Doc 只读投影", () => {
     });
     await flushProjection();
     expect(latest().messages).toEqual([
-      { type: "user_message", id: "turn_1:user", sourceEntryId: "turn_1:user", content: "hi", seq: 0, ts: 0 },
+      {
+        type: "user_message",
+        id: "turn_1:user",
+        sourceEntryId: "turn_1:user",
+        turnId: "turn_1",
+        content: "hi",
+        seq: 0,
+        ts: 0,
+      },
     ]);
   });
 
@@ -184,6 +200,7 @@ describe("sync content Doc 只读投影", () => {
         id: "turn_2:assistant",
         entryBaseId: "turn_2:assistant",
         sourceEntryId: "turn_2:assistant",
+        turnId: "turn_2",
         entryBoundaryOrdinal: 0,
         entryBoundaryToolId: null,
         entryBoundaryCount: 0,
@@ -361,4 +378,123 @@ describe("sync content Doc 只读投影", () => {
     expect(grown.messages).toHaveLength(700);
     expect(grown.hiddenMessageCount).toBe(0);
   });
+});
+
+// 只在已知相邻片的同轮证据成立时保留后沿，不保留被逐出的正文。
+test("已知后沿在逐出和补页之间稳定", () => {
+  const { hub } = createHub();
+  const left = contentDocId(1);
+  const right = contentDocId(2);
+  const part = (id: string, block: number, text: string) =>
+    contentDocUpdate([{ entryId: id, kind: "text", payload: text }], block);
+  hub.applyUpdate({ docId: left, generation: GENERATION, payload: part("turn_cut:user", 1, "question") });
+  hub.applyUpdate({ docId: right, generation: GENERATION, payload: part("turn_cut:assistant", 2, "answer") });
+  expect(hub.snapshot().messages.map((entry) => ("turnId" in entry ? entry.turnId : null))).toEqual([
+    "turn_cut",
+    "turn_cut",
+  ]);
+  expect(hub.release(right, left)).toBe(true);
+  expect(hub.snapshot().partialAfterTurnIds).toEqual(["turn_cut"]);
+  expect(hub.snapshot().messages).toHaveLength(1);
+  hub.applyUpdate({ docId: right, generation: GENERATION, payload: part("turn_cut:assistant", 2, "answer") });
+  expect(hub.snapshot().partialAfterTurnIds).toBeUndefined();
+  expect(hub.snapshot().messages).toHaveLength(2);
+  hub.dispose();
+});
+
+// 同源长正文和附加非文本择优不得更换回合身份。
+test("preferred legacy text must not erase already proved sync identity", () => {
+  const { hub } = createHub();
+  try {
+    hub.applyUpdate({
+      docId: contentDocId(1),
+      generation: GENERATION,
+      payload: contentDocUpdate(
+        [
+          { entryId: "turn_join:user", entryOrder: 1, kind: "text", payload: "Question" },
+          { entryId: "turn_join:assistant", entryOrder: 2, kind: "text", payload: "Answer" },
+        ],
+        1,
+      ),
+    });
+    const sync = hub.snapshot().messages;
+    const project = (messages: typeof sync) =>
+      projectTimeline({
+        entries: structuredToThreadEntries(messages),
+        scope: "fixture",
+        hasEarlier: false,
+        hasLater: false,
+        historyReady: true,
+        resolveFiles: false,
+      }).turns;
+    const merge = createSyncMessageMerger();
+    const before = project(merge([], sync));
+    expect(before).toHaveLength(1);
+    const legacy = sync.map((m) => {
+      if (m.type === "user_message")
+        return { ...m, turnId: undefined, content: "Question with older-transport context" };
+      if (m.type === "assistant_message")
+        return {
+          ...m,
+          turnId: undefined,
+          chunks: [{ type: "message" as const, text: "Answer with older-transport continuation" }],
+        };
+      return m;
+    });
+    const after = project(merge(legacy, sync));
+    expect(after.map((t) => t.turnKey)).toEqual(before.map((t) => t.turnKey));
+    expect(after[0]?.visibleResult.text).toContain("older-transport continuation");
+    const withThought = legacy.map((entry) =>
+      entry.type === "assistant_message"
+        ? { ...entry, chunks: [{ type: "thought" as const, text: "fixture internal thought" }, ...entry.chunks] }
+        : entry,
+    );
+    expect(project(createSyncMessageMerger()(withThought, sync)).map((turn) => turn.turnKey)).toEqual(
+      before.map((turn) => turn.turnKey),
+    );
+  } finally {
+    hub.dispose();
+  }
+});
+
+// 纯错误段有可证的来源时归回原轮；既保留脱敏错误，也不把空错误段参与正文择优。
+test("binds an exact-source legacy error-only segment to the same turn", () => {
+  const source = "turn_join:assistant";
+  const error = createPublicError("AGENT_RUNTIME.REQUEST_FAILED");
+  const chat = new Y.Doc();
+  initChatDocStructure(chat);
+  ensureEntry(chat, { entryId: source, turnId: null, kind: "message", role: "assistant" }).set("error", error);
+  const legacy = chatDocEntriesToStructuredMessages(chat);
+  chat.destroy();
+  expect(legacy[0]).toMatchObject({ id: `${source}#error`, sourceEntryId: source, turnId: null, chunks: [] });
+  const { hub } = createHub();
+  try {
+    hub.applyUpdate({
+      docId: contentDocId(1),
+      generation: GENERATION,
+      payload: contentDocUpdate([{ entryId: source, kind: "text", payload: "Canonical answer" }], 1),
+    });
+    const sync = hub.snapshot().messages;
+    const project = (entries: typeof sync) =>
+      projectTimeline({
+        entries: structuredToThreadEntries(entries),
+        scope: "fixture",
+        hasEarlier: false,
+        hasLater: false,
+        historyReady: true,
+        resolveFiles: false,
+      }).turns;
+    const merge = createSyncMessageMerger();
+    const initial = project(merge([], sync))[0]!;
+    const turns = project(merge(legacy, sync));
+    expect(turns).toHaveLength(1);
+    expect(turns[0]?.turnKey).toBe(initial.turnKey);
+    expect(turns[0]?.publicError?.id).toBe(error.id);
+    expect(turns[0]?.visibleResult.text).toBe("Canonical answer");
+    expect(project(merge(legacy, []))[0]?.turnKey).toBe(initial.turnKey);
+    const withoutProof = project(createSyncMessageMerger()(legacy, []));
+    expect(withoutProof[0]?.turnId).toBeUndefined();
+  } finally {
+    hub.dispose();
+  }
 });

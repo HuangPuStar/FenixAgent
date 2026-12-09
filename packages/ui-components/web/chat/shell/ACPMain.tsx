@@ -73,7 +73,6 @@ interface ACPMainProps {
   modelName?: string;
   tokenUsage?: { totalTokens?: number; inputTokens?: number; outputTokens?: number; contextWindow?: number } | null;
 
-  // ── Peri Task 视图（切片 2，会话活动面板）──
   /** Session Doc tasks/taskOrder 派生任务视图（非终态在前排序，引用稳定） */
   periTasks?: readonly PeriTaskViewProjection[];
   /** tasks/taskOrder 子树是否已同步（未同步时任务面板显示加载态） */
@@ -96,6 +95,7 @@ interface ACPMainProps {
   hasEarlierHistory?: boolean;
   renderTimeline?: ChatTimelineRenderer;
   hasLaterHistory?: boolean;
+  partialAfterTurnIds?: readonly string[];
   timelineHistoryReady?: boolean;
   timelineAccessScope?: string;
   authorizeTimelineFile?: TimelineFileAuthorizer;
@@ -118,7 +118,6 @@ interface ACPMainProps {
   /** 运行时提示出口（透传给 ChatInterface，替代 sonner toast） */
   onNotice?: (notice: ChatNotice) => void;
 
-  // ── 待发送队列（peri steer，透传给 ChatInterface；语义见 chat-interface-types）──
   /** 能力位 `capabilities['peri.userInputQueue']` */
   supportsUserInputQueue?: boolean;
   /** Session Doc `userInputQueue` 投影 */
@@ -133,7 +132,6 @@ interface ACPMainProps {
   /** 会话统计摘要出口（透传给 ChatInterface，替代 window `chat:stats` 事件） */
   onStatsChange?: (stats: ChatStatsSummary) => void;
 
-  // ── space 分组（会话空间树）──
   /**
    * 空间列表（顺序即侧栏分组顺序）。**未注入时侧栏保持「今天/昨天/更早」时间分组**；
    * 注入后第一组固定为「默认」（未归属会话），`[]` 与 `undefined` 语义不同（未接入 vs 已加载为空）。
@@ -206,6 +204,7 @@ export function ACPMain({
   hasEarlierHistory,
   renderTimeline,
   hasLaterHistory,
+  partialAfterTurnIds,
   timelineHistoryReady,
   timelineAccessScope,
   authorizeTimelineFile,
@@ -294,7 +293,6 @@ export function ACPMain({
       onUserSessionSelected: closeMobileSidebar,
     });
 
-  // ── 组内新建会话：等 ChatInterface 的创建回执，拿到 session id 后才写归属 ──
   const handleCreateSessionInSpace = useCallback(
     async (spaceId: string | null) => {
       const chat = chatRef.current;
@@ -472,6 +470,7 @@ export function ACPMain({
               hasEarlierHistory={hasEarlierHistory}
               renderTimeline={renderTimeline}
               hasLaterHistory={hasLaterHistory}
+              partialAfterTurnIds={partialAfterTurnIds}
               timelineHistoryReady={timelineHistoryReady}
               timelineAccessScope={timelineAccessScope}
               authorizeTimelineFile={authorizeTimelineFile}

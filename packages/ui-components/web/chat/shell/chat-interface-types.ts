@@ -146,6 +146,8 @@ export interface ChatInterfaceProps {
   /** 替换 CE 正文，滚动和输入仍由 CE 持有。 */
   renderTimeline?: ChatTimelineRenderer;
   hasLaterHistory?: boolean;
+  /** Proven right-edge continuation IDs from CE pagination, not from the host renderer. */
+  partialAfterTurnIds?: readonly string[];
   timelineHistoryReady?: boolean;
   timelineAccessScope?: string;
   authorizeTimelineFile?: TimelineFileAuthorizer;

@@ -108,6 +108,54 @@ export function useTimelineScroll(scope: string, readonly: boolean) {
     [cancel, contentRef, scrollRef, scrollToBottom, snapshots, stopScroll],
   );
 
+  useLayoutEffect(() => {
+    let disposed = false;
+    let detach: (() => void) | undefined;
+    queueMicrotask(() => {
+      if (disposed) return;
+      const scroll = scrollRef.current;
+      const content = contentRef.current;
+      if (!scroll || !content || typeof MutationObserver === "undefined") return;
+      const classic = () => content.querySelector("[data-ce-default-timeline]") !== null;
+      let previousMode = classic();
+      let previous = capture();
+      let frame: number | undefined;
+      const refresh = () => {
+        if (frame === undefined)
+          frame = requestAnimationFrame(() => {
+            frame = undefined;
+            previous = capture();
+          });
+      };
+      // A host child can swap branches without a parent React commit. Observe the CE default marker
+      // and restore the last stable anchor; streamed text does not count as a view switch.
+      const observer = new MutationObserver(() => {
+        const mode = classic();
+        if (mode !== previousMode) {
+          previousMode = mode;
+          const saved = previous && snapshots.get(previous);
+          if (saved) saved.capturedAt = performance.now();
+          restore(previous);
+          previous = capture();
+        } else refresh();
+      });
+      const onScroll = () => {
+        previous = capture();
+      };
+      observer.observe(content, { childList: true, subtree: true });
+      scroll.addEventListener("scroll", onScroll, { passive: true });
+      detach = () => {
+        observer.disconnect();
+        scroll.removeEventListener("scroll", onScroll);
+        if (frame !== undefined) cancelAnimationFrame(frame);
+      };
+    });
+    return () => {
+      disposed = true;
+      detach?.();
+    };
+  }, [capture, contentRef, restore, scrollRef, snapshots]);
+
   return useMemo(
     () => ({
       isAtBottom: () => state.isAtBottom,

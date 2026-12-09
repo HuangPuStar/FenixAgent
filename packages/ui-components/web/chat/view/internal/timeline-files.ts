@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useInsertionEffect, useMemo, useState } from "react";
 import type { ChatTimelineTurn, TimelineFileAuthorizer } from "../../shell/chat-interface-types";
 import type { TimelineFileCandidate } from "./timeline-projection";
 
@@ -32,10 +32,16 @@ export function useTimelineFiles(
 ) {
   const candidateKey = JSON.stringify(candidates);
   const request = useMemo(
-    () => ({ scope, environmentId, authorize, candidateKey }),
+    () => ({ scope, environmentId, authorize, candidateKey, active: false, denied: new Set<string>() }),
     [scope, environmentId, authorize, candidateKey],
   );
   const [resolved, setResolved] = useState<{ request: typeof request; grants: readonly Grant[] }>();
+  useInsertionEffect(() => {
+    request.active = true;
+    return () => {
+      request.active = false;
+    };
+  }, [request]);
   useEffect(() => {
     if (!request.authorize || !request.environmentId || request.candidateKey === "[]") return;
     const authorizeFile = request.authorize;
@@ -58,7 +64,20 @@ export function useTimelineFiles(
     })();
     return () => controller.abort();
   }, [request]);
-  return resolved?.request === request ? resolved.grants : NO_GRANTS;
+  const grants = resolved?.request === request ? resolved.grants : NO_GRANTS;
+  return {
+    grants,
+    isCurrent: (fileId: string) => request.active && !request.denied.has(fileId),
+    revoke: (fileId: string) => {
+      if (!request.active) return;
+      request.denied.add(fileId);
+      setResolved((current) =>
+        current?.request === request
+          ? { request, grants: current.grants.filter((grant) => grant.fileId !== fileId) }
+          : current,
+      );
+    },
+  };
 }
 
 /** Drop locators before data crosses into the renderer. */

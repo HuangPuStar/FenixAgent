@@ -7,6 +7,7 @@
 // 422 config_error / 429 busy(+Retry-After) / 503 file_service_unavailable。
 
 import Elysia from "elysia";
+import { PREVIEW_PROOF_FILE, PREVIEW_PROOF_HEADER } from "../../../preview-proof";
 import {
   BatchDeleteRequestSchema,
   BatchDeleteResponseSchema,
@@ -155,7 +156,7 @@ export function createWebFsRoutes(deps: WebMachineRouteDependencies) {
           set.headers["Cache-Control"] = "no-store";
           const target = await fs.stat(rawFilePath, { confirmMissingPath: true });
           if (target.isDirectory) return error(400, { error: { type: "validation_error", message: "目标是目录" } });
-          return new Response(null);
+          return new Response(null, { headers: { [PREVIEW_PROOF_HEADER]: PREVIEW_PROOF_FILE } });
         }
         const includeVersion = queryRecord?.includeVersion;
         if (includeVersion !== undefined && includeVersion !== "true" && includeVersion !== "false")

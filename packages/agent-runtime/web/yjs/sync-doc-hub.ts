@@ -1,24 +1,16 @@
-// packages/agent-runtime/web/yjs/sync-doc-hub.ts
-// 新同步协议 content Doc → 现有 Chat UI 只读消息投影（隔离实例）。
-//
-// sync-client 的 DocHub 只负责 apply/ACK；此处镜像 content Doc 供 UI 只读消费，失败只计入诊断。
-//
-// 投影规则（与 sync/runtime/ingress.ts、sync/live/live-writer.ts 的写入契约对齐）：
-// - 历史 role 取源条目；无 role 的实时记录沿用 :user / :assistant 身份契约；
-// - `kind: "text" | "text_part"` 按 UTF-8 解码后拼接；`kind: "final"` 只读取 completedAt，不伪造正文；
 // - `history_object` / `tool_object` 不在本适配器解码（保真 JSON 尚无展示映射），计入 skipped；
-// - 时间戳在 content Doc 中不存在：assistant 取 final descriptor 的 completedAt，其余为 0（限制见报告）。
-//
-// 增量性：每个 content Doc 的解析结果按 Doc 缓存，只有收到更新的 Doc 才重新扫描 records；跨 Doc 的
-// entry 聚合只失效受影响 entry 的正文缓存。大基线按块到达时不会每次全量解析所有块（旧实现 O(n²)）。
+// 只重扫更新的 content Doc，跨 Doc 只失效受影响的正文缓存；时间戳以 final 描述符为准。
 
 import type { StructuredMessage } from "@fenix/chat-channel";
 import * as Y from "yjs";
-import { type DocEntryContribution, parseContentDoc } from "./sync-doc-parse";
+import { type DocEntryContribution, parseContentDoc, parseContentDocId } from "./sync-doc-parse";
+import { createLaterTurnEdges, protocolTurnId } from "./sync-turn-boundaries";
 
 /** 只读投影结果；`messages` 与旧 Chat Doc 派生的 StructuredMessage[] 同形。 */
 export interface SyncChatProjection {
   readonly messages: readonly StructuredMessage[];
+  /** Exact turn continuation proven by both sides of a later-window cut. */
+  readonly partialAfterTurnIds?: readonly string[];
   /** 已解析、但被首屏窗口挡在 `messages` 之外的条目数；用于“显示更早”入口。 */
   readonly hiddenMessageCount: number;
   readonly contentDocCount: number;
@@ -46,18 +38,6 @@ export function emptySyncChatProjection(): SyncChatProjection {
   return EMPTY_PROJECTION;
 }
 
-/** docId 谱系：`sync/content/<generation>/<blockIndex>/<nonce>`。 */
-export function parseContentDocId(docId: string): { generation: string; blockIndex: number } | null {
-  const parts = docId.split("/");
-  if (parts.length !== 5 || parts[0] !== "sync" || parts[1] !== "content") return null;
-  const generation = parts[2];
-  const nonce = parts[4];
-  if (!/^(0|[1-9][0-9]*)$/.test(parts[3])) return null;
-  const blockIndex = Number(parts[3]);
-  if (!generation || !nonce || !Number.isSafeInteger(blockIndex) || blockIndex < 0) return null;
-  return { generation, blockIndex };
-}
-
 export interface SyncContentProjectionHubOptions {
   /** 每次镜像内容变化后回调一次（microtask 合并，同一批 update 只重算一次）。 */
   readonly onProjection: (projection: SyncChatProjection) => void;
@@ -69,7 +49,7 @@ export interface SyncContentProjectionHub {
   /** 应用一段 content Doc 的 Yjs update；非 content doc / 异代次返回 false。 */
   applyUpdate(input: { readonly docId: string; readonly generation: string; readonly payload: Uint8Array }): boolean;
   /** 释放一个不再驻留的 content Doc 镜像；其独占条目从投影移除，跨 Doc 条目重新拼接。 */
-  release(docId: string): boolean;
+  release(docId: string, precedingDocId?: string): boolean;
   /** 换代/重连：销毁全部镜像 Doc 并把可见投影清空，窗口回到首屏上限。 */
   reset(generation: string | null): void;
   /** 用户显式加载更早：扩大可见投影条目上限。 */
@@ -223,6 +203,8 @@ export function createSyncContentProjectionHub(options: SyncContentProjectionHub
     }
   }
 
+  const laterEdges = createLaterTurnEdges();
+
   function buildProjection(): SyncChatProjection {
     const orderedDocs = [...docs.entries()].sort((left, right) => left[1].blockIndex - right[1].blockIndex);
     const rank = new Map<string, number>();
@@ -340,6 +322,9 @@ export function createSyncContentProjectionHub(options: SyncContentProjectionHub
       const ts = entry.completedAt ?? 0;
       const role = entry.role ?? (row.entryId.endsWith(":user") ? "user" : "assistant");
       const type = role === "user" ? "user_message" : "assistant_message";
+      // The content protocol uses canonical source IDs for both entries of a turn.
+      const turnId = protocolTurnId(row.entryId, role);
+      const turnIdentity = turnId ? { turnId } : {};
       const signature = `${String(seq)}|${type}|${String(ts)}|${String(entry.boundaryCount)}|${String(
         entry.boundaryIssue,
       )}|${segments
@@ -356,11 +341,20 @@ export function createSyncContentProjectionHub(options: SyncContentProjectionHub
           const id = segment.ordinal === 0 ? row.entryId : `${row.entryId}#${segment.ordinal}`;
           const messageSeq = seq + index;
           return type === "user_message"
-            ? { type: "user_message", id, sourceEntryId: row.entryId, content: segment.text, seq: messageSeq, ts }
+            ? {
+                type: "user_message",
+                id,
+                ...turnIdentity,
+                sourceEntryId: row.entryId,
+                content: segment.text,
+                seq: messageSeq,
+                ts,
+              }
             : {
                 type: "assistant_message",
                 id,
                 entryBaseId: row.entryId,
+                ...turnIdentity,
                 sourceEntryId: row.entryId,
                 entryBoundaryOrdinal: segment.ordinal,
                 entryBoundaryToolId: segment.boundaryToolId,
@@ -380,7 +374,9 @@ export function createSyncContentProjectionHub(options: SyncContentProjectionHub
       seq += entry.messages.length;
     }
 
+    const partialAfter = laterEdges.resolve((id) => docs.get(id)?.contribution);
     return Object.freeze({
+      ...(partialAfter.length ? { partialAfterTurnIds: partialAfter } : {}),
       messages: Object.freeze(messages.slice(Math.max(0, messages.length - messageWindow))),
       hiddenMessageCount: Math.max(0, messages.length - messageWindow),
       contentDocCount: orderedDocs.length,
@@ -411,6 +407,7 @@ export function createSyncContentProjectionHub(options: SyncContentProjectionHub
     for (const mirror of docs.values()) mirror.doc.destroy();
     docs.clear();
     entries.clear();
+    laterEdges.clear();
     invalidUpdates = 0;
   }
 
@@ -436,6 +433,7 @@ export function createSyncContentProjectionHub(options: SyncContentProjectionHub
       }
       try {
         Y.applyUpdate(mirror.doc, input.payload);
+        laterEdges.delete(input.docId);
         mirror.dirty = true;
         dirty = true;
         scheduleNotify();
@@ -464,10 +462,12 @@ export function createSyncContentProjectionHub(options: SyncContentProjectionHub
       scheduleNotify();
     },
 
-    release(docId: string): boolean {
+    release(docId: string, precedingDocId?: string): boolean {
       if (disposed) return false;
       const mirror = docs.get(docId);
       if (mirror === undefined) return false;
+      if (precedingDocId && mirror.dirty) refreshDirtyDocs();
+      laterEdges.remember(docId, precedingDocId, mirror.contribution);
       docs.delete(docId);
       mirror.doc.destroy();
       // 只失效该 Doc 参与的条目：独占条目直接移除，跨 Doc 条目重新拼接正文。

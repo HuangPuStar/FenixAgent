@@ -20,7 +20,7 @@ export interface SyncContentSubscriptionDeps {
   readonly subscribe: (docIds: readonly string[], priority: SubscribePriority) => boolean;
   readonly retainDoc: (docId: string) => void;
   /** 释放已不驻留的块：由宿主导出 Y.Doc / 投影镜像，订阅侧已先将其移出 `retainedDocs`。 */
-  readonly releaseDoc: (docId: string) => void;
+  readonly releaseDoc: (docId: string, precedingDocId?: string) => void;
   /** 已订阅块驻留上限；缺省沿用窗口模块的 `SYNC_HISTORY_MAX_RETAINED_BLOCKS`。 */
   readonly maxRetainedBlocks?: number;
   /** 首屏订阅块数；缺省沿用窗口模块的 `SYNC_HISTORY_INITIAL_BLOCKS`。 */
@@ -203,11 +203,13 @@ export function createSyncContentSubscription(deps: SyncContentSubscriptionDeps)
     }, HISTORY_BASE_TIMEOUT_MS);
   }
 
-  function releaseContentDocs(docIds: readonly string[]): void {
+  function releaseContentDocs(docIds: readonly string[], laterDirectory?: readonly string[]): void {
     for (const docId of docIds) {
       if (!deps.retainedDocs.delete(docId)) continue;
       basedDocs.delete(docId);
-      deps.releaseDoc(docId);
+      const position = laterDirectory?.indexOf(docId) ?? -1;
+      const preceding = position > 0 ? laterDirectory?.[position - 1] : undefined;
+      deps.releaseDoc(docId, preceding && !docIds.includes(preceding) ? preceding : undefined);
     }
   }
 
@@ -227,7 +229,7 @@ export function createSyncContentSubscription(deps: SyncContentSubscriptionDeps)
         return false;
       }
       // 双向淘汰：向历史方向扩展时释放最新块，并等新批次基线到达后再结束 loading。
-      releaseContentDocs(plan.release);
+      releaseContentDocs(plan.release, docIds);
       for (const docId of plan.retain) pendingHistoryDocs.add(docId);
       updateLoading();
       if (!retainAndSubscribe(plan.retain, "currentHistory", "pending")) {

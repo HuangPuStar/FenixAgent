@@ -22,6 +22,7 @@ export interface TimelineSlotOptions {
   snapshot?: SessionStateSnapshot;
   before?: StructuredMessage;
   after?: StructuredMessage;
+  partialAfterTurnIds?: readonly string[];
   readonly: boolean;
   historyReady: boolean;
   hasLaterHistory: boolean;
@@ -58,7 +59,11 @@ const Publication = createContext<{
 
 function PublishedDefault({ ticket }: { ticket: symbol }) {
   const publication = useContext(Publication);
-  return publication?.ticket === ticket ? publication.defaultBody : null;
+  return publication?.ticket === ticket ? (
+    <div className="contents" data-ce-default-timeline="">
+      {publication.defaultBody}
+    </div>
+  ) : null;
 }
 
 function PublishedResult({ ticket, result }: { ticket: symbol; result: ChatVisibleResult }) {
@@ -86,6 +91,7 @@ interface BoundaryProps {
   renderer: ChatTimelineRenderer;
   scroll: TimelineScrollAnchorHandle;
   fallback: ReactNode;
+  onFailure: () => void;
   children: ReactNode;
 }
 
@@ -101,9 +107,11 @@ class TimelineBoundary extends Component<BoundaryProps, { failed: boolean; rende
   }
 
   getSnapshotBeforeUpdate(previous: BoundaryProps, priorState: TimelineBoundary["state"]) {
-    return previous.renderer !== this.props.renderer || priorState.failed !== this.state.failed
-      ? previous.scroll.captureTurnAnchor()
-      : null;
+    // Revoke before the removed renderer can invoke its capabilities from layout cleanup.
+    const replaced = previous.renderer !== this.props.renderer;
+    if (replaced) previous.onFailure();
+    if (this.state.failed && (!priorState.failed || replaced)) this.props.onFailure();
+    return replaced || priorState.failed !== this.state.failed ? previous.scroll.captureTurnAnchor() : null;
   }
 
   componentDidUpdate(
@@ -115,6 +123,7 @@ class TimelineBoundary extends Component<BoundaryProps, { failed: boolean; rende
   }
 
   componentDidCatch() {
+    this.props.onFailure();
     console.error("Chat timeline renderer: render-failed");
   }
 
@@ -135,6 +144,7 @@ export function TimelineSlot({ options, entries, defaultBody, ...presentation }:
     agentId,
     before,
     after,
+    partialAfterTurnIds,
     hasLaterHistory,
     historyReady,
     authorizeFile,
@@ -150,14 +160,46 @@ export function TimelineSlot({ options, entries, defaultBody, ...presentation }:
         state: snapshot,
         before,
         after,
+        partialAfterTurnIds,
         hasEarlier: hasEarlierHistory,
         hasLater: hasLaterHistory,
         historyReady,
         resolveFiles: canResolveFiles,
       }),
-    [entries, scope, snapshot, before, after, hasEarlierHistory, hasLaterHistory, historyReady, canResolveFiles],
+    [
+      entries,
+      scope,
+      snapshot,
+      before,
+      after,
+      partialAfterTurnIds,
+      hasEarlierHistory,
+      hasLaterHistory,
+      historyReady,
+      canResolveFiles,
+    ],
   );
-  const grants = useTimelineFiles(scope, projection.files, agentId, canResolveFiles ? authorizeFile : undefined);
+  const files = useTimelineFiles(scope, projection.files, agentId, canResolveFiles ? authorizeFile : undefined);
+  const { grants } = files;
+  // The renderer lease, unlike the text publication, survives same-scope streaming.
+  const lease = useMemo(
+    () => ({ scope, renderer, revoked: false, controller: null as AbortController | null }),
+    [scope, renderer],
+  );
+  const retire = () => {
+    lease.revoked = true;
+    lease.controller?.abort();
+    lease.controller = null;
+  };
+  useInsertionEffect(() => {
+    lease.revoked = false;
+    lease.controller = new AbortController();
+    return () => {
+      lease.revoked = true;
+      lease.controller?.abort();
+      lease.controller = null;
+    };
+  }, [lease]);
   const turns = useMemo(() => withTimelineFiles(projection.turns, grants), [projection.turns, grants]);
   const scroll = useTimelineScroll(scope, readonly);
   // Separate scroll lifetime from streamed data: already scheduled corrections survive token updates.
@@ -247,13 +289,14 @@ export function TimelineSlot({ options, entries, defaultBody, ...presentation }:
     hasLaterHistory,
     historyLoading,
     onLoadEarlierHistory: () => {
-      if (owner.controller && hasEarlierHistory && !historyLoading) presentation.onLoadEarlierHistory();
+      if (lease.controller && owner.controller && hasEarlierHistory && !historyLoading)
+        presentation.onLoadEarlierHistory();
     },
     actions: Object.freeze({
       quoteVisibleText:
         !readonly && options.onQuote
           ? (turnKey: string, range?: { start: number; end: number }) => {
-              if (!owner.controller) return;
+              if (!lease.controller || !owner.controller) return;
               const text = turns.find((turn) => turn.turnKey === turnKey)?.visibleResult.text;
               if (!text) return;
               const start = range?.start ?? 0;
@@ -269,46 +312,50 @@ export function TimelineSlot({ options, entries, defaultBody, ...presentation }:
       applySuggestedPrompt:
         !readonly && options.onSuggest
           ? (prompt: string) => {
-              if (owner.controller && typeof prompt === "string" && prompt.trim()) options.onSuggest?.(prompt);
+              if (lease.controller && owner.controller && typeof prompt === "string" && prompt.trim())
+                options.onSuggest?.(prompt);
             }
           : undefined,
       openWorkspaceFile:
         grants.length && agentId && authorizeFile && onOpenFile
           ? (fileId: string) => {
               const grant = grants.find((file) => file.fileId === fileId);
-              const signal = owner.controller?.signal;
-              if (!grant || !signal) return;
+              const signal = lease.controller?.signal;
+              if (!grant || !signal || !files.isCurrent(fileId)) return;
               void verifyTimelineFile(authorizeFile, agentId, grant.path, signal).then((allowed) => {
-                if (allowed && !signal.aborted && owner.controller?.signal === signal) onOpenFile(agentId, grant.path);
+                if (signal.aborted || lease.controller?.signal !== signal || !files.isCurrent(fileId)) return;
+                if (allowed) onOpenFile(agentId, grant.path);
+                else files.revoke(fileId);
               });
             }
           : undefined,
     }),
     scrollAnchor: Object.freeze({
-      isAtBottom: () => scrollLease.live && scroll.isAtBottom(),
+      isAtBottom: () => !lease.revoked && scrollLease.live && scroll.isAtBottom(),
       scrollToBottom: (behavior?: "instant" | "smooth") => {
-        if (scrollLease.live) scroll.scrollToBottom(behavior);
+        if (lease.controller && scrollLease.live) scroll.scrollToBottom(behavior);
       },
       captureTurnAnchor: () => {
-        const anchor = scrollLease.live ? scroll.captureTurnAnchor() : null;
+        const anchor = lease.controller && scrollLease.live ? scroll.captureTurnAnchor() : null;
         if (anchor) scrollLease.anchors.add(anchor);
         return anchor;
       },
       restoreTurnAnchor: (anchor: TimelineScrollAnchor | null) => {
-        if (scrollLease.live && anchor && scrollLease.anchors.has(anchor)) scroll.restoreTurnAnchor(anchor);
+        if (lease.controller && scrollLease.live && anchor && scrollLease.anchors.has(anchor))
+          scroll.restoreTurnAnchor(anchor);
       },
     }),
     emptyTitle: presentation.emptyTitle,
     emptyDescription: presentation.emptyDescription,
-    renderDefault: () => (owner.revoked ? null : <PublishedDefault ticket={owner.ticket} />),
+    renderDefault: () => (owner.revoked || lease.revoked ? null : <PublishedDefault ticket={owner.ticket} />),
     renderVisibleResult: (result: ChatVisibleResult) =>
-      !owner.revoked && projection.fragments.has(result) ? (
+      !owner.revoked && !lease.revoked && projection.fragments.has(result) ? (
         <PublishedResult ticket={owner.ticket} result={result} />
       ) : null,
   };
   return (
     <Publication.Provider value={{ ticket: owner.ticket, defaultBody: fallback, fragments: projection.fragments }}>
-      <TimelineBoundary renderer={renderer} scroll={scroll} fallback={fallback}>
+      <TimelineBoundary renderer={renderer} scroll={scroll} fallback={fallback} onFailure={retire}>
         <TimelineReadOnly>
           <TimelineRendererCall renderer={renderer} context={Object.freeze(context)} />
         </TimelineReadOnly>

@@ -15,6 +15,7 @@ import {
   type PlannedEdit,
   type PlannedInsertion,
   prependSegmentText,
+  retainExactTurnFacts,
 } from "./sync-chat-merge-types";
 import { planStructuralGroup, type StructuralPlan } from "./sync-chat-structural-merge";
 
@@ -96,12 +97,6 @@ function blockBounds(
   return { blockStart, blockEnd };
 }
 
-// The lossless merge can inspect legacy IDs heuristically, but timeline facts cross only an exact source match.
-function exactEntryFacts(sync: AssistantMessage, legacy: AssistantMessage) {
-  if (!sync.sourceEntryId || sync.sourceEntryId !== legacy.sourceEntryId) return {};
-  return { sourceEntryId: legacy.sourceEntryId, turnId: legacy.turnId, entryStatus: legacy.entryStatus };
-}
-
 function makeInsertionMessage(
   base: string,
   ordinal: number,
@@ -110,14 +105,17 @@ function makeInsertionMessage(
   syncMessage: AssistantMessage,
   reserved: Set<string>,
 ): AssistantMessage {
-  return {
-    type: "assistant_message",
-    id: nextFreeEntryId(base, ordinal, reserved),
-    ...exactEntryFacts(syncMessage, reference.message),
-    chunks: [{ type: "message", text }],
-    seq: reference.message.seq,
-    ts: syncMessage.ts > 0 ? syncMessage.ts : reference.message.ts,
-  };
+  return retainExactTurnFacts(
+    {
+      type: "assistant_message",
+      id: nextFreeEntryId(base, ordinal, reserved),
+      chunks: [{ type: "message", text }],
+      seq: reference.message.seq,
+      ts: syncMessage.ts > 0 ? syncMessage.ts : reference.message.ts,
+    },
+    reference.message,
+    syncMessage,
+  );
 }
 
 /**
@@ -359,6 +357,11 @@ export function applyLosslessEntryMerge(
   };
 
   for (const analysis of analyses) {
+    for (const segment of analysis.segments) {
+      const message = segment.message;
+      const annotated = retainExactTurnFacts(message, message, analysis.syncMessage);
+      if (annotated !== message) replacements.set(message.id, annotated);
+    }
     if (analysis.mode === "skip") continue;
     const firstSegment = analysis.segments[0];
     if (firstSegment === undefined) continue;
@@ -380,7 +383,10 @@ export function applyLosslessEntryMerge(
       if (preserved !== null) {
         for (const [index, segment] of analysis.segments.entries()) {
           removedIds.delete(segment.message.id);
-          replacements.set(segment.message.id, preserved[index]!);
+          replacements.set(
+            segment.message.id,
+            retainExactTurnFacts(preserved[index]!, segment.message, analysis.syncMessage),
+          );
         }
         continue;
       }
@@ -392,12 +398,15 @@ export function applyLosslessEntryMerge(
       insertions.push({
         beforeIndex: firstSegment.index,
         order: order++,
-        message: {
-          ...analysis.syncMessage,
-          ...exactEntryFacts(analysis.syncMessage, firstSegment.message),
-          id,
-          chunks: [{ type: "message", text: combinedText }],
-        },
+        message: retainExactTurnFacts(
+          {
+            ...analysis.syncMessage,
+            id,
+            chunks: [{ type: "message", text: combinedText }],
+          },
+          firstSegment.message,
+          analysis.syncMessage,
+        ),
       });
       continue;
     }

@@ -17,13 +17,14 @@ describe("ChatPanel transport 生命周期", () => {
   // ACP 会话恢复只更新会话元数据，不得进入 YJS 建连 effect 的依赖并触发 Agent relay 重建。
   test("acpSessionId 更新不会成为连接重建条件", () => {
     const source = readFileSync(RUNTIME_PATH, "utf8");
-    const effectStart = source.indexOf("// 创建 YjsWs 连接");
-    const effectEnd = source.indexOf("// 从 chatState 提取 ACPMain 需要的派生状态", effectStart);
+    const effectStart = source.indexOf("const relayUrl = buildYjsUrl");
+    const effectEnd = source.indexOf("const derivedState = useMemo", effectStart);
     const connectionEffect = source.slice(effectStart, effectEnd);
 
     expect(effectStart).toBeGreaterThanOrEqual(0);
     expect(effectEnd).toBeGreaterThan(effectStart);
-    expect(connectionEffect).toContain("acpSessionId: acpSessionIdRef.current || undefined");
+    expect(connectionEffect).toContain("acpSessionIdRef.current || undefined");
+    expect(connectionEffect).toContain("initialSyncKey === docHubKey");
     expect(connectionEffect).not.toContain("sessionState.acpSessionId");
   });
 

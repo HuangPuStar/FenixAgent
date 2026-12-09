@@ -11,6 +11,7 @@
  */
 
 import { ApiError, request, WRITE_TIMEOUT_MS } from "@fenix/web-runtime/api/request";
+import { PREVIEW_PROOF_FILE, PREVIEW_PROOF_HEADER } from "../../src/preview-proof";
 import { randomUUID } from "../lib/random-uuid";
 import { encodeWorkspaceUrlPath } from "./file-uploads";
 
@@ -149,6 +150,11 @@ export function buildPreviewSourceUrl(environmentId: string, filePath: string): 
  */
 export function readPreviewSource(url: string, init?: RequestInit): Promise<Response> {
   return fetch(url, { credentials: "include", ...init });
+}
+
+/** Reject generic proxy or SPA responses when issuing a workspace preview capability. */
+export function isAuthorizedFilePreview(response: Response): boolean {
+  return response.status === 200 && response.headers.get(PREVIEW_PROOF_HEADER) === PREVIEW_PROOF_FILE;
 }
 
 export const fsApi = {

@@ -1,100 +1,26 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import {
   appendEntryText,
-  createDeterministicRcsSessionId,
   createPublicError,
-  encodeYjsUpdateFrame,
   ensureEntry,
   getAgentStatus,
   initChatDocStructure,
   initSessionDocStructure,
   setSessionInfo,
 } from "@fenix/chat-channel";
-import { UI_COMPONENTS_NS, uiComponentsResources } from "@fenix/ui-components/i18n";
-import { createInstance } from "i18next";
-import { act, createElement } from "react";
-import { createRoot } from "react-dom/client";
-import { I18nextProvider } from "react-i18next";
+import { act } from "react";
 import * as Y from "yjs";
-import { ChatPanel } from "../agent-panel/ChatPanel";
-import { AGENT_CHAT_NS, agentChatResources } from "../i18n";
-import type { ChatTimelineRenderContext, ChatTimelineRenderer } from "../index";
+import type { ChatTimelineRenderContext } from "../index";
+import { renderPanel, update } from "./helpers/chat-panel-render-fixture";
 import {
   type FakeWebSocket,
-  installFakeWebSocket,
   legacySockets,
   restoreFakeWebSocket,
   syncSockets,
-  win,
+  type win,
 } from "./helpers/chat-panel-runtime-fixture";
 
 afterEach(restoreFakeWebSocket);
-
-/** 使用真实面板和真实帧，覆盖卡片选择、历史消息与发送入口。 */
-async function renderPanel(renderTimeline?: ChatTimelineRenderer) {
-  installFakeWebSocket();
-  const globals = globalThis as Record<string, unknown>;
-  globals.getComputedStyle = win.getComputedStyle.bind(win);
-  globals.ResizeObserver = win.ResizeObserver;
-  const previousStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
-  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: win.localStorage });
-  win.localStorage.setItem("active_org_id", "org-notices");
-  const i18n = createInstance();
-  await i18n.init({
-    lng: "en",
-    initAsync: false,
-    resources: { en: { [AGENT_CHAT_NS]: agentChatResources.en, [UI_COMPONENTS_NS]: uiComponentsResources.en } },
-  });
-  const fetch = spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ success: true, data: { spaces: [] } }));
-  const container = win.document.createElement("div");
-  win.document.body.append(container);
-  const root = createRoot(container as unknown as HTMLElement);
-  await act(async () =>
-    root.render(
-      createElement(
-        I18nextProvider,
-        { i18n },
-        createElement(ChatPanel, {
-          agentId: "env-notices",
-          sessionId: "inst-notices",
-          hideSidebar: true,
-          hostPorts: {
-            authState: "ready",
-            renderTimeline,
-            userId: "user-notices",
-            usePeriTaskViews: () => ({ state: { tasks: [], loaded: true } }),
-          },
-        }),
-      ),
-    ),
-  );
-  const socket = legacySockets()[0]!;
-  const key = createDeterministicRcsSessionId("env-notices", "user-notices", "inst-notices");
-  act(() => socket.open());
-  const receive = (frame: Record<string, unknown>) =>
-    act(() => socket.onmessage?.({ data: JSON.stringify(frame) } as MessageEvent));
-  return {
-    container,
-    socket,
-    key,
-    receive,
-    cleanup: () => {
-      act(() => root.unmount());
-      container.remove();
-      fetch.mockRestore();
-      win.localStorage.clear();
-      if (previousStorage) Object.defineProperty(globalThis, "localStorage", previousStorage);
-      else Reflect.deleteProperty(globalThis, "localStorage");
-    },
-  };
-}
-
-/** 将内存文档投递到旧通道，不绕过 runtime 的快照读取路径。 */
-function update(socket: FakeWebSocket, name: string, doc: Y.Doc) {
-  act(() =>
-    socket.onmessage?.({ data: encodeYjsUpdateFrame(name, "notices-g1", Y.encodeStateAsUpdate(doc)) } as MessageEvent),
-  );
-}
 
 /** 从真实面板发起新建操作，通知必须关联本标签页实际发送的命令。 */
 function requestNewSession(container: ReturnType<typeof win.document.createElement>, socket: FakeWebSocket): string {
@@ -323,6 +249,96 @@ test("撤权使正文端口与权限/提问旧回调一同失效", async () => {
     expect(issued.renderVisibleResult(issued.turns[0]!.visibleResult)).toBeNull();
     act(() => issued.actions.applySuggestedPrompt?.("stale draft"));
     expect(h.socket.sent).toHaveLength(frames);
+  } finally {
+    chat.destroy();
+    session.destroy();
+    h.cleanup();
+  }
+});
+
+// 授权换代后先收回旧正文，只有新认证连接的完整基线才能重新发布。
+test("new authorization scope cannot republish previous timeline", async () => {
+  const contexts: ChatTimelineRenderContext[] = [];
+  const h = await renderPanel((context) => {
+    contexts.push(context);
+    return context.turns.map((t) => t.visibleResult.text).join(" ");
+  }, "scope-1");
+  const chat = new Y.Doc();
+  const session = new Y.Doc();
+  try {
+    act(() => syncSockets()[0]!.closeFromServer(1011, "unavailable"));
+    initChatDocStructure(chat);
+    initSessionDocStructure(session);
+    ensureEntry(chat, { entryId: "fixture", turnId: "turn_fixture", kind: "message", role: "assistant" });
+    appendEntryText(chat, "fixture", "text", "text", "fixture old answer");
+    setSessionInfo(session, { sessionId: "ses-notices", status: "ready", replayState: "complete" });
+    update(h.socket, `chat:${h.key}`, chat);
+    update(h.socket, `session:${h.key}`, session);
+    h.receive({ type: "yjs:sync-complete", docs: [`chat:${h.key}`, `session:${h.key}`], generation: "notices-g1" });
+    await act(async () => Bun.sleep(300));
+    const issued = contexts.at(-1)!;
+    expect(issued.turns[0]?.visibleResult.text).toBe("fixture old answer");
+    await h.paint(true, "scope-2");
+    expect(issued.renderDefault()).toBeNull();
+    expect(h.container.querySelector("[role=log]")?.textContent ?? "").not.toContain("fixture old answer");
+    const next = legacySockets().at(-1)!;
+    expect(next).not.toBe(h.socket);
+    const fresh = new Y.Doc();
+    try {
+      act(() => next.open());
+      initChatDocStructure(fresh);
+      ensureEntry(fresh, { entryId: "new-entry", turnId: "turn_new", kind: "message", role: "assistant" });
+      appendEntryText(fresh, "new-entry", "text", "text", "fixture new answer");
+      update(next, `chat:${h.key}`, fresh);
+      update(next, `session:${h.key}`, session);
+      act(() =>
+        next.onmessage?.({
+          data: JSON.stringify({
+            type: "yjs:sync-complete",
+            docs: [`chat:${h.key}`, `session:${h.key}`],
+            generation: "notices-g1",
+          }),
+        } as MessageEvent),
+      );
+      await act(async () => Bun.sleep(300));
+      expect(contexts.at(-1)?.historyScopeKey).not.toBe(issued.historyScopeKey);
+      expect(h.container.querySelector("[role=log]")?.textContent).toContain("fixture new answer");
+      expect(h.container.querySelector("[role=log]")?.textContent).not.toContain("fixture old answer");
+    } finally {
+      fresh.destroy();
+    }
+  } finally {
+    chat.destroy();
+    session.destroy();
+    h.cleanup();
+  }
+});
+
+// 保活旧面板切为不可见后，不再接受旧的草稿动作。
+test("inactive keep-alive panel retires previous timeline context", async () => {
+  const contexts: ChatTimelineRenderContext[] = [];
+  const h = await renderPanel((context) => {
+    contexts.push(context);
+    return context.turns.map((t) => t.visibleResult.text).join(" ");
+  });
+  const chat = new Y.Doc();
+  const session = new Y.Doc();
+  try {
+    act(() => syncSockets()[0]!.closeFromServer(1011, "unavailable"));
+    initChatDocStructure(chat);
+    initSessionDocStructure(session);
+    ensureEntry(chat, { entryId: "fixture", turnId: "turn_fixture", kind: "message", role: "assistant" });
+    appendEntryText(chat, "fixture", "text", "text", "fixture old answer");
+    setSessionInfo(session, { sessionId: "ses-notices", status: "ready", replayState: "complete" });
+    update(h.socket, `chat:${h.key}`, chat);
+    update(h.socket, `session:${h.key}`, session);
+    h.receive({ type: "yjs:sync-complete", docs: [`chat:${h.key}`, `session:${h.key}`], generation: "notices-g1" });
+    await act(async () => Bun.sleep(300));
+    const issued = contexts.at(-1)!;
+    expect(issued.turns[0]?.visibleResult.text).toBe("fixture old answer");
+    await h.paint(false);
+    act(() => issued.actions.applySuggestedPrompt?.("fixture stale draft"));
+    expect(h.container.querySelector("textarea")?.value).not.toBe("fixture stale draft");
   } finally {
     chat.destroy();
     session.destroy();

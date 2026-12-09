@@ -66,6 +66,7 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
     historyScopeKey,
     renderTimeline,
     hasLaterHistory = false,
+    partialAfterTurnIds,
     timelineHistoryReady,
     timelineAccessScope,
     authorizeTimelineFile,
@@ -87,8 +88,6 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
   ref,
 ) {
   const { t } = useTranslation(UI_COMPONENTS_NS);
-
-  // ── YJS-driven computed state ──
 
   // 从 Yjs chatState 获取当前活跃会话 ID
   const activeSessionId = chatState?.activeSessionId ?? null;
@@ -364,6 +363,7 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
                     readonly: Boolean(readonly),
                     historyReady: timelineHistoryReady ?? sessionState?.sessionStatus === "ready",
                     hasLaterHistory,
+                    partialAfterTurnIds,
                     sessionReady,
                     connectionState,
                     onQuote: handleQuote,

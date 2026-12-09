@@ -1084,6 +1084,7 @@
         "cmdk": "^1.1.1",
         "katex": "^0.16.47",
         "lucide-react": "^1.16.0",
+        "mdast-util-from-markdown": "2.0.3",
         "motion": "^12.40.0",
         "nanoid": "^5.1.11",
         "radix-ui": "^1.4.3",

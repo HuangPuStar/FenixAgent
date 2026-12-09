@@ -154,6 +154,7 @@ function ChatPanelView({
     rcsSessionKey,
     historyScopeKey,
     timelineSnapshotBound,
+    timelineActive,
     timelineHistoryReady,
     chatState,
     sessionState,
@@ -169,6 +170,7 @@ function ChatPanelView({
     authState: hostPorts.authState,
     userId: hostPorts.userId,
     usePeriTaskViews: hostPorts.usePeriTaskViews,
+    timelineAccessScope: hostPorts.renderTimeline ? hostPorts.timelineAccessScope : undefined,
   });
 
   // 面板端口（纯化后由 ui-components 的 chat 外壳注入；实现与来源见 chat-panel-ports.tsx）
@@ -279,7 +281,9 @@ function ChatPanelView({
 
   // 已连接 → 渲染 ACPMain
   if (connectionState === "connected") {
-    const waitingForTimelineScope = Boolean(hostPorts.renderTimeline && !timelineSnapshotBound);
+    if (hostPorts.renderTimeline && !timelineSnapshotBound) {
+      return <Spinner variant="panel" className="h-full" label={t("connectingAgent")} />;
+    }
     return (
       <TooltipProvider>
         {syncChat.connection.status === "error" &&
@@ -362,8 +366,8 @@ function ChatPanelView({
           scenePrompt={scenePrompt}
           contextKey={contextKey}
           onPromptComplete={onPromptComplete}
-          chatState={waitingForTimelineScope ? undefined : chatState}
-          sessionState={waitingForTimelineScope ? undefined : sessionState}
+          chatState={chatState}
+          sessionState={sessionState}
           connectionState={connectionState}
           // Peri Task 视图（切片 2）：会话活动面板数据，经 ACPMain 透传给 ChatInterface
           periTasks={periTasks}
@@ -381,10 +385,11 @@ function ChatPanelView({
           userInputQueue={userInputQueue}
           boundMcps={hostPorts.boundMcps}
           historyScopeKey={historyScopeKey}
-          renderTimeline={hostPorts.renderTimeline}
+          renderTimeline={timelineActive ? hostPorts.renderTimeline : undefined}
           timelineAccessScope={hostPorts.timelineAccessScope}
           authorizeTimelineFile={hostPorts.authorizeTimelineFile}
           hasLaterHistory={syncChat.history.hasLater}
+          partialAfterTurnIds={syncChat.projection.partialAfterTurnIds}
           timelineHistoryReady={timelineHistoryReady}
           hasEarlierHistory={syncChat.history.hasEarlier}
           historyLoading={syncChat.history.loading}

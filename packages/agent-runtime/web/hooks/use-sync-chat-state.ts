@@ -17,6 +17,8 @@ export interface UseSyncChatStateOptions {
   readonly organizationId: string | null;
   /** ACP 会话切换时释放旧投影；不作为协议 generation 发送。 */
   readonly sessionKey?: string | null;
+  /** The session can remain the same while its authorization and snapshot ownership change. */
+  readonly accessEpoch?: string;
   /**
    * 旧 Chat/Session Doc 的换代版本（DocHub replace 计数）。`load_session` / `create_session`
    * 换代后必须重建同步连接，让服务端按新投影代次选择 store 与历史，而不是把新会话事件
@@ -94,12 +96,13 @@ export function useSyncChatState(options: UseSyncChatStateOptions): SyncChatStat
     options.rcsSessionId,
     options.organizationId,
     options.sessionKey,
+    options.accessEpoch,
     options.projectionVersion ?? null,
     options.connectionAttempt ?? 0,
   ]);
   const [snapshot, setSnapshot] = useState({ scope, state: EMPTY_STATE });
   const fallbackScope = useRef<string | null>(null);
-  const sessionRef = useRef<SyncChatSession | null>(null);
+  const sessionRef = useRef<{ scope: string; session: SyncChatSession } | null>(null);
   const contentKey = options.contentDocIds?.join(",") ?? "";
 
   useEffect(() => {
@@ -136,7 +139,9 @@ export function useSyncChatState(options: UseSyncChatStateOptions): SyncChatStat
       if (!active || pendingProjection === null) return;
       const projection = pendingProjection;
       pendingProjection = null;
-      setSnapshot((previous) => ({ scope, state: { ...previous.state, projection } }));
+      setSnapshot((previous) =>
+        previous.scope === scope ? { scope, state: { ...previous.state, projection } } : previous,
+      );
     };
     const scheduleProjection = (): void => {
       if (frameScheduled) return;
@@ -162,15 +167,19 @@ export function useSyncChatState(options: UseSyncChatStateOptions): SyncChatStat
       onState: (connection) => {
         if (!active) return;
         const legacyFallback = shouldFallbackToLegacy(connection);
-        setSnapshot((previous) => ({
-          scope,
-          state: {
-            connection,
-            legacyFallback,
-            projection: legacyFallback ? emptySyncChatProjection() : previous.state.projection,
-            history: previous.state.history,
-          },
-        }));
+        setSnapshot((previous) =>
+          previous.scope !== scope
+            ? previous
+            : {
+                scope,
+                state: {
+                  connection,
+                  legacyFallback,
+                  projection: legacyFallback ? emptySyncChatProjection() : previous.state.projection,
+                  history: previous.state.history,
+                },
+              },
+        );
         if (legacyFallback) {
           console.warn("[sync-chat] fallback to legacy", {
             transportCode: /^[A-Z_0-9]{1,64}$/.test(connection.error?.code ?? "") ? connection.error?.code : "OTHER",
@@ -188,12 +197,12 @@ export function useSyncChatState(options: UseSyncChatStateOptions): SyncChatStat
       },
     });
     session.connect();
-    sessionRef.current = session;
+    sessionRef.current = { scope, session };
     return () => {
       active = false;
       cancelFrame();
       pendingProjection = null;
-      if (sessionRef.current === session) sessionRef.current = null;
+      if (sessionRef.current?.session === session) sessionRef.current = null;
       session.dispose();
     };
   }, [
@@ -209,11 +218,15 @@ export function useSyncChatState(options: UseSyncChatStateOptions): SyncChatStat
     options.url,
   ]);
 
-  const loadEarlier = useCallback((): boolean => sessionRef.current?.loadEarlierHistory() ?? false, []);
-  const loadLater = useCallback((): boolean => sessionRef.current?.loadLaterHistory() ?? false, []);
+  const activeSession = useCallback(
+    () => (sessionRef.current?.scope === scope ? sessionRef.current.session : null),
+    [scope],
+  );
+  const loadEarlier = useCallback((): boolean => activeSession()?.loadEarlierHistory() ?? false, [activeSession]);
+  const loadLater = useCallback((): boolean => activeSession()?.loadLaterHistory() ?? false, [activeSession]);
   const returnToLatestHistory = useCallback((): Promise<boolean> => {
-    return sessionRef.current?.returnToLatestHistory() ?? Promise.resolve(false);
-  }, []);
+    return activeSession()?.returnToLatestHistory() ?? Promise.resolve(false);
+  }, [activeSession]);
 
   if (snapshot.scope !== scope) return EMPTY_STATE;
   return {

@@ -106,6 +106,8 @@ export interface ChatPanelRuntime {
   historyScopeKey: string;
   /** 换代首帧不能用上一代的 Session Doc 签发正文与操作。 */
   timelineSnapshotBound: boolean;
+  /** Keep-alive panels lose their publication when the selected page changes. */
+  timelineActive: boolean;
   timelineHistoryReady: boolean;
   chatState: ReturnType<typeof useChatState>["state"];
   sessionState: ReturnType<typeof useSessionState>["state"];

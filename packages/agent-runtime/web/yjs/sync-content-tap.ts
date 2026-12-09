@@ -7,7 +7,7 @@
 // encodedLength 一致性；真正的 schema/序号校验仍由 sync-client 的 transport 完成。
 
 import { SYNC_PROTOCOL_VERSION } from "./sync-chat-state";
-import { parseContentDocId } from "./sync-doc-hub";
+import { parseContentDocId } from "./sync-doc-parse";
 import type { SyncHydrationTracker } from "./sync-hydration-tracker";
 import { decodeSyncBase64Payload, decodeSyncWireJson } from "./yjs-ws";
 

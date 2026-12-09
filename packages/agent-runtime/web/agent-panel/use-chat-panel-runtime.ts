@@ -4,7 +4,7 @@ import {
   type TerminalWsUiCode,
 } from "@fenix/chat-channel";
 import { useChatPageVisible } from "@fenix/web-runtime/hooks/use-page-visible";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ChatAuthState } from "../hooks/chat-auth-state";
 import {
   bindLocalCreateToScope,
@@ -61,12 +61,14 @@ export function useChatPanelRuntime({
   authState,
   userId,
   usePeriTaskViews,
+  timelineAccessScope,
 }: {
   agentId: string | null;
   sessionId?: string | null;
   authState: ChatAuthState;
   userId: string | undefined;
   usePeriTaskViews: UsePeriTaskViews;
+  timelineAccessScope?: string;
 }): ChatPanelRuntime {
   const [connectionState, setConnectionState] = useState<ChatWsConnectionState>("disconnected");
   const [initialSyncKey, setInitialSyncKey] = useState<string | null>(null);
@@ -83,12 +85,8 @@ export function useChatPanelRuntime({
     recordIncomplete,
     complete,
   } = useChatHistoryRecovery();
-  // enter 成功后只重建失效连接，保留缓存面板、草稿和会话身份。
   const [reconnectAttempt, setReconnectAttempt] = useState(0);
-  // 非终态断开（网络抖动/服务端重启）后客户端会自动重连：标记后 UI 展示轻提示，
-  // 而不是整屏"已断开"（终态断开才需要手动干预）。connecting/connected 时清除。
   const [autoReconnecting, setAutoReconnecting] = useState(false);
-  // 终态关闭码的 UI 语义（策略表 uiCode）：只有终态关闭才有值，新连接开始时清空。
   const [terminalUiCode, setTerminalUiCode] = useState<TerminalWsUiCode | null>(null);
   const yjsWsRef = useRef<ReturnType<typeof createYjsWs> | null>(null);
   const pageVisible = useChatPageVisible();
@@ -96,18 +94,21 @@ export function useChatPanelRuntime({
   const localCreateEpochRef = useRef(0);
   const localCreateBindingRef = useRef<LocalCreateBinding>(NO_LOCAL_CREATE);
   const previousMergeScopeRef = useRef<string | null>(null);
-  // 登录态与确定性实例 key 共同约束 Y.Doc 命名空间，避免连接写入别的会话。
   const rcsSessionKey =
     agentId && userId ? createDeterministicRcsSessionId(agentId, userId, sessionId ?? undefined) : undefined;
-  // DocHub 绑定 key（SP-B1）：两个 hook 必须绑定同一会话的同一份共享 doc。
-  // 登录态未就绪时使用占位 key（此时建连守卫不会放行 WS，占位 doc 恒为空）
-  const docHubKey = rcsSessionKey ?? `__pending_${agentId ?? "unknown"}`;
+  const panelId = useId();
+  // Scoped panels must not offer state vectors or reuse cached documents from a previous grant.
+  const docHubKey =
+    rcsSessionKey && timelineAccessScope !== undefined
+      ? JSON.stringify([rcsSessionKey, panelId, timelineAccessScope, authState])
+      : (rcsSessionKey ?? `__pending_${agentId ?? "unknown"}`);
   // 默认新协议读取文本；旧连接保留历史、非文本和动作，直到新协议拥有完整历史恢复能力。
   const { state: chatState } = useChatState(docHubKey);
   const { state: legacySessionState, boundScopeKey: legacyBoundScopeKey } = useSessionState(docHubKey);
-  // ACP id 从空到首个值的补全不重建同步投影；只有真实会话切换才改变 sessionKey。
-  const syncSessionKey = useStableSyncSessionKey(docHubKey, legacySessionState.acpSessionId);
   const replacementVersion = useDocHubReplacementVersion(docHubKey);
+  const mergeScope = `${docHubKey}:${replacementVersion}`;
+  const legacyScopeReady = legacyBoundScopeKey === mergeScope;
+  const syncSessionKey = useStableSyncSessionKey(docHubKey, legacyScopeReady ? legacySessionState.acpSessionId : null);
   const syncChatSearch = typeof window === "undefined" ? "" : window.location.search;
   const syncEnabled = readSyncChatSwitch(syncChatSearch);
   const organizationId = readSyncChatOrganizationId();
@@ -118,12 +119,10 @@ export function useChatPanelRuntime({
     rcsSessionId: rcsSessionKey ?? null,
     organizationId,
     sessionKey: syncSessionKey,
-    // 投影换代（load/create）必须换同步连接：服务端按旧 Doc 代次隔离 store 与历史。
+    accessEpoch: timelineAccessScope === undefined ? undefined : docHubKey,
     projectionVersion: replacementVersion,
     connectionAttempt: reconnectAttempt,
   });
-  // 投影换代由 replacementVersion 表达；acpSessionId 补全不得触发第二次 hydrate 门控。
-  const mergeScope = `${docHubKey}:${replacementVersion}`;
   const noticeScope = JSON.stringify([organizationId, mergeScope, syncSessionKey]);
   const {
     classifiedError,
@@ -134,8 +133,6 @@ export function useChatPanelRuntime({
     clearActionError,
     clearRecoveredConnectionError,
   } = useChatErrorNotices(noticeScope);
-  // 换代后快照仍是旧 Doc，必须等 useSessionState 完成 rebind；期间所有旧投影信号一律不参与门控。
-  const legacyScopeReady = legacyBoundScopeKey === mergeScope;
   // 本地 create 只认领紧随其后的换代：跨 scope 后失效，避免另一标签的远端 load 被当成新建。
   if (previousMergeScopeRef.current !== mergeScope) {
     localCreateBindingRef.current = bindLocalCreateToScope({
@@ -203,7 +200,7 @@ export function useChatPanelRuntime({
     historyIncomplete: historyRecovery !== null,
     sendBlocked: syncDegradedBlocked,
     proof,
-    generations: getDocHubGenerations(docHubKey),
+    generations: getDocHubGenerations(docHubKey, rcsSessionKey),
   });
   const legacyFallbackUsable = syncChat.legacyFallback && legacyBaselineUsable;
   const syncRecovered =
@@ -220,7 +217,6 @@ export function useChatPanelRuntime({
   // 订阅能力由宿主注入（投影 owner 是资源包），调用方式与包内 hook 一致：顶层、无条件、传本包派生的 key。
   const { state: periTaskState } = usePeriTaskViews(docHubKey);
   useYjsDebugDump(chatState, sessionState);
-  // 待发送队列 — 同样只订阅 Session Doc（root.userInputQueue 子树），Chat Doc 的流式更新不触发重派生。
   const { state: userInputQueue } = useUserInputQueue(docHubKey);
 
   const {
@@ -259,7 +255,6 @@ export function useChatPanelRuntime({
     return () => clearInterval(interval);
   }, [pageVisible, connectionState]);
 
-  // 创建 YjsWs 连接
   // biome-ignore lint/correctness/useExhaustiveDependencies: 两种重试计数分别由 enter 和历史同步重试驱动，强制重建失效连接。
   useLayoutEffect(() => {
     if (!agentId) {
@@ -285,7 +280,10 @@ export function useChatPanelRuntime({
     const relayUrl = buildYjsUrl(agentId, {
       instanceUid: sessionId,
       rcsSessionId: rcsSessionKey,
-      acpSessionId: acpSessionIdRef.current || undefined,
+      acpSessionId:
+        timelineAccessScope === undefined || initialSyncKey === docHubKey
+          ? acpSessionIdRef.current || undefined
+          : undefined,
     });
 
     let disposed = false;
@@ -296,17 +294,17 @@ export function useChatPanelRuntime({
       onYjsUpdate: (docName, data, generation) => {
         if (disposed || !isCurrentConnection(connectionEpoch)) return;
         try {
-          applyDocHubUpdate(rcsSessionKey, docName, generation ?? "", data);
+          applyDocHubUpdate(docHubKey, docName, generation ?? "", data);
         } catch (err) {
           console.warn("[Yjs] Failed to apply update:", err);
         }
       },
       onYjsReplace: (docName, generation, data) => {
         if (disposed || !isCurrentConnection(connectionEpoch)) return;
-        replaceDocHubUpdate(rcsSessionKey, docName, generation, data);
+        replaceDocHubUpdate(docHubKey, docName, generation, data);
       },
-      getYjsStateVectors: () => getDocHubStateVectors(rcsSessionKey),
-      getYjsGenerations: () => getDocHubGenerations(rcsSessionKey),
+      getYjsStateVectors: () => getDocHubStateVectors(docHubKey, rcsSessionKey),
+      getYjsGenerations: () => getDocHubGenerations(docHubKey, rcsSessionKey),
       onError: (error) => {
         if (!disposed && isCurrentConnection(connectionEpoch)) setClassifiedError(error);
       },
@@ -317,9 +315,9 @@ export function useChatPanelRuntime({
       // 若拿它当证据，缺失文档尚未交付就会提前解除发送门禁。
       onSyncComplete: (info) => {
         if (disposed || !isCurrentConnection(connectionEpoch)) return;
-        const generations = getDocHubGenerations(rcsSessionKey);
+        const generations = getDocHubGenerations(docHubKey, rcsSessionKey);
         complete(connectionEpoch, info, generations);
-        if (recordBaseline(rcsSessionKey, organizationId, info)) clearRecoveredConnectionError();
+        if (recordBaseline(docHubKey, organizationId, info, rcsSessionKey)) clearRecoveredConnectionError();
         // onopen 早于快照；快速显示实时回复前须确认本轮两个 Doc 都已交付。
         if (
           info.generation &&
@@ -329,7 +327,7 @@ export function useChatPanelRuntime({
               generations.some((doc) => doc.docName === docName && doc.generation === info.generation),
           )
         )
-          setInitialSyncKey(rcsSessionKey);
+          setInitialSyncKey(docHubKey);
       },
       onClose: (close) => {
         if (disposed || !ownsConnection(connectionEpoch)) return;
@@ -413,6 +411,7 @@ export function useChatPanelRuntime({
     agentId,
     sessionId,
     rcsSessionKey,
+    docHubKey,
     authState,
     sendViaWs,
     handleActionAck,
@@ -432,7 +431,6 @@ export function useChatPanelRuntime({
     reconnectAttempt,
   ]);
 
-  // 从 chatState 提取 ACPMain 需要的派生状态
   const derivedState = useMemo((): ChatPanelDerivedState => {
     const caps = chatState.capabilities;
     const ms = chatState.modelState;
@@ -484,7 +482,8 @@ export function useChatPanelRuntime({
     terminalUiCode,
     rcsSessionKey,
     historyScopeKey: mergeScope,
-    timelineSnapshotBound: legacyScopeReady,
+    timelineSnapshotBound: legacyScopeReady && (timelineAccessScope === undefined || initialSyncKey === docHubKey),
+    timelineActive: pageVisible,
     timelineHistoryReady:
       legacyScopeReady && !hydration.hydrating && !syncDegradedBlocked && !historyRecovery && !syncChat.history.loading,
     chatState,

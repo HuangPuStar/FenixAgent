@@ -113,6 +113,7 @@ test.each([
   const response = await read("?preview=true", undefined, "HEAD");
   expect(response.status).toBe(status);
   expect(response.headers.get("cache-control")).toBe("no-store");
+  expect(response.headers.get("x-fenix-preview-proof")).toBe(status === 200 ? "authorized-file-v1" : null);
   expect(await response.text()).toBe("");
   expect(operations).toEqual(["stat"]);
 });

@@ -151,32 +151,36 @@ export function replaceDocHubUpdate(
 }
 
 /** 当前 hub Doc 的代次清单；WS 连接据此区分首次装载与真实换代。 */
-export function getDocHubGenerations(rcsSessionId: string): Array<{ docName: string; generation: string }> {
+export function getDocHubGenerations(
+  rcsSessionId: string,
+  wireSessionId = rcsSessionId,
+): Array<{ docName: string; generation: string }> {
   const entry = hubEntries.get(rcsSessionId);
   if (!entry) return [];
   const generations: Array<{ docName: string; generation: string }> = [];
-  if (entry.chatGeneration) generations.push({ docName: `chat:${rcsSessionId}`, generation: entry.chatGeneration });
+  if (entry.chatGeneration) generations.push({ docName: `chat:${wireSessionId}`, generation: entry.chatGeneration });
   if (entry.sessionGeneration)
-    generations.push({ docName: `session:${rcsSessionId}`, generation: entry.sessionGeneration });
+    generations.push({ docName: `session:${wireSessionId}`, generation: entry.sessionGeneration });
   return generations;
 }
 
 /** 返回当前 hub Doc 的 state vector，供 WS 重连执行差量同步。 */
 export function getDocHubStateVectors(
   rcsSessionId: string,
+  wireSessionId = rcsSessionId,
 ): Array<{ docName: string; generation: string; stateVector: Uint8Array }> {
   const entry = hubEntries.get(rcsSessionId);
   if (!entry) return [];
   const vectors: Array<{ docName: string; generation: string; stateVector: Uint8Array }> = [];
   if (entry.chatGeneration)
     vectors.push({
-      docName: `chat:${rcsSessionId}`,
+      docName: `chat:${wireSessionId}`,
       generation: entry.chatGeneration,
       stateVector: Y.encodeStateVector(entry.chatDoc),
     });
   if (entry.sessionGeneration)
     vectors.push({
-      docName: `session:${rcsSessionId}`,
+      docName: `session:${wireSessionId}`,
       generation: entry.sessionGeneration,
       stateVector: Y.encodeStateVector(entry.sessionDoc),
     });

@@ -133,3 +133,18 @@ test("preserves authoritative turn facts through exact-source sync takeover, not
   expect(unrelated[0]).toMatchObject({ sourceEntryId: "another-entry" });
   expect(unrelated[0]).not.toHaveProperty("turnId");
 });
+
+// 同源双通道先后顺序不同，也不能在补齐时清除已有权威回合身份。
+test("keeps protocol turn identity in either exact-source arrival order", () => {
+  const source = "turn_synced:assistant";
+  const synced = { ...assistant(source, "more complete answer"), sourceEntryId: source, turnId: "turn_synced" };
+  const legacy = { ...assistant(source, "answer"), sourceEntryId: source };
+  const merge = createSyncMessageMerger();
+  expect(merge([], [synced])).toEqual([expect.objectContaining({ turnId: "turn_synced" })]);
+  expect(merge([legacy], [synced])).toEqual([expect.objectContaining({ turnId: "turn_synced" })]);
+  const legacyFirst = createSyncMessageMerger();
+  legacyFirst([{ ...legacy, turnId: "turn_synced" }], []);
+  expect(legacyFirst([{ ...legacy, turnId: "turn_synced" }], [synced])).toEqual([
+    expect.objectContaining({ turnId: "turn_synced" }),
+  ]);
+});

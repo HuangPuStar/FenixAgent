@@ -10,24 +10,27 @@ type SyncComplete = Parameters<NonNullable<YjsWsOptions["onSyncComplete"]>>[0];
 export function useLegacyFallbackPresentation() {
   const [proof, setProof] = useState<LegacyBaselineProof | null>(null);
   const resetBaseline = useCallback(() => setProof(null), []);
-  const recordBaseline = useCallback((key: string, organizationId: string | null, info: SyncComplete) => {
-    const binding = createSessionDocBinding(key);
-    try {
-      const session = binding.ydoc.getMap("root").get("session") as Y.Map<unknown> | undefined;
-      const sessionId = session?.get("sessionId");
-      const next = createLegacyBaselineProof({
-        scope: JSON.stringify([organizationId, key, getDocHubReplacementVersion(key)]),
-        sessionId: typeof sessionId === "string" ? sessionId : "",
-        rcsSessionId: key,
-        docs: info.docs,
-        generation: info.generation,
-        generations: getDocHubGenerations(key),
-      });
-      if (next) setProof(next);
-      return next;
-    } finally {
-      binding.cleanup();
-    }
-  }, []);
+  const recordBaseline = useCallback(
+    (key: string, organizationId: string | null, info: SyncComplete, wireSessionId = key) => {
+      const binding = createSessionDocBinding(key);
+      try {
+        const session = binding.ydoc.getMap("root").get("session") as Y.Map<unknown> | undefined;
+        const sessionId = session?.get("sessionId");
+        const next = createLegacyBaselineProof({
+          scope: JSON.stringify([organizationId, key, getDocHubReplacementVersion(key)]),
+          sessionId: typeof sessionId === "string" ? sessionId : "",
+          rcsSessionId: wireSessionId,
+          docs: info.docs,
+          generation: info.generation,
+          generations: getDocHubGenerations(key, wireSessionId),
+        });
+        if (next) setProof(next);
+        return next;
+      } finally {
+        binding.cleanup();
+      }
+    },
+    [],
+  );
   return { proof, resetBaseline, recordBaseline };
 }

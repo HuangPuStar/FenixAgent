@@ -1,6 +1,11 @@
 import type { StructuredMessage } from "@fenix/chat-channel";
 import { applyLosslessEntryMerge } from "./sync-chat-entry-merge";
-import { assistantText, type MergeDegradation } from "./sync-chat-merge-types";
+import {
+  assistantText,
+  bindProvenSourceTurns,
+  type MergeDegradation,
+  retainExactTurnFacts,
+} from "./sync-chat-merge-types";
 
 /** 助手消息异 ID 双写的实时配对窗口；用户消息按出现次数与轮次锚点配对，不受该窗口限制。 */
 export const SYNC_MESSAGE_MATCH_WINDOW_MS = 5000;
@@ -42,15 +47,10 @@ function textOf(message: TextMessage): string {
 /** 旧侧保留非文本/错误；纯文本取更完整的一侧，避免双写传输先后导致流式正文回退。 */
 function preferredMessage(legacy: StructuredMessage, sync: StructuredMessage): StructuredMessage {
   if (!isText(legacy) || !isText(sync) || legacy.type !== sync.type) return legacy;
-  if (legacy.type === "assistant_message" && (legacy.error || legacy.chunks.some((c) => c.type !== "message"))) {
-    return legacy;
-  }
-  if (textOf(sync).length < textOf(legacy).length) return legacy;
-  // Alias or text similarity is sufficient to reconcile display, not to grant turn attribution.
-  if (legacy.sourceEntryId && legacy.sourceEntryId === sync.sourceEntryId) {
-    return { ...sync, turnId: legacy.turnId, entryStatus: legacy.entryStatus };
-  }
-  return sync;
+  const preserveLegacy =
+    (legacy.type === "assistant_message" && (legacy.error || legacy.chunks.some((c) => c.type !== "message"))) ||
+    textOf(sync).length < textOf(legacy).length;
+  return retainExactTurnFacts(preserveLegacy ? legacy : sync, legacy, sync);
 }
 
 function entryBaseId(id: string): string {
@@ -198,7 +198,7 @@ export function createSyncMessageMerger(now: () => number = Date.now, options: S
       degradedReported.add(key);
       options.onDegraded?.(degradation);
     }
-    const legacy = injected.legacy;
+    const legacy = bindProvenSourceTurns(injected.legacy, syncInput, previous);
     const sync =
       injected.consumedSyncIds.size === 0
         ? syncInput

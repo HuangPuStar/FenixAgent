@@ -93,6 +93,7 @@ interface TimelineProjectionInput {
   state?: SessionStateSnapshot;
   before?: StructuredMessage;
   after?: StructuredMessage;
+  partialAfterTurnIds?: readonly string[];
   hasEarlier: boolean;
   hasLater: boolean;
   historyReady: boolean;
@@ -106,6 +107,7 @@ export function projectTimeline({
   state,
   before,
   after,
+  partialAfterTurnIds,
   hasEarlier,
   hasLater,
   historyReady,
@@ -128,9 +130,14 @@ export function projectTimeline({
     state?.replayState === "active" || state?.status === "replaying" ? "replaying" : historyReady ? "ready" : "loading";
   const windowCompleteness: TurnPresentation["completeness"] =
     hasEarlier || hasLater ? "partial" : synchronization === "ready" ? "complete" : "unknown";
+  const groupKeys = [...groups.keys()];
+  const afterTurnIds = new Set(hasLater ? partialAfterTurnIds : undefined);
   const turns: ChatTimelineTurn[] = [];
   for (const [turnKey, group] of groups) {
     const turnId = entryIdentity(group[0]!).turnId ?? undefined;
+    const candidates = turnId ? fileCandidates(turnKey, group) : [];
+    // Same-turn file evidence is private and never grants a capability by itself.
+    const knownPaths = candidates.length ? new Set(candidates.map(({ path }) => path)) : undefined;
     const user = group.find((entry) => entry.type === "user_message");
     const chunks: Array<VisibleFragment & { id: string }> = [];
     let publicError: PublicErrorInfo | undefined;
@@ -138,7 +145,7 @@ export function projectTimeline({
       if (entry.type !== "assistant_message") continue;
       let text = "";
       for (const chunk of entry.chunks) if (chunk.type === "message") text += chunk.text;
-      if (text) chunks.push({ ...visibleFragment(text), id: entry.id });
+      if (text) chunks.push({ ...visibleFragment(text, knownPaths), id: entry.id });
       publicError = copyTimelineError(entry.error) ?? publicError;
     }
     const visibleResult = Object.freeze({
@@ -149,8 +156,10 @@ export function projectTimeline({
     });
     fragments.set(visibleResult, chunks);
     const partialBefore = previousKey === turnKey;
-    const partialAfter = nextKey === turnKey;
-    const uncertainEdge = hasLater;
+    const partialAfter = nextKey === turnKey || (turnId !== undefined && afterTurnIds.has(turnId));
+    const uncertainEdge =
+      (hasEarlier && !previousKey && groupKeys[0] === turnKey) ||
+      (hasLater && !nextKey && afterTurnIds.size === 0 && groupKeys.at(-1) === turnKey);
     const completeness =
       partialBefore || partialAfter
         ? "partial"
@@ -161,7 +170,7 @@ export function projectTimeline({
       Object.freeze({
         turnKey,
         turnId,
-        userText: user ? visibleFragment(user.content).plain : undefined,
+        userText: user ? visibleFragment(user.content, knownPaths).plain : undefined,
         presentation: Object.freeze({
           outcome: outcome(turnId, state),
           waitingForUser: turnId !== undefined && waiting.has(turnId),
@@ -175,7 +184,7 @@ export function projectTimeline({
         changedFiles: Object.freeze([]),
       }),
     );
-    if (resolveFiles && turnId) files.push(...fileCandidates(turnKey, group));
+    if (resolveFiles) files.push(...candidates);
   }
   return { turns: Object.freeze(turns), fragments, files, windowCompleteness };
 }

@@ -46,7 +46,7 @@ import {
 import { resolveChatAuthState } from "@fenix/agent-runtime/web/hooks/chat-auth-state";
 import { useSession } from "@fenix/identity/web";
 import { getPeriTaskDetail } from "@fenix/model-management/web";
-import { buildPreviewSourceUrl, readPreviewSource } from "@fenix/resource-machine/web";
+import { buildPreviewSourceUrl, isAuthorizedFilePreview, readPreviewSource } from "@fenix/resource-machine/web";
 import type { ProdViewModulesConfig } from "@fenix/resource-prod-view/web";
 import { useTaskViews } from "@fenix/resource-task/web/hooks/use-task-views";
 import { useOrgSession } from "@fenix/web-runtime/contexts/org-session";
@@ -106,7 +106,7 @@ export function ChatArea({ agentId, sessionId, visible, deletedEnvironmentIds, m
           signal,
           headers: organizationId ? { "x-active-org-id": organizationId } : undefined,
         });
-        return response.ok;
+        return isAuthorizedFilePreview(response);
       },
     }),
     [authState, userId, organizationId],

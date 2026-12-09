@@ -190,3 +190,15 @@ export function parseContentDoc(doc: Y.Doc): ParsedContentDoc {
   }
   return { contribution, recordCount, skippedRecords };
 }
+
+/** docId 谱系：`sync/content/<generation>/<blockIndex>/<nonce>`。 */
+export function parseContentDocId(docId: string): { generation: string; blockIndex: number } | null {
+  const parts = docId.split("/");
+  if (parts.length !== 5 || parts[0] !== "sync" || parts[1] !== "content") return null;
+  const generation = parts[2];
+  const nonce = parts[4];
+  if (!/^(0|[1-9][0-9]*)$/.test(parts[3])) return null;
+  const blockIndex = Number(parts[3]);
+  if (!generation || !nonce || !Number.isSafeInteger(blockIndex) || blockIndex < 0) return null;
+  return { generation, blockIndex };
+}
