@@ -153,6 +153,8 @@ function ChatPanelView({
     terminalUiCode,
     rcsSessionKey,
     historyScopeKey,
+    timelineSnapshotBound,
+    timelineHistoryReady,
     chatState,
     sessionState,
     syncChat,
@@ -236,7 +238,7 @@ function ChatPanelView({
   if (terminalUiCode === "unauthorized" || syncChat.connection.error?.code === "unauthorized") {
     return (
       <div role="alert" className="flex h-full flex-col">
-        {promptRecoveryNotice}
+        {!hostPorts.renderTimeline && promptRecoveryNotice}
         <PanelEmptyState title={t("agentAccessDenied")} description={t("agentAccessDeniedDesc")} />
       </div>
     );
@@ -277,6 +279,7 @@ function ChatPanelView({
 
   // 已连接 → 渲染 ACPMain
   if (connectionState === "connected") {
+    const waitingForTimelineScope = Boolean(hostPorts.renderTimeline && !timelineSnapshotBound);
     return (
       <TooltipProvider>
         {syncChat.connection.status === "error" &&
@@ -359,8 +362,8 @@ function ChatPanelView({
           scenePrompt={scenePrompt}
           contextKey={contextKey}
           onPromptComplete={onPromptComplete}
-          chatState={chatState}
-          sessionState={sessionState}
+          chatState={waitingForTimelineScope ? undefined : chatState}
+          sessionState={waitingForTimelineScope ? undefined : sessionState}
           connectionState={connectionState}
           // Peri Task 视图（切片 2）：会话活动面板数据，经 ACPMain 透传给 ChatInterface
           periTasks={periTasks}
@@ -378,6 +381,11 @@ function ChatPanelView({
           userInputQueue={userInputQueue}
           boundMcps={hostPorts.boundMcps}
           historyScopeKey={historyScopeKey}
+          renderTimeline={hostPorts.renderTimeline}
+          timelineAccessScope={hostPorts.timelineAccessScope}
+          authorizeTimelineFile={hostPorts.authorizeTimelineFile}
+          hasLaterHistory={syncChat.history.hasLater}
+          timelineHistoryReady={timelineHistoryReady}
           hasEarlierHistory={syncChat.history.hasEarlier}
           historyLoading={syncChat.history.loading}
           onLoadEarlierHistory={syncChat.history.loadEarlier}

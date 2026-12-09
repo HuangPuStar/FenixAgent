@@ -45,7 +45,12 @@ function preferredMessage(legacy: StructuredMessage, sync: StructuredMessage): S
   if (legacy.type === "assistant_message" && (legacy.error || legacy.chunks.some((c) => c.type !== "message"))) {
     return legacy;
   }
-  return textOf(sync).length >= textOf(legacy).length ? sync : legacy;
+  if (textOf(sync).length < textOf(legacy).length) return legacy;
+  // Alias or text similarity is sufficient to reconcile display, not to grant turn attribution.
+  if (legacy.sourceEntryId && legacy.sourceEntryId === sync.sourceEntryId) {
+    return { ...sync, turnId: legacy.turnId, entryStatus: legacy.entryStatus };
+  }
+  return sync;
 }
 
 function entryBaseId(id: string): string {

@@ -1,0 +1,78 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>CE timeline local smoke</title>
+<style>#root { width: 820px; height: 600px; }</style>
+<!-- bunx vite --config packages/ui-components/vite.config.ts --host 127.0.0.1 --port 54179 --strictPort -->
+<div id="root"></div><output id="result">running</output>
+<script type="module">
+import { createInstance } from "i18next";
+import { createElement as h } from "react";
+import { flushSync } from "react-dom";
+import { createRoot } from "react-dom/client";
+import { I18nextProvider } from "react-i18next";
+import { ChatInterface } from "../chat/shell/ChatInterface";
+import en from "../i18n/locales/en/uiComponents.json";
+import { UI_COMPONENTS_NS } from "../i18n/namespace";
+import "../styles/theme.css";
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+const assert = (value, label) => { if (!value) throw new Error(label); };
+const entries = Array.from({length: 45}, (_, index) => [
+  {type:"user_message", id:`u-${index}`, turnId:`t-${index}`, content:`Question ${index}`},
+  {type:"assistant_message", id:`a-${index}`, turnId:`t-${index}`, chunks:[{type:"message",text:`Answer ${index}`}]},
+]).flat();
+const state = { acpSessionId:"ses_fixture", sessionStatus:"ready", status:"idle", loading:null, canCancel:false, pendingQuestions:new Map(), structuredMessages:entries };
+let emit, subscribes=0, releases=0, current;
+const subscribeExternal = listener => { emit = listener; subscribes++; return () => releases++; };
+const i18n = createInstance();
+await i18n.init({lng:"en", defaultNS:UI_COMPONENTS_NS, resources:{en:{[UI_COMPONENTS_NS]:en}}});
+const classic = context => { current=context; return context.renderDefault(); };
+const custom = context => { current=context; return context.turns.map(turn => h("section",{key:turn.turnKey,"data-turn-id":turn.turnKey,style:{height:"90px"}}, turn.userText + " " + turn.visibleResult.text)); };
+const root = createRoot(document.getElementById("root"),{onCaughtError: error => { window.lastCaught = error.message; }});
+const layout = () => document.querySelector('[data-slot="chat-conversation-content"]').parentElement;
+const draw = renderer => flushSync(() => root.render(h(I18nextProvider,{i18n},h(ChatInterface,{
+  agentId:"env_fixture",rcsSessionId:"rcs_fixture",sessionState:state,projectEntries:()=>entries,
+  onSendPrompt:async()=>{throw new Error("unexpected submit");},onCancel:()=>{},onCreateSession:()=>null,onRespondPermission:()=>{},onRespondQuestion:()=>{},
+  availableCommands:[],availableModes:[],currentModeId:null,onSetMode:()=>{},supportsModeSelection:false,supportsImages:false,
+  subscribeExternal,renderTimeline:renderer,
+}))));
+const offset = (key) => Array.from(layout().querySelectorAll("[data-turn-id]")).find(node=>node.dataset.turnId===key)?.getBoundingClientRect().top - layout().getBoundingClientRect().top;
+try {
+  draw(classic);
+  await sleep(1050);
+  const log = document.querySelector('[role="log"]');
+  const scroller = layout();
+  const composer = document.querySelector("textarea");
+  await current.scrollAnchor.scrollToBottom("instant");
+  await sleep(250);
+  assert(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop < 4, "initial scroll is not pinned");
+  draw(custom);
+  await sleep(290);
+  assert(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop < 4, "switch lost bottom pin");
+  flushSync(() => emit({type:"file-reference",file:{name:"test.md",path:"user/test.md"}}));
+  const draft = composer.value;
+  assert(draft.includes("test.md"), "fixture attachment was not added");
+  scroller.scrollTop = 1244;
+  await sleep(220);
+  const before = current.scrollAnchor.captureTurnAnchor();
+  assert(!before.atBottom && before.turnKey, "expected visible historical anchor");
+  const previous = offset(before.turnKey);
+  draw(classic);
+  await sleep(290);
+  assert(Math.abs(offset(before.turnKey) - previous) < 4, `anchor drifted ${offset(before.turnKey) - previous}`);
+  assert(scroller === layout() && log === document.querySelector('[role="log"]'), "scroll shell remounted");
+  assert(composer === document.querySelector("textarea") && composer.value === draft, "draft/input changed");
+  assert(subscribes === 1 && releases === 0,"external subscription remounted");
+  const historical = current.scrollAnchor.captureTurnAnchor();
+  draw(custom);
+  await sleep(280);
+  assert(Math.abs(offset(historical.turnKey) - historical.offsetTop) < 4, "reverse switch lost history anchor");
+  draw(() => { throw new Error("sensitive-fixture"); });
+  await sleep(280);
+  assert(window.lastCaught === "CE_TIMELINE_RENDER_FAILED", "exception was not declassified");
+  assert(log.textContent.includes("Question 1") && composer.value === draft, "fallback damaged shell");
+  document.documentElement.dataset.result = "pass";
+  document.getElementById("result").textContent = "PASS: real viewport, bottom and dual historical switches, preserved input and attachment, one subscription, safe fallback";
+} catch(error) {
+  document.documentElement.dataset.result = "fail";
+  document.getElementById("result").textContent = `FAIL: ${error.message}`;
+  console.error(error);
+}
+</script></html>

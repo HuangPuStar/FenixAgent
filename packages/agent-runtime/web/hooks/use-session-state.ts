@@ -17,6 +17,7 @@ import type {
   SessionDocStatus,
   SessionStateSnapshot,
   SessionStatus,
+  TurnStatus,
 } from "@fenix/chat-channel";
 import { createYjsStore, isPublicError, type YjsStore } from "@fenix/chat-channel";
 import {
@@ -72,6 +73,10 @@ interface SessionMetaSnapshot {
   replayState: "active" | "complete" | null;
   /** 当前投影是否已有时间线（连接建立时由服务端写入）；false 表示已有内容。 */
   timelineEmpty: boolean | null;
+  activeTurnId?: string | null;
+  activeTurnStatus?: TurnStatus | null;
+  pendingUserActionTurnIds?: readonly string[];
+  hasUnattributedPendingUserAction?: boolean;
   /** permissionId → 展示选项（Session Doc pendingPermissions 的 3 值 kind 翻译而来） */
   permissionOptions: Map<string, PermissionOption[]>;
   /** questionId → AskUserQuestion 投影（Session Doc pendingQuestions，120s 过期自动剔除） */
@@ -91,8 +96,19 @@ function computeMetaSnapshot(ydoc: Y.Doc): SessionMetaSnapshot {
 
   // 行内权限按钮数据源：Session Doc 的 options（3 值 kind）翻译为 acp-link PermissionOption[]
   const permissionOptions = new Map<string, PermissionOption[]>();
+  const waitingTurns = new Set<string>();
+  let unattributedWaiting = false;
+  const noteWaiting = (turnId: unknown) => {
+    if (typeof turnId === "string" && turnId.length > 0) waitingTurns.add(turnId);
+    else unattributedWaiting = true;
+  };
+  const now = Date.now();
   if (pending) {
     for (const [permissionId, permission] of pending.entries()) {
+      const expiry = permission.get("expiresAt");
+      if (permission.get("status") === "pending" && !(typeof expiry === "string" && Date.parse(expiry) <= now)) {
+        noteWaiting(permission.get("turnId"));
+      }
       permissionOptions.set(permissionId, sessionOptionKindsToPermissionOptions(permission.get("options")));
     }
   }
@@ -102,11 +118,11 @@ function computeMetaSnapshot(ydoc: Y.Doc): SessionMetaSnapshot {
   // 与后端失效时刻一致——acp-link 侧 120s 自动 resolve 空答案，过期面板必须消失）
   const pendingQuestions = new Map<string, QuestionProjection>();
   if (questions) {
-    const now = Date.now();
     for (const [questionId, question] of questions.entries()) {
       if (question.get("status") !== "pending") continue;
       const expiresAt = question.get("expiresAt") as string | undefined;
       if (expiresAt && new Date(expiresAt).getTime() <= now) continue;
+      noteWaiting(question.get("turnId"));
       pendingQuestions.set(questionId, {
         questionId,
         status: "pending",
@@ -131,6 +147,10 @@ function computeMetaSnapshot(ydoc: Y.Doc): SessionMetaSnapshot {
     canCancel: (session?.get("canCancel") as boolean | undefined) ?? false,
     replayState: (session?.get("replayState") as "active" | "complete" | undefined) ?? null,
     timelineEmpty: (session?.get("timelineEmpty") as boolean | undefined) ?? null,
+    activeTurnId: (session?.get("activeTurnId") as string | undefined) ?? null,
+    activeTurnStatus: (session?.get("activeTurnStatus") as TurnStatus | undefined) ?? null,
+    pendingUserActionTurnIds: [...waitingTurns],
+    hasUnattributedPendingUserAction: unattributedWaiting,
     permissionOptions,
     pendingQuestions,
     agentPublicError: normalizePublicError(agent?.get("publicError")),
@@ -167,6 +187,10 @@ export function computeSessionSnapshot(
   });
   return {
     acpSessionId: meta.acpSessionId,
+    activeTurnId: meta.activeTurnId,
+    activeTurnStatus: meta.activeTurnStatus,
+    pendingUserActionTurnIds: meta.pendingUserActionTurnIds,
+    hasUnattributedPendingUserAction: meta.hasUnattributedPendingUserAction,
     sessionStatus: meta.sessionStatus,
     // 展示态直接透传后端投影字段（presenting/loading/canCancel），前端不再做任何派生
     status: meta.presenting,

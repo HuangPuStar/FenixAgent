@@ -62,6 +62,7 @@ export function entryClassName(item: Extract<ChatRenderItem, { type: "entry" }>)
 
 export interface ChatRenderItemViewProps {
   item: ChatRenderItem;
+  turnKey?: string;
   /** 是否位于活动链内：透传给本项渲染出的工具组（工具行据此做对齐补偿）。 */
   inActivityChain?: boolean;
   isLoading: boolean;
@@ -81,6 +82,7 @@ export interface ChatRenderItemViewProps {
  */
 export function ChatRenderItemView({
   item,
+  turnKey,
   inActivityChain,
   isLoading,
   sessionId,
@@ -91,7 +93,7 @@ export function ChatRenderItemView({
 }: ChatRenderItemViewProps) {
   if (item.type === "tool_group") {
     return (
-      <div>
+      <div data-turn-id={turnKey}>
         <ToolCallGroup
           entries={item.entries}
           onPreviewFile={bindPreviewFile(envId, onOpenWorkspaceFile)}
@@ -104,7 +106,7 @@ export function ChatRenderItemView({
   const entryId = item.entry.type === "tool_call" ? item.entry.toolCall.id : item.entry.id;
   const entryIsStreaming = isLoading && item.entry.type === "assistant_message";
   return (
-    <div id={`chat-entry-${entryId}`} className={entryClassName(item)}>
+    <div id={`chat-entry-${entryId}`} className={entryClassName(item)} data-turn-id={turnKey}>
       <EntryRenderer
         entry={item.entry}
         density={item.density}

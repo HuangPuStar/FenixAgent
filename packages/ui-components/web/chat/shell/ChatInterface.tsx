@@ -1,28 +1,4 @@
-/**
- * ChatInterface — 会话消息区 + 输入岛 + 上下文面板的组合容器。
- *
- * 来源：逐字复制 `packages/chat-channel/web/components/ChatInterface.tsx`（旧路径，已于 2026-09-21 由 8f364c109 删除）（结构、类名、交互与文案不变）。
- * 纯化改动点：
- * - 包内 API 客户端（`envApi` / `agentApi` / `mcpApi` / `unwrap`）与 agent 配置查询逻辑移除，
- *   绑定 MCP 列表改为 `boundMcps` prop 由宿主注入（原查询链见 `ChatInterfaceProps.boundMcps`）。
- * - `ChatStatsDispatcher` + window `chat:stats` 事件改为 `onStatsChange` 回调（节流/幂等交给宿主）。
- * - sonner `toast` 改为 `onNotice` 回调；`localStorage` 会话记忆移出组件（见 `onSessionCreated`）。
- * - `structuredToThreadEntries`（依赖 YJS doc 助手 + i18n 单例的传输/持久化投影层）改为
- *   `projectEntries` 注入。
- * - 提交链路抽到 `./internal/use-chat-input-submit`、调试快照抽到 `./internal/use-debug-snapshot`
- *   （单文件 500 行约束）；类型与工具函数全部改为包内导入，i18n 收敛到 `UI_COMPONENTS_NS`。
- * - 空状态建议提示词与消息「引用」原经 window 事件回到 ChatComposer，纯化后由
- *   `./internal/use-composer-input-bridge` 在包内自闭合（把包内事件汇入宿主注入的
- *   `subscribeExternal` 通道，见该文件说明）。
- * - `loadPeriTaskDetail` 端口与 `PeriTaskDetailSheet` 详情抽屉一并移除（2026-09-18）：`PeriTask*`
- *   三件套源自 `agent-runtime`，在 `apps/web` 无对应实现，属旧组件。`ChatStatusPanel` 的 tasks Tab
- *   仍在（`periTasks` / `periTasksLoaded` 保留）；详情入口改由 `renderPeriTaskDetail` 注入槽承接
- *   （宿主渲染自己的抽屉），未注入时任务行只读。
- * - `ContextPanel` 右栏与其开关一并移除（2026-09-18）：该面板源自 `chat-channel`，`apps/web` 从不渲染它
- *   （宿主走自己的 `apps/web/src/pages/agent-panel/ChatArea.tsx`，CE 阶段 2 任务 1.6 T5b 起由该处接管），
- *   源 ACPMain 也一直传 `hideContextPanel={true}`。
- *   `hideContextPanel` prop 随之删除；`renderEntries` / `promptUsage` 仍被状态面板与输入岛上下文计使用。
- */
+/** CE owns the conversation shell, input, permissions and submissions. */
 
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -88,6 +64,11 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
     hasEarlierHistory = false,
     historyLoading = false,
     historyScopeKey,
+    renderTimeline,
+    hasLaterHistory = false,
+    timelineHistoryReady,
+    timelineAccessScope,
+    authorizeTimelineFile,
     onLoadEarlierHistory,
     flushContext,
     onNotice,
@@ -113,22 +94,10 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
   const activeSessionId = chatState?.activeSessionId ?? null;
   const composerContextScope = rcsSessionId ?? activeSessionId ?? undefined;
 
-  // 从 Yjs sessionState 计算 loading 状态
   const isLoading = sessionState?.loading != null;
-
-  // turn 是否可取消（accepting/running/awaiting_permission）：驱动 ChatComposer 停止按钮。
-  // 与 loading 正交——running 正文流式输出期间 loading 保持非空（输出中指示器不消失），
-  // 停止按钮可用性必须由 canCancel 独立保证，不可回退到 Send 按钮
   const canCancel = sessionState?.canCancel ?? false;
-
-  // 会话系统就绪（可输入）：session.status 仅在 create/load 成功后投影为 "ready"，
-  // 无历史会话时为 null——此时输入框必须可用，由提交链路懒创建会话
-  // （否则无会话场景输入被禁用、懒创建永不触发，页面死锁在"等待会话..."）。
-  // 仅明确处于 "initializing"（会话系统初始化中，当前 acp-link 不下发该会话级
-  // 状态，保留为防御分支）时禁用输入；turn 展示态只驱动 loading/canCancel。
   const sessionReady = sessionState?.sessionStatus !== "initializing";
 
-  // 从 Yjs structuredMessages 计算渲染用的 ThreadEntry[]
   // 数据层窗口先截到最近 100 条，投影函数与 ChatView 只处理窗口内条目；更早内容由“显示更早”分批揭示。
   const structuredMessages = sessionState?.structuredMessages;
   const timelineWindow = useChatMessageWindow(
@@ -141,18 +110,12 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
     return projectEntries(timelineWindow.visible);
   }, [timelineWindow.visible, projectEntries]);
 
-  // ── Refs & retained local state (YJS does not yet carry these fields) ──
-
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const errorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // 追踪用户主动取消操作，避免取消后触发错误提示
   const userCancelledRef = useRef(false);
-  // ACP 返回的真实 token 用量（prompt/complete 响应），供输入岛上下文计展示
   const [promptUsage, setPromptUsage] = useState<TokenUsage | null>(null);
 
-  // Notify parent when active session changes
-  // （源同时把会话 ID 写入 localStorage 键 `acp_last_session_<agentId>`；该持久化属宿主策略，已移出组件，
-  //   宿主可在此回调中自行落盘。）
   const notifiedSessionRef = useRef<string | null>(null);
   useEffect(() => {
     // 回调引用变化不是会话创建；否则父组件重渲染会把待归属意图消费到旧会话。
@@ -162,8 +125,6 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
     }
     if (!activeSessionId) notifiedSessionRef.current = null;
   }, [activeSessionId, onSessionCreated]);
-
-  // ── Core operations ──
 
   const resetThreadState = useCallback(() => {
     setErrorMessage(null);
@@ -175,13 +136,6 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
     setPromptUsage(null);
   }, []);
 
-  /**
-   * 请求创建会话并归一化结果：`onCreateSession` 的返回值是本页本次创建的**回执**
-   * （宿主未升级时可能是 `void`，按「无回执」处理）。
-   *
-   * 失败与成功都返回 `null`/session id 而不是抛错：调用方（`newSession`）需要的是
-   * 「这次创建有没有确认结果」，异常在这里收敛成提示 + `console.error` 诊断上下文。
-   */
   const requestCreateSession = useCallback(async (): Promise<string | null> => {
     try {
       const receipt = await onCreateSession();
@@ -192,18 +146,13 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
       return null;
     }
   }, [onCreateSession, onNotice, t]);
-  // ── 输入岛外部事件的包内环路 ──
-  // 空状态建议提示词与消息「引用」由 ChatView 产生、ChatComposer 消费，源实现经 window
-  // 自定义事件回环；这里把包内事件并入宿主注入的订阅通道（见 `./internal/use-composer-input-bridge`）。
   const { subscribe: composerSubscribe, emit: emitComposerInput } = useComposerInputBridge(subscribeExternal);
 
-  // 建议提示词：替换草稿正文（ChatComposer 侧语义）。
   const handleApplySuggestedPrompt = useCallback(
     (prompt: string) => emitComposerInput({ type: "suggested-prompt", prompt }),
     [emitComposerInput],
   );
 
-  // 消息引用：追加一条待发送引用（配额判断与截断在 ChatComposer 内）。
   const handleQuote = useCallback(
     (text: string) => emitComposerInput({ type: "quote", quote: { text } }),
     [emitComposerInput],
@@ -273,12 +222,8 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
   // 列表与当前消息投影保持一致；执行计划等非消息条目不会影响此列表。
   const todoItems = useMemo(() => deriveTodoItems(renderEntries), [renderEntries]);
 
-  // 会话内被 Agent 修改过的文件列表 — 供状态面板展示与统计摘要回调消费
   const changedFiles = useMemo(() => extractChangedFiles(renderEntries), [renderEntries]);
 
-  // 会话统计摘要出口。源实现经 ChatStatsDispatcher 派发 window `chat:stats`
-  // （幂等签名跳过 / 1s trailing 节流 / 卸载时 flush 补发最终态），纯化后由宿主决定节流策略
-  // （宿主可直接复用 `ChatStatsDispatcher` 作为 onStatsChange 的实现）。
   useEffect(() => {
     onStatsChange?.({
       agentName: agentId,
@@ -288,11 +233,6 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
     });
   }, [agentId, modelName, renderEntries, changedFiles, onStatsChange, structuredMessages?.length]);
 
-  // =============================================================================
-  // User Actions
-  // =============================================================================
-
-  // Creates a new session by clearing current state and calling new_session
   const handleNewSession = useCallback(async (): Promise<string | null> => {
     // 正在等待 agent 响应时，阻止新建会话以避免状态混乱
     if (isLoading) {
@@ -301,7 +241,6 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
     }
 
     resetThreadState();
-    // Create new session — YJS will update chatState.activeSessionId
     return requestCreateSession();
   }, [isLoading, resetThreadState, requestCreateSession, t, onNotice]);
 
@@ -324,25 +263,12 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
     [handleNewSession, isLoading],
   );
 
-  // Cancel handler - send cancel notification to agent.
-  // Tool call status updates come from YJS sessionState.
   const handleCancel = useCallback(() => {
     // 标记为用户主动取消，后续错误提示不弹出
     userCancelledRef.current = true;
-    // Send cancel notification to server (which forwards to agent)
     onCancel();
-    // Note: isLoading is now computed from YJS sessionState.loading.
-    // The server will clear loading state upon cancel completion.
-    // Safety: if agent is dead and loading never clears, server handles the timeout.
   }, [onCancel]);
 
-  // =============================================================================
-  // Render helpers
-  // =============================================================================
-
-  // Collect pending permissions from YJS chatState
-  // ask-user-question 由 QuestionPanel 承接：过滤判定由本层注入（源实现在 lib 内固定过滤，
-  // 包内改为注入以保证 lib 不依赖宿主分类器）。
   const pendingPermissions = useMemo(
     () =>
       derivePendingPermissions(chatState?.permissions, {
@@ -400,13 +326,10 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
   return (
     <OpenUIActionProvider value={openUIAction}>
       <div className="chat-interface-root flex h-full min-w-0 min-h-0 flex-1 overflow-hidden">
-        {/* chat-interface-column 是「唯一高度链」的语义钩子：高度链的声明已随 2026-09-28「伪深层」清理
-          就近取档到本行工具类与根节点 `.chat-interface-root`（两侧同名 `chat-layout.css` 同批清空删除）。 */}
         <div className="chat-interface-column relative flex flex-1 min-h-0 min-w-0 flex-col overflow-hidden bg-white">
           {/* Peri Task 详情抽屉（宿主渲染；未注入时任务行只读） */}
           {renderPeriTaskDetail && selectedPeriTask ? renderPeriTaskDetail(selectedPeriTask, close) : null}
 
-          {/* Chat messages — unified ChatView */}
           <ChatView
             entries={renderEntries}
             isLoading={isLoading && !sessionReady ? false : isLoading}
@@ -421,6 +344,36 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
             earlierMessageCount={timelineWindow.hiddenCount}
             historyLoading={timelineWindow.loading}
             onLoadEarlierHistory={timelineWindow.loadEarlier}
+            timeline={
+              renderTimeline
+                ? {
+                    renderer: renderTimeline,
+                    scope: JSON.stringify([
+                      timelineAccessScope,
+                      historyScopeKey,
+                      agentId,
+                      rcsSessionId,
+                      detailSessionId,
+                      activeSessionId,
+                    ]),
+                    agentId,
+                    sessionId: activeSessionId ?? undefined,
+                    snapshot: sessionState ?? undefined,
+                    before:
+                      timelineWindow.hiddenCount > 0 ? structuredMessages?.[timelineWindow.hiddenCount - 1] : undefined,
+                    readonly: Boolean(readonly),
+                    historyReady: timelineHistoryReady ?? sessionState?.sessionStatus === "ready",
+                    hasLaterHistory,
+                    sessionReady,
+                    connectionState,
+                    onQuote: handleQuote,
+                    onSuggest: handleApplySuggestedPrompt,
+                    authorizeFile: authorizeTimelineFile,
+                    onOpenFile: onOpenWorkspaceFile,
+                    openUI: openUIAction,
+                  }
+                : undefined
+            }
             preWindowed
           />
 
@@ -481,7 +434,6 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
               </div>
             )}
 
-            {/* Error banner */}
             {errorMessage && (
               <div className="mx-auto max-w-3xl w-full px-4 sm:px-8 pb-1">
                 <div className="rounded-lg bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 px-3 py-2 text-sm text-red-700 dark:text-red-300 flex items-center justify-between">
@@ -498,7 +450,6 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
               </div>
             )}
 
-            {/* ChatComposer — 玻璃磨砂命令岛，整合输入框 + 元信息条 */}
             {!readonly && (
               <div className="flex-shrink-0">
                 <ChatComposer

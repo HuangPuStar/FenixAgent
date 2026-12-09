@@ -18,6 +18,7 @@ import { I18nextProvider } from "react-i18next";
 import * as Y from "yjs";
 import { ChatPanel } from "../agent-panel/ChatPanel";
 import { AGENT_CHAT_NS, agentChatResources } from "../i18n";
+import type { ChatTimelineRenderContext, ChatTimelineRenderer } from "../index";
 import {
   type FakeWebSocket,
   installFakeWebSocket,
@@ -30,7 +31,7 @@ import {
 afterEach(restoreFakeWebSocket);
 
 /** 使用真实面板和真实帧，覆盖卡片选择、历史消息与发送入口。 */
-async function renderPanel() {
+async function renderPanel(renderTimeline?: ChatTimelineRenderer) {
   installFakeWebSocket();
   const globals = globalThis as Record<string, unknown>;
   globals.getComputedStyle = win.getComputedStyle.bind(win);
@@ -46,6 +47,7 @@ async function renderPanel() {
   });
   const fetch = spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ success: true, data: { spaces: [] } }));
   const container = win.document.createElement("div");
+  win.document.body.append(container);
   const root = createRoot(container as unknown as HTMLElement);
   await act(async () =>
     root.render(
@@ -58,6 +60,7 @@ async function renderPanel() {
           hideSidebar: true,
           hostPorts: {
             authState: "ready",
+            renderTimeline,
             userId: "user-notices",
             usePeriTaskViews: () => ({ state: { tasks: [], loaded: true } }),
           },
@@ -77,6 +80,7 @@ async function renderPanel() {
     receive,
     cleanup: () => {
       act(() => root.unmount());
+      container.remove();
       fetch.mockRestore();
       win.localStorage.clear();
       if (previousStorage) Object.defineProperty(globalThis, "localStorage", previousStorage);
@@ -257,6 +261,71 @@ test("尚未恢复的同步故障持续保留可见反馈", async () => {
     expect(h.container.querySelector('[role="alert"]')?.textContent).toContain(error.id);
   } finally {
     timeout.mockRestore();
+    h.cleanup();
+  }
+});
+
+// 真实双 Y.Doc 只透传等待归属，拒权后旧 renderer 和默认回退不得再展示或操作。
+test("撤权使正文端口与权限/提问旧回调一同失效", async () => {
+  const contexts: ChatTimelineRenderContext[] = [];
+  const h = await renderPanel((context) => {
+    contexts.push(context);
+    return context.turns.map((turn) => turn.visibleResult.text).join(" ");
+  });
+  const chat = new Y.Doc();
+  const session = new Y.Doc();
+  try {
+    act(() => syncSockets()[0]!.closeFromServer(1011, "unavailable"));
+    initChatDocStructure(chat);
+    initSessionDocStructure(session);
+    const turnId = "live-turn";
+    ensureEntry(chat, { entryId: "entry", turnId, kind: "message", role: "assistant" });
+    appendEntryText(chat, "entry", "text", "text", "authorized prior response");
+    setSessionInfo(session, {
+      sessionId: "ses-notices",
+      status: "ready",
+      replayState: "complete",
+      activeTurnId: turnId,
+      activeTurnStatus: "awaiting_permission",
+    });
+    const sessionRoot = session.getMap("root");
+    const permission = new Y.Map<unknown>();
+    permission.set("turnId", turnId);
+    permission.set("status", "pending");
+    permission.set("options", [{ label: "secret permission choice" }]);
+    (sessionRoot.get("pendingPermissions") as Y.Map<Y.Map<unknown>>).set("private-request-id", permission);
+    const question = new Y.Map<unknown>();
+    question.set("status", "pending");
+    question.set("questions", [{ question: "private question payload" }]);
+    (sessionRoot.get("pendingQuestions") as Y.Map<Y.Map<unknown>>).set("private-question-id", question);
+    update(h.socket, `chat:${h.key}`, chat);
+    update(h.socket, `session:${h.key}`, session);
+    h.receive({ type: "yjs:sync-complete", docs: [`chat:${h.key}`, `session:${h.key}`], generation: "notices-g1" });
+    await act(async () => Bun.sleep(300));
+    const issued = contexts.at(-1);
+    if (!issued) throw new Error("timeline renderer was not reached");
+    expect(h.container.querySelector("[role=log]")?.textContent).toContain("authorized prior response");
+    expect(issued.turns[0]?.presentation).toMatchObject({ outcome: "pending", waitingForUser: true });
+    expect(issued.pendingUserActionTurnIds).toEqual([turnId]);
+    expect(issued.hasUnattributedPendingUserAction).toBe(true);
+    for (const secret of [
+      "secret permission choice",
+      "private-request-id",
+      "private question payload",
+      "private-question-id",
+    ])
+      expect(JSON.stringify(issued)).not.toContain(secret);
+    const frames = h.socket.sent.length;
+    act(() => h.socket.closeFromServer(4003, "unauthorized"));
+    expect(h.container.textContent).toContain("Cannot access this agent");
+    expect(h.container.textContent).not.toContain("authorized prior response");
+    expect(issued.renderDefault()).toBeNull();
+    expect(issued.renderVisibleResult(issued.turns[0]!.visibleResult)).toBeNull();
+    act(() => issued.actions.applySuggestedPrompt?.("stale draft"));
+    expect(h.socket.sent).toHaveLength(frames);
+  } finally {
+    chat.destroy();
+    session.destroy();
     h.cleanup();
   }
 });

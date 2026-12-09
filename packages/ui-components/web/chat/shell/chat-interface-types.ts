@@ -21,9 +21,13 @@ import type {
   ChangedFile,
   ChatStateSnapshot,
   ContentBlock,
+  LoadingState,
   PeriTaskViewProjection,
+  PublicErrorInfo,
+  SessionDocStatus,
   SessionMode,
   SessionStateSnapshot,
+  SessionStatus,
   StructuredMessage,
   ThreadEntry,
   TokenUsage,
@@ -139,6 +143,12 @@ export type SessionCreateReceipt = string | null | undefined;
 
 /** ChatInterface 属性。复制自源 `chat-interface-types.ts`，字段名保持一致。 */
 export interface ChatInterfaceProps {
+  /** 替换 CE 正文，滚动和输入仍由 CE 持有。 */
+  renderTimeline?: ChatTimelineRenderer;
+  hasLaterHistory?: boolean;
+  timelineHistoryReady?: boolean;
+  timelineAccessScope?: string;
+  authorizeTimelineFile?: TimelineFileAuthorizer;
   agentId?: string;
   readonly?: boolean;
   rcsSessionId?: string;
@@ -267,3 +277,96 @@ export interface ChatInterfaceHandle {
   /** 当前是否正在等待 agent 响应。 */
   isLoading: boolean;
 }
+
+/** 终态、等待、同步与窗口覆盖是相互独立的事实。 */
+export interface TurnPresentation {
+  readonly outcome: "unknown" | "pending" | "completed" | "cancelled" | "interrupted" | "failed";
+  readonly waitingForUser: boolean;
+  readonly synchronization: "ready" | "loading" | "replaying";
+  readonly completeness: "complete" | "partial" | "unknown";
+}
+
+/** 纯可见文本；富文本与动作参数不属于该契约。 */
+export interface ChatVisibleResult {
+  readonly text: string;
+}
+
+/** 已在 CE 窗口内归组的安全回合投影。 */
+export interface ChatTimelineTurn {
+  readonly turnKey: string;
+  readonly turnId?: string;
+  readonly userText?: string;
+  readonly presentation: TurnPresentation;
+  readonly partialBefore?: boolean;
+  readonly partialAfter?: boolean;
+  readonly visibleResult: ChatVisibleResult;
+  readonly publicError?: PublicErrorInfo;
+  readonly changedFiles: readonly { readonly fileId: string; readonly label: string }[];
+}
+
+/** 仅能恢复到生成锚点时的历史作用域。 */
+export interface TimelineScrollAnchor {
+  readonly historyScopeKey: string;
+  readonly atBottom: boolean;
+  readonly turnKey?: string;
+  readonly offsetTop?: number;
+}
+
+/** 操作 CE 既有滚动容器；绑定到获得此句柄的正文。 */
+export interface TimelineScrollAnchorHandle {
+  readonly isAtBottom: () => boolean;
+  readonly scrollToBottom: (behavior?: "instant" | "smooth") => void;
+  readonly captureTurnAnchor: () => TimelineScrollAnchor | null;
+  readonly restoreTurnAnchor: (anchor: TimelineScrollAnchor | null) => void;
+}
+
+/** 签发的操作仅在当前授权范围与正文中有效。 */
+export interface TimelinePresentationActions {
+  readonly quoteVisibleText?: (turnKey: string, range?: { start: number; end: number }) => void;
+  readonly applySuggestedPrompt?: (prompt: string) => void;
+  readonly openWorkspaceFile?: (fileId: string) => void;
+}
+
+/** 受信任的 CE 文件读取端口，不属于 renderer context。 */
+export type TimelineFileAuthorizer = (
+  environmentId: string,
+  relativePath: string,
+  signal: AbortSignal,
+) => Promise<boolean>;
+
+/** 宿主只接收展示窗口和受限的 CE 操作，不拥有会话提交。 */
+export interface ChatTimelineRenderContext {
+  readonly agentId?: string;
+  readonly sessionId?: string;
+  readonly historyScopeKey: string;
+  readonly turns: readonly ChatTimelineTurn[];
+  readonly preWindowed: true;
+  readonly windowCompleteness: TurnPresentation["completeness"];
+  readonly isLoading: boolean;
+  readonly canCancel: boolean;
+  readonly sessionReady: boolean;
+  readonly readonly: boolean;
+  readonly sessionStatus: SessionDocStatus | null;
+  readonly presentingStatus: SessionStatus | null;
+  readonly loadingState: LoadingState | null;
+  readonly replayState: "active" | "complete" | null;
+  readonly timelineEmpty: boolean | null;
+  readonly connectionState?: string;
+  readonly sessionError: PublicErrorInfo | null;
+  readonly pendingUserActionTurnIds: readonly string[];
+  readonly hasUnattributedPendingUserAction: boolean;
+  readonly hasEarlierHistory: boolean;
+  readonly earlierMessageCount: number;
+  readonly hasLaterHistory: boolean;
+  readonly historyLoading: boolean;
+  readonly onLoadEarlierHistory: () => void;
+  readonly actions: TimelinePresentationActions;
+  readonly scrollAnchor: TimelineScrollAnchorHandle;
+  readonly emptyTitle?: string;
+  readonly emptyDescription?: string;
+  readonly renderDefault: () => ReactNode;
+  readonly renderVisibleResult: (result: ChatVisibleResult) => ReactNode;
+}
+
+/** 可选的纯正文渲染端口。 */
+export type ChatTimelineRenderer = (context: ChatTimelineRenderContext) => ReactNode;

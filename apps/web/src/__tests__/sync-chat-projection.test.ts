@@ -131,6 +131,7 @@ describe("sync content Doc 只读投影", () => {
         type: "assistant_message",
         id: "turn_1:assistant",
         entryBaseId: "turn_1:assistant",
+        sourceEntryId: "turn_1:assistant",
         entryBoundaryOrdinal: 0,
         entryBoundaryToolId: null,
         entryBoundaryCount: 0,
@@ -151,7 +152,9 @@ describe("sync content Doc 只读投影", () => {
       payload: contentDocUpdate([{ entryId: "turn_1:user", kind: "text", payload: "hi" }], 1),
     });
     await flushProjection();
-    expect(latest().messages).toEqual([{ type: "user_message", id: "turn_1:user", content: "hi", seq: 0, ts: 0 }]);
+    expect(latest().messages).toEqual([
+      { type: "user_message", id: "turn_1:user", sourceEntryId: "turn_1:user", content: "hi", seq: 0, ts: 0 },
+    ]);
   });
 
   // final descriptor 只提供完成时间，不把描述符 JSON 当正文；只有描述符的 entry 不产生消息。
@@ -180,6 +183,7 @@ describe("sync content Doc 只读投影", () => {
         type: "assistant_message",
         id: "turn_2:assistant",
         entryBaseId: "turn_2:assistant",
+        sourceEntryId: "turn_2:assistant",
         entryBoundaryOrdinal: 0,
         entryBoundaryToolId: null,
         entryBoundaryCount: 0,

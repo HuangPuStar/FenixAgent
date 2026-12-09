@@ -1,6 +1,7 @@
 // packages/chat-channel/src/types.ts
+
 import type * as Y from "yjs";
-import type { QuestionProjection, SessionDocStatus } from "./schema";
+import type { ChatEntryStatus, QuestionProjection, SessionDocStatus, TurnStatus } from "./schema";
 
 // ── Session 级别状态 ──
 
@@ -153,6 +154,11 @@ export interface TokenUsage {
 }
 
 export interface SessionStateSnapshot {
+  activeTurnId?: string | null;
+  activeTurnStatus?: TurnStatus | null;
+  /** 只读等待归属，不携带请求 ID、问题或审批选项。 */
+  pendingUserActionTurnIds?: readonly string[];
+  hasUnattributedPendingUserAction?: boolean;
   /** 当前快照所属的 ACP Session ID，用于在会话切换时识别和丢弃过期状态 */
   acpSessionId: string;
   /**
@@ -205,7 +211,9 @@ export interface SessionStateSnapshot {
 
 // ── Structured Messages (Yjs timeline types, Phase C) ──
 
-export type AssistantChunk = { type: "thought"; text: string } | { type: "message"; text: string };
+export type AssistantChunk =
+  | { type: "thought"; text: string; visibility?: "summary" | "hidden" }
+  | { type: "message"; text: string };
 
 export interface ToolCallContentBlock {
   type: "content" | "diff" | "terminal";
@@ -250,6 +258,7 @@ export interface YjsHistoryIncomplete {
 }
 
 export interface ToolCallMessage {
+  turnId?: string | null;
   type: "tool_call";
   id: string;
   title: string;
@@ -266,6 +275,9 @@ export interface ToolCallMessage {
 }
 
 export interface AssistantMessage {
+  turnId?: string | null;
+  entryStatus?: ChatEntryStatus;
+  sourceEntryId?: string;
   type: "assistant_message";
   id: string;
   chunks: AssistantChunk[];
@@ -293,6 +305,9 @@ export interface AssistantMessage {
 }
 
 export interface UserMessage {
+  turnId?: string | null;
+  entryStatus?: ChatEntryStatus;
+  sourceEntryId?: string;
   type: "user_message";
   id: string;
   content: string;

@@ -59,6 +59,7 @@ function renderChainToolGroup(entries: ToolCallEntry[]) {
 
 export interface ActivityChainProps {
   items: ChatRenderItem[];
+  turnKey?: string;
   /** 整条时间线是否仍在加载（用于判断末尾思考是否仍在产出）。 */
   isLoading: boolean;
   /** 当前会话末条条目；只有它会被当作流式内容。 */
@@ -80,6 +81,7 @@ export interface ActivityChainProps {
 /** 活动链：折叠标题 + 可收起的逐项内容。 */
 export function ActivityChain({
   items,
+  turnKey,
   isLoading,
   lastEntry,
   afterMessage,
@@ -109,6 +111,7 @@ export function ActivityChain({
       // 标题与正文左缘对齐，轨道缩进只作用于展开后的链内条目（见下方 rail 包裹层）。
       // 上下对称的 `my-2` 与相邻条目各自的 `py-3` 组成一致的过程块间距。
       className="grid gap-px mx-0 my-2"
+      data-turn-id={turnKey}
       data-slot="chat-activity-chain"
       data-after-message={afterMessage || undefined}
     >

@@ -258,6 +258,7 @@ export interface ToolCallDisplayData {
 
 /** 工具调用结构化消息。复制自 `@fenix/chat-channel`（`src/types.ts`）。 */
 export interface ToolCallMessage {
+  turnId?: string | null;
   type: "tool_call";
   id: string;
   title: string;
@@ -275,6 +276,9 @@ export interface ToolCallMessage {
 
 /** 助手结构化消息。复制自 `@fenix/chat-channel`（`src/types.ts`）。 */
 export interface AssistantMessage {
+  turnId?: string | null;
+  entryStatus?: ChatEntryStatus;
+  sourceEntryId?: string;
   type: "assistant_message";
   id: string;
   chunks: AssistantChunk[];
@@ -286,6 +290,9 @@ export interface AssistantMessage {
 
 /** 用户结构化消息。复制自 `@fenix/chat-channel`（`src/types.ts`）。 */
 export interface UserMessage {
+  turnId?: string | null;
+  entryStatus?: ChatEntryStatus;
+  sourceEntryId?: string;
   type: "user_message";
   id: string;
   content: string;
@@ -311,6 +318,11 @@ export type StructuredMessage = AssistantMessage | UserMessage | ToolCallMessage
 
 /** Session Doc 级状态快照（时间线渲染输入）。复制自 `@fenix/chat-channel`（`src/types.ts`）。 */
 export interface SessionStateSnapshot {
+  activeTurnId?: string | null;
+  activeTurnStatus?: TurnStatus | null;
+  /** 只读等待归属，不携带请求 ID、问题或审批选项。 */
+  pendingUserActionTurnIds?: readonly string[];
+  hasUnattributedPendingUserAction?: boolean;
   /** 当前快照所属的 ACP Session ID，用于在会话切换时识别和丢弃过期状态 */
   acpSessionId: string;
   /**
@@ -335,3 +347,14 @@ export interface SessionStateSnapshot {
   /** Agent 运行时错误（后端 agent.publicError 投影而来）。 */
   agentPublicError?: PublicErrorInfo | null;
 }
+
+export type ChatEntryStatus = "pending" | "streaming" | "completed" | "cancelled" | "error";
+export type TurnStatus =
+  | "accepting"
+  | "running"
+  | "awaiting_permission"
+  | "cancelling"
+  | "cancelled"
+  | "interrupted"
+  | "failed"
+  | "completed";

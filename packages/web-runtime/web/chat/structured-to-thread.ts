@@ -109,10 +109,14 @@ export function structuredToThreadEntries(messages: readonly StructuredMessage[]
         entries.push({
           type: "assistant_message",
           id: m.id,
+          turnId: m.turnId,
+          sourceEntryId: m.sourceEntryId ?? m.entryBaseId,
+          entryStatus: m.entryStatus,
           chunks: m.chunks.map(
             (c): AssistantChunk => ({
               type: c.type,
               text: c.text,
+              ...(c.type === "thought" ? { visibility: c.visibility } : {}),
             }),
           ),
           error: m.error,
@@ -123,6 +127,9 @@ export function structuredToThreadEntries(messages: readonly StructuredMessage[]
         entries.push({
           type: "user_message",
           id: m.id,
+          turnId: m.turnId,
+          sourceEntryId: m.sourceEntryId,
+          entryStatus: m.entryStatus,
           content: m.content,
         });
         break;
@@ -153,6 +160,7 @@ export function structuredToThreadEntries(messages: readonly StructuredMessage[]
 
         const toolCallData: ToolCallData = {
           id: m.id,
+          turnId: m.turnId,
           title: m.title,
           status: mapStatus(m.status),
           content: m.content as ToolCallData["content"],

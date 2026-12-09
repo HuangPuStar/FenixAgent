@@ -13,6 +13,18 @@
  *   的 `web/pages/login/LoginPage` 口径）。
  */
 
+/** 主机只消费安全正文契约；内部分组、窗口及授权记录不导出。 */
+export type {
+  ChatTimelineRenderContext,
+  ChatTimelineRenderer,
+  ChatTimelineTurn,
+  ChatVisibleResult,
+  TimelineFileAuthorizer,
+  TimelinePresentationActions,
+  TimelineScrollAnchor,
+  TimelineScrollAnchorHandle,
+  TurnPresentation,
+} from "@fenix/ui-components/chat/shell/chat-interface-types";
 export { ChatPanel, type ChatPanelProps } from "./agent-panel/ChatPanel";
 export type {
   ChatPanelHostPorts,

@@ -11,7 +11,7 @@
  */
 
 import type { PermissionOption, PlanEntryData, ToolCallContent } from "./types-acp-protocol";
-import type { PublicErrorInfo } from "./types-chat-projection";
+import type { ChatEntryStatus, PublicErrorInfo } from "./types-chat-projection";
 
 /** 工具调用状态。复制自 `apps/web/src/lib/types.ts`（旧路径，已于 2026-09-21 由 6679b4648 删除）。 */
 export type ToolCallStatus = "running" | "complete" | "error" | "waiting_for_confirmation" | "rejected" | "canceled";
@@ -85,6 +85,7 @@ export interface ToolCallDisplay {
 
 /** 工具调用数据。复制自 `apps/web/src/lib/types.ts`（旧路径，已于 2026-09-21 由 6679b4648 删除）。 */
 export interface ToolCallData {
+  turnId?: string | null;
   id: string;
   title: string;
   status: ToolCallStatus;
@@ -117,7 +118,9 @@ export interface ToolCallData {
  * 助手消息块 — 普通消息或思考过程。
  * 复制自 `apps/web/src/lib/types.ts`（旧路径，已于 2026-09-21 由 6679b4648 删除）（`@fenix/chat-channel` 同名类型结构一致，不再重复定义）。
  */
-export type AssistantChunk = { type: "message"; text: string } | { type: "thought"; text: string };
+export type AssistantChunk =
+  | { type: "message"; text: string }
+  | { type: "thought"; text: string; visibility?: "summary" | "hidden" };
 
 /**
  * 用户消息中的图片（base64）。复制自 `apps/web/src/lib/types.ts`（旧路径，已于 2026-09-21 由 6679b4648 删除）。
@@ -140,6 +143,9 @@ export interface UserMessageImage {
 
 /** 用户消息条目。复制自 `apps/web/src/lib/types.ts`（旧路径，已于 2026-09-21 由 6679b4648 删除）。 */
 export interface UserMessageEntry {
+  turnId?: string | null;
+  entryStatus?: ChatEntryStatus;
+  sourceEntryId?: string;
   type: "user_message";
   id: string;
   content: string;
@@ -148,6 +154,9 @@ export interface UserMessageEntry {
 
 /** 助手消息条目。复制自 `apps/web/src/lib/types.ts`（旧路径，已于 2026-09-21 由 6679b4648 删除）。 */
 export interface AssistantMessageEntry {
+  turnId?: string | null;
+  entryStatus?: ChatEntryStatus;
+  sourceEntryId?: string;
   type: "assistant_message";
   id: string;
   chunks: AssistantChunk[];

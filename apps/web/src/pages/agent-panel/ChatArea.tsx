@@ -46,6 +46,7 @@ import {
 import { resolveChatAuthState } from "@fenix/agent-runtime/web/hooks/chat-auth-state";
 import { useSession } from "@fenix/identity/web";
 import { getPeriTaskDetail } from "@fenix/model-management/web";
+import { buildPreviewSourceUrl, readPreviewSource } from "@fenix/resource-machine/web";
 import type { ProdViewModulesConfig } from "@fenix/resource-prod-view/web";
 import { useTaskViews } from "@fenix/resource-task/web/hooks/use-task-views";
 import { useOrgSession } from "@fenix/web-runtime/contexts/org-session";
@@ -96,8 +97,19 @@ export function ChatArea({ agentId, sessionId, visible, deletedEnvironmentIds, m
       userId,
       usePeriTaskViews: useTaskViews,
       loadPeriTaskDetail: getPeriTaskDetail,
+      timelineAccessScope: JSON.stringify([organizationId, userId]),
+      authorizeTimelineFile: async (environmentId, path, signal) => {
+        const response = await readPreviewSource(buildPreviewSourceUrl(environmentId, path), {
+          method: "HEAD",
+          cache: "no-store",
+          redirect: "error",
+          signal,
+          headers: organizationId ? { "x-active-org-id": organizationId } : undefined,
+        });
+        return response.ok;
+      },
     }),
-    [authState, userId],
+    [authState, userId, organizationId],
   );
 
   const { slots } = useChatAreaSlots(

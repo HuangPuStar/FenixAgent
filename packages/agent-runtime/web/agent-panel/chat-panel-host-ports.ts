@@ -24,7 +24,11 @@
 
 import type { PeriTaskViewProjection } from "@fenix/chat-channel";
 import type { PeriTaskDetailSheetProps } from "@fenix/ui-components/chat/panels/PeriTaskDetailSheet";
-import type { BoundMcpOption } from "@fenix/ui-components/chat/shell/chat-interface-types";
+import type {
+  BoundMcpOption,
+  ChatTimelineRenderer,
+  TimelineFileAuthorizer,
+} from "@fenix/ui-components/chat/shell/chat-interface-types";
 import type { ChatAuthState } from "../hooks/chat-auth-state";
 
 /** `usePeriTaskViews` 的返回结构（与 `@fenix/resource-task` 的 `useTaskViews` 返回逐字段一致）。 */
@@ -61,4 +65,10 @@ export interface ChatPanelHostPorts {
   loadPeriTaskDetail?: PeriTaskDetailLoader;
   /** 已绑定 MCP 列表；未注入时命令菜单不含 MCP 条目。 */
   boundMcps?: readonly BoundMcpOption[];
+  /** 可选正文插槽，不接管 CE 交互。 */
+  renderTimeline?: ChatTimelineRenderer;
+  /** 受信任的读取授权端口；不会进入 renderer context。 */
+  authorizeTimelineFile?: TimelineFileAuthorizer;
+  /** 宿主授权范围变化时撤销旧正文与回调。 */
+  timelineAccessScope?: string;
 }

@@ -7,6 +7,7 @@
 // 的对外形状不变。
 
 import {
+  type ChatEntryStatus,
   getEntriesMap,
   getEntryOrder,
   getToolCallsMap,
@@ -22,6 +23,20 @@ function blockText(block: Y.Map<unknown> | undefined): string {
   if (!block) return "";
   const text = block.get("text");
   return text instanceof Y.Text ? text.toString() : "";
+}
+
+function readId(value: unknown): string | null {
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+function readEntryStatus(value: unknown): ChatEntryStatus | undefined {
+  return value === "pending" ||
+    value === "streaming" ||
+    value === "completed" ||
+    value === "cancelled" ||
+    value === "error"
+    ? value
+    : undefined;
 }
 
 /** 透明读取普通对象或 Y.Map 中的完整公开错误。 */
@@ -145,12 +160,21 @@ function deriveEntryMessages(
   const blocks = entry.get("blocks") as Y.Map<Y.Map<unknown>> | undefined;
   const ts = entry.get("createdAt") ? new Date(entry.get("createdAt") as string).getTime() : Date.now();
 
+  const identity = {
+    sourceEntryId: entryId,
+    turnId: readId(entry.get("turnId")),
+    entryStatus: readEntryStatus(entry.get("status")),
+  };
+
   if (kind === "message" && role === "user") {
     const content = blockOrder
-      .map((blockId) => blockText(blocks?.get(blockId)))
+      .map((blockId) => {
+        const block = blocks?.get(blockId);
+        return block?.get("type") === "text" ? blockText(block) : "";
+      })
       .filter(Boolean)
       .join("\n");
-    derived.push({ type: "user_message", id: entryId, content, seq: orderIndex, ts });
+    derived.push({ type: "user_message", id: entryId, ...identity, content, seq: orderIndex, ts });
     return derived;
   }
 
@@ -166,6 +190,7 @@ function deriveEntryMessages(
         type: "assistant_message",
         // 首段沿用 entryId（兼容既有消费者），后续段追加段号保证 React key 唯一
         id: segment === 0 ? entryId : `${entryId}#${segment}`,
+        ...identity,
         chunks,
         seq: startOutputSeq + derived.length,
         ts,
@@ -194,6 +219,7 @@ function deriveEntryMessages(
         const toolMessage: StructuredMessage = {
           type: "tool_call",
           id: toolCallId,
+          turnId: readId(tool.get("turnId")) ?? identity.turnId,
           title: (tool.get("name") as string) || "",
           status: mapToolCallMessageStatus(status),
           content: [],
@@ -211,8 +237,14 @@ function deriveEntryMessages(
         continue;
       }
       const text = blockText(block);
-      if (blockType === "reasoning" && text) chunks.push({ type: "thought", text });
-      else if (blockType === "text" && text) chunks.push({ type: "message", text });
+      if (blockType === "reasoning" && text) {
+        const visibility = block.get("visibility");
+        chunks.push({
+          type: "thought",
+          text,
+          ...(visibility === "summary" || visibility === "hidden" ? { visibility } : {}),
+        });
+      } else if (blockType === "text" && text) chunks.push({ type: "message", text });
     }
     flushChunks();
     // turn 失败错误（ChatEntry.error）：挂到最后一段助手消息；整段无文本（纯失败 turn）
@@ -237,6 +269,7 @@ function deriveEntryMessages(
         derived.push({
           type: "assistant_message",
           id: `${entryId}#error`,
+          ...identity,
           chunks: [],
           seq: startOutputSeq + derived.length,
           ts,

@@ -24,7 +24,9 @@ import type {
   ChatNotice,
   ChatSpaceItem,
   ChatStatsSummary,
+  ChatTimelineRenderer,
   SessionCreateReceipt,
+  TimelineFileAuthorizer,
   UserInputQueueEnqueueRequest,
   UserInputQueueView,
 } from "./chat-interface-types";
@@ -33,12 +35,6 @@ import { useAcpSessionBootstrap } from "./internal/use-acp-session-bootstrap";
 import { useSpaceActionRunner } from "./internal/use-space-action-runner";
 import { SessionSelectFallbackProvider, SidebarSessionList } from "./sidebar-session-list";
 
-/**
- * ACPMain 属性。复制自 `packages/chat-channel/web/components/ACPMain.tsx`（旧路径，已于 2026-09-21 由 8f364c109 删除）。
- * 纯化改动点：`sidebarOpen` / `onSidebarOpenChange` 取代 localStorage `acp-sidebar-open`；
- * `onNotice` 取代 sonner toast；并把宿主端口（`boundMcps` / `projectEntries` / `flushContext` /
- * Composer 上传相关回调 / `onStatsChange` / `onOpenWorkspaceFile`）透传给 ChatInterface。
- */
 interface ACPMainProps {
   agentId?: string;
   readonly?: boolean;
@@ -53,7 +49,6 @@ interface ACPMainProps {
   sessionState?: SessionStateSnapshot | null;
   connectionState?: string;
 
-  // ── 出站操作回调（替代 client 方法）──
   onSendPrompt: (contentBlocks: ContentBlock[]) => Promise<void> | void;
   onCancel: () => void;
   onCreateSession: () => SessionCreateReceipt | Promise<SessionCreateReceipt>;
@@ -67,7 +62,6 @@ interface ACPMainProps {
   /** AskUserQuestion 答案回传（按问题顺序；多选题答案为 string[]） */
   onRespondQuestion: (questionId: string, answers: Array<string | string[]>) => void;
 
-  // ── 状态 props（替代 client.state / client.xxx 读取）──
   supportsImages?: boolean;
   supportsLoadSession?: boolean;
   supportsResumeSession?: boolean;
@@ -87,7 +81,6 @@ interface ACPMainProps {
   /** Peri Task 详情抽屉注入槽（透传给 ChatInterface，见 `chat-interface-types`） */
   renderPeriTaskDetail?: (task: PeriTaskViewProjection, close: () => void) => ReactNode;
 
-  // ── 纯化新增端口 ──
   /**
    * 桌面侧边栏展开状态（受控）。不传时为非受控、默认展开。
    * 源实现把该状态持久化在 localStorage 键 `acp-sidebar-open`，持久化已移交宿主。
@@ -101,6 +94,11 @@ interface ACPMainProps {
   projectEntries?: (structuredMessages: readonly StructuredMessage[]) => ThreadEntry[];
   /** 协议层仍有更早历史可加载（透传给 ChatInterface）。 */
   hasEarlierHistory?: boolean;
+  renderTimeline?: ChatTimelineRenderer;
+  hasLaterHistory?: boolean;
+  timelineHistoryReady?: boolean;
+  timelineAccessScope?: string;
+  authorizeTimelineFile?: TimelineFileAuthorizer;
   /** 协议层更早历史加载中（透传给 ChatInterface）。 */
   historyLoading?: boolean;
   /** 会话/投影换代键；变化时重置首屏窗口（透传给 ChatInterface）。 */
@@ -131,10 +129,6 @@ interface ACPMainProps {
   onDispatchUserInputs?: (inputIds: string[]) => boolean;
   /** 取回（控制面 `takeback_user_input`） */
   onTakebackUserInput?: (inputId: string) => boolean;
-  /**
-   * 打开工作区文件（透传给 ChatInterface）：用户消息正文中的 `@./path` 引用与状态面板的
-   * 变更文件行都用它。源实现经宿主的预览事件总线派发；未注入时点击文件不产生跳转。
-   */
   onOpenWorkspaceFile?: (envId: string, path: string) => void;
   /** 会话统计摘要出口（透传给 ChatInterface，替代 window `chat:stats` 事件） */
   onStatsChange?: (stats: ChatStatsSummary) => void;
@@ -210,6 +204,11 @@ export function ACPMain({
   boundMcps,
   projectEntries,
   hasEarlierHistory,
+  renderTimeline,
+  hasLaterHistory,
+  timelineHistoryReady,
+  timelineAccessScope,
+  authorizeTimelineFile,
   historyLoading,
   historyScopeKey,
   onLoadEarlierHistory,
@@ -252,9 +251,6 @@ export function ACPMain({
   const chatRef = useRef<ChatInterfaceHandle>(null);
   const runSpaceAction = useSpaceActionRunner(onNotice);
 
-  // 侧边栏状态的持久化（源为 localStorage `acp-sidebar-open`）已移交宿主：见 `onSidebarOpenChange`。
-
-  // ── Callbacks（直接调用 props 回调）──
   const handleSendPrompt = useCallback(
     async (contentBlocks: ContentBlock[]) => {
       const result = onSendPrompt(contentBlocks);
@@ -284,7 +280,6 @@ export function ACPMain({
   // 用户主动切换会话时收起移动端抽屉（自动恢复不动它）
   const closeMobileSidebar = useCallback(() => setMobileSidebarOpen(false), []);
 
-  // ── 会话引导与切换编排（300ms 防抖选最近会话 / 延迟 activeSessionId / 失败高亮回退）──
   const { sessions, initialActiveSessionId, setInitialActiveSessionId, sessionSelectFallback, handleSelectSession } =
     useAcpSessionBootstrap({
       connectionState,
@@ -320,8 +315,6 @@ export function ACPMain({
     [onAssignSession, runSpaceAction],
   );
 
-  // 不带分组的普通新建（ChatHeader / 侧栏头部的 +）：不再需要清理归属意图——
-  // 归属只由上面这次调用的回执决定，不存在跨调用的待消费状态。
   const handleNewSession = useCallback(() => {
     void chatRef.current?.newSession();
   }, []);
@@ -342,7 +335,6 @@ export function ACPMain({
           acp-main-root：共享高度链与 ChatHeader 样式的作用域钩子 */}
       <div className="acp-main-root flex h-full w-full min-w-0 min-h-0 flex-col overflow-hidden bg-white text-gray-800">
         {/* 顶部 ChatHeader — 仅展示当前会话标题；会话列表统一从侧边栏进入 */}
-        {/* readonly 时整体隐藏 */}
         {!readonly && (
           <ChatHeader
             activeSessionId={initialActiveSessionId}
@@ -391,12 +383,10 @@ export function ACPMain({
           />
         )}
 
-        {/* 主体：横向 sidebar + chat */}
         <div className="flex flex-1 min-h-0">
           {/* 左侧 sidebar — 仅在 sidebarOpen 且非 readonly/hideSidebar 时渲染，关闭时完全不占位 */}
           {!readonly && !hideSidebar && sidebarOpen && (
             <div className="hidden w-54.5 border-r border-gray-100 bg-white md:flex flex-col transition-all duration-200 flex-shrink-0">
-              {/* 头部：标题 + 新会话按钮 */}
               <div className="flex items-center justify-between px-3 py-2.5">
                 <span className="text-xs font-display font-semibold text-text-muted uppercase tracking-widest px-1">
                   {t("chat.components.acpMain.sessions")}
@@ -480,6 +470,11 @@ export function ACPMain({
               boundMcps={boundMcps}
               projectEntries={projectEntries}
               hasEarlierHistory={hasEarlierHistory}
+              renderTimeline={renderTimeline}
+              hasLaterHistory={hasLaterHistory}
+              timelineHistoryReady={timelineHistoryReady}
+              timelineAccessScope={timelineAccessScope}
+              authorizeTimelineFile={authorizeTimelineFile}
               historyLoading={historyLoading}
               historyScopeKey={historyScopeKey}
               onLoadEarlierHistory={onLoadEarlierHistory}

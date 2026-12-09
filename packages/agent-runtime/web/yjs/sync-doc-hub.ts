@@ -356,11 +356,12 @@ export function createSyncContentProjectionHub(options: SyncContentProjectionHub
           const id = segment.ordinal === 0 ? row.entryId : `${row.entryId}#${segment.ordinal}`;
           const messageSeq = seq + index;
           return type === "user_message"
-            ? { type: "user_message", id, content: segment.text, seq: messageSeq, ts }
+            ? { type: "user_message", id, sourceEntryId: row.entryId, content: segment.text, seq: messageSeq, ts }
             : {
                 type: "assistant_message",
                 id,
                 entryBaseId: row.entryId,
+                sourceEntryId: row.entryId,
                 entryBoundaryOrdinal: segment.ordinal,
                 entryBoundaryToolId: segment.boundaryToolId,
                 ...(segment.boundaryMarkerOrdinal !== null

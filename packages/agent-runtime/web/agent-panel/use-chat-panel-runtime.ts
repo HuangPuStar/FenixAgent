@@ -96,9 +96,7 @@ export function useChatPanelRuntime({
   const localCreateEpochRef = useRef(0);
   const localCreateBindingRef = useRef<LocalCreateBinding>(NO_LOCAL_CREATE);
   const previousMergeScopeRef = useRef<string | null>(null);
-  // 登录态驱动 rcsSessionKey 与建连守卫；宿主注入的 authState 未就绪/失败时不得建连，
-  // 否则服务端快照会落入错误 Y.Doc 命名空间（历史竞态根因）。
-  // 与服务端使用相同的确定性实例 key，避免快照落入不同 Y.Doc 命名空间。
+  // 登录态与确定性实例 key 共同约束 Y.Doc 命名空间，避免连接写入别的会话。
   const rcsSessionKey =
     agentId && userId ? createDeterministicRcsSessionId(agentId, userId, sessionId ?? undefined) : undefined;
   // DocHub 绑定 key（SP-B1）：两个 hook 必须绑定同一会话的同一份共享 doc。
@@ -486,6 +484,9 @@ export function useChatPanelRuntime({
     terminalUiCode,
     rcsSessionKey,
     historyScopeKey: mergeScope,
+    timelineSnapshotBound: legacyScopeReady,
+    timelineHistoryReady:
+      legacyScopeReady && !hydration.hydrating && !syncDegradedBlocked && !historyRecovery && !syncChat.history.loading,
     chatState,
     sessionState,
     syncChat,

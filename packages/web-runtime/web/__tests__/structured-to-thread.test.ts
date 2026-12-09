@@ -54,16 +54,41 @@ describe("chatDocEntriesToStructuredMessages", () => {
     expect(messages).toHaveLength(13);
 
     // 首段沿用 entryId（兼容既有消费者）
-    expect(messages[1]).toMatchObject({ type: "assistant_message", id: "turn_1:assistant" });
+    expect(messages[0]).toMatchObject({
+      type: "user_message",
+      turnId: "turn_1",
+      sourceEntryId: "turn_1:user",
+      entryStatus: "completed",
+    });
+    expect(messages[1]).toMatchObject({
+      type: "assistant_message",
+      id: "turn_1:assistant",
+      turnId: "turn_1",
+      sourceEntryId: "turn_1:assistant",
+      entryStatus: "streaming",
+    });
     expect(textOf(messages[1])).toBe("first");
 
     // 工具条目按真实顺序插在两段文本之间
     for (let i = 0; i < 10; i++) {
-      expect(messages[2 + i].type).toBe("tool_call");
+      expect(messages[2 + i]).toMatchObject({ type: "tool_call", turnId: "turn_1" });
     }
 
     // 第二段切分为独立消息，id 追加段号保证 React key 唯一
-    expect(messages[12]).toMatchObject({ type: "assistant_message", id: "turn_1:assistant#1" });
+    expect(messages[12]).toMatchObject({
+      type: "assistant_message",
+      id: "turn_1:assistant#1",
+      sourceEntryId: "turn_1:assistant",
+      turnId: "turn_1",
+    });
+    const thread = structuredToThreadEntries(messages);
+    expect(thread[12]).toMatchObject({
+      type: "assistant_message",
+      id: "turn_1:assistant#1",
+      sourceEntryId: "turn_1:assistant",
+      turnId: "turn_1",
+    });
+    expect(thread[2]).toMatchObject({ type: "tool_call", toolCall: { turnId: "turn_1" } });
     expect(textOf(messages[12])).toBe("second");
   });
 

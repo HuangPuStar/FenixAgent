@@ -96,11 +96,11 @@ function blockBounds(
   return { blockStart, blockEnd };
 }
 
-/**
- * 判定一条 entry 的缺口如何落位。
- *
- * 只在「工具数 == 分段边界数」时给出精确位置；否则返回 fallback，由调用方整条退化为新投影单条消息。
- */
+// The lossless merge can inspect legacy IDs heuristically, but timeline facts cross only an exact source match.
+function exactEntryFacts(sync: AssistantMessage, legacy: AssistantMessage) {
+  if (!sync.sourceEntryId || sync.sourceEntryId !== legacy.sourceEntryId) return {};
+  return { sourceEntryId: legacy.sourceEntryId, turnId: legacy.turnId, entryStatus: legacy.entryStatus };
+}
 
 function makeInsertionMessage(
   base: string,
@@ -113,6 +113,7 @@ function makeInsertionMessage(
   return {
     type: "assistant_message",
     id: nextFreeEntryId(base, ordinal, reserved),
+    ...exactEntryFacts(syncMessage, reference.message),
     chunks: [{ type: "message", text }],
     seq: reference.message.seq,
     ts: syncMessage.ts > 0 ? syncMessage.ts : reference.message.ts,
@@ -393,6 +394,7 @@ export function applyLosslessEntryMerge(
         order: order++,
         message: {
           ...analysis.syncMessage,
+          ...exactEntryFacts(analysis.syncMessage, firstSegment.message),
           id,
           chunks: [{ type: "message", text: combinedText }],
         },

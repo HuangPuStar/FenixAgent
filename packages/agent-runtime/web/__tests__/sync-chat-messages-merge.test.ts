@@ -113,3 +113,23 @@ describe("新旧消息合并的用户配对", () => {
     ]);
   });
 });
+
+// 新投影接管正文时仅在持久 entry 身份完全相同时传递旧侧的权威回合事实。
+test("preserves authoritative turn facts through exact-source sync takeover, not text matching", () => {
+  const legacy = {
+    ...assistant("shown-id", "former text"),
+    sourceEntryId: "entry",
+    turnId: "turn-live",
+    entryStatus: "streaming" as const,
+  };
+  const sync = { ...assistant("shown-id", "former text and more"), sourceEntryId: "entry" };
+  const merge = createSyncMessageMerger();
+  expect(merge([legacy], [])[0]).toMatchObject({ id: "shown-id", turnId: "turn-live" });
+  expect(merge([legacy], [sync])[0]).toMatchObject({ id: "shown-id", turnId: "turn-live", entryStatus: "streaming" });
+  const unrelated = createSyncMessageMerger()(
+    [legacy],
+    [{ ...assistant("other", "former text"), sourceEntryId: "another-entry" }],
+  );
+  expect(unrelated[0]).toMatchObject({ sourceEntryId: "another-entry" });
+  expect(unrelated[0]).not.toHaveProperty("turnId");
+});

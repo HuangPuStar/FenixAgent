@@ -660,6 +660,7 @@ describe("sync chat 浏览器会话", () => {
         type: "assistant_message",
         id: "turn_1:assistant",
         entryBaseId: "turn_1:assistant",
+        sourceEntryId: "turn_1:assistant",
         entryBoundaryOrdinal: 0,
         entryBoundaryToolId: null,
         entryBoundaryCount: 0,
