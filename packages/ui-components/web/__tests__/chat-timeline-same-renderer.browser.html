@@ -27,11 +27,11 @@ const classic = context => { current=context; return context.renderDefault(); };
 const custom = context => { current=context; return context.turns.map(turn => h("section",{key:turn.turnKey,"data-turn-id":turn.turnKey,style:{height:"90px"}}, `${turn.userText} ${turn.visibleResult.text}`)); };
 const root = createRoot(document.getElementById("root"),{onCaughtError: error => { window.lastCaught = error.message; }});
 const layout = () => document.querySelector('[data-slot="chat-conversation-content"]').parentElement;
-const draw = (renderer, items = entries) => flushSync(() => root.render(h(I18nextProvider,{i18n},h(ChatInterface,{
+const draw = (renderer, items = entries, ports = {}) => flushSync(() => root.render(h(I18nextProvider,{i18n},h(ChatInterface,{
   agentId:"env_fixture",rcsSessionId:"rcs_fixture",sessionState:{...state, structuredMessages:items},projectEntries:()=>items,
   onSendPrompt:async()=>{throw new Error("unexpected submit");},onCancel:()=>{},onCreateSession:()=>null,onRespondPermission:()=>{},onRespondQuestion:()=>{},
   availableCommands:[],availableModes:[],currentModeId:null,onSetMode:()=>{},supportsModeSelection:false,supportsImages:false,
-  subscribeExternal,renderTimeline:renderer,
+  subscribeExternal,renderTimeline:renderer,...ports,
 }))));
 const offset = (key) => Array.from(layout().querySelectorAll("[data-turn-id]")).find(node=>node.dataset.turnId===key)?.getBoundingClientRect().top - layout().getBoundingClientRect().top;
 let changeMode;
@@ -109,6 +109,59 @@ try {
     assert(text?.includes("Completed:") && text.includes(nearMatch) && text.includes("Array<string>"), `${id} lost ordinary prose or code`);
     assert(!text.includes(privatePath) && !text.includes("fixture hidden body"), `${id} exposed a private candidate or HTML body`);
   }
+  const spacedPath = `user/notes/${privatePath}`;
+  const hidden = `<script>synthetic hidden body \`</${"script"}>`;
+  const fenced = ["```ts", "type Example = Result<FencedWidget>;", "```"].join("\n");
+  const wrapped = (content, indent = "") => `<div>\n${indent}${content}\n</div>`;
+  const combined = candidate => wrapped(
+    `Completed: \`${candidate}\`. Compare \`${nearMatch}\`.\n<span>Keep this text.</span>\n${hidden}\nUse \`Result<Widget>\`.\n${fenced}\n<video>synthetic hidden media</video>`,
+    "    ",
+  );
+  let probes = 0;
+  const grantFile = async (env, path, signal) => {
+    probes++;
+    assert(env === "env_fixture" && path === spacedPath && !signal.aborted, "wrong synthetic probe");
+    return true;
+  };
+  const noOpen = () => { throw new Error("unexpected fixture open"); };
+  const cases = [
+    {id:"unindented-path", candidate:spacedPath, text:wrapped(`Completed: \`${spacedPath}\`. Continue.`), keep:["Completed:","Continue."], hide:[privatePath,"quarterly review (v2).md"]},
+    {id:"indented-path", candidate:spacedPath, text:wrapped(`Completed: \`${spacedPath}\`. Continue.`, "    "), keep:["Completed:","Continue."], hide:[privatePath,"quarterly review (v2).md"]},
+    {id:"inline-literal", text:wrapped("Use `Result<Widget>` and keep this sentence."), keep:["Result<Widget>","keep this sentence."], code:["Result<Widget>"]},
+    {id:"combined-no-authorizer", candidate:spacedPath, text:combined(spacedPath), keep:[nearMatch,"Keep this text.","Result<Widget>","Result<FencedWidget>"], hide:["quarterly review (v2).md","synthetic hidden"], code:[nearMatch,"Result<Widget>","Result<FencedWidget>"]},
+    {id:"combined-granted", candidate:spacedPath, text:combined(spacedPath), keep:[nearMatch,"Keep this text.","Result<Widget>","Result<FencedWidget>"], hide:["quarterly review (v2).md","synthetic hidden"], code:[nearMatch,"Result<Widget>","Result<FencedWidget>"], grant:true},
+    {id:"opaque-interrupts-code", text:wrapped(`Unfinished \`\n${hidden}\nContinue.`), keep:["Unfinished","Continue."], hide:["synthetic hidden"]},
+    {id:"other-turn", candidate:privatePath, other:true, text:combined(privatePath), keep:[privatePath,nearMatch,"Result<Widget>","Result<FencedWidget>"], hide:["synthetic hidden"], code:[privatePath,"Result<Widget>","Result<FencedWidget>"]},
+  ];
+  window.result.publications = [];
+  for (const {id, candidate, other, text, keep, hide = [], code = [], grant} of cases) {
+    const turnId = `turn-${id}`;
+    const items = [
+      {type:"user_message", id:`question-${id}`, turnId, content:"Show file status"},
+      {type:"assistant_message", id:`answer-${id}`, turnId, chunks:[{type:"message", text}]},
+    ];
+    if (candidate) items.push({type:"tool_call", toolCall:{id:`write-${id}`, turnId:other ? "unrelated" : turnId, title:"write", status:"complete", rawInput:{file_path:candidate}}});
+    let result;
+    draw(context => {
+      const turn = context.turns.find(turn => turn.turnId === turnId);
+      result = {grants:turn.changedFiles.length, canOpen:Boolean(context.actions.openWorkspaceFile)};
+      return h("section", {key:id}, h("p", {id:"dto"}, turn.visibleResult.text), h("div", {id:"rendered"}, context.renderVisibleResult(turn.visibleResult)));
+    }, items, grant ? {authorizeTimelineFile:grantFile, onOpenWorkspaceFile:noOpen} : {});
+    await sleep(250);
+    const rich = document.getElementById("rendered");
+    const plain = document.getElementById("dto")?.textContent;
+    const richCode = Array.from(rich?.querySelectorAll("code") ?? [], node => node.textContent);
+    window.result.publications.push({id, plain, rich:rich?.textContent, richCode, ...result});
+    assert(result.grants === Number(Boolean(grant)) && result.canOpen === Boolean(grant), `${id}: wrong file capability`);
+    for (const content of [plain, rich?.textContent]) {
+      for (const value of keep) assert(content?.includes(value), `${id}: missing ${value}`);
+      for (const value of hide) assert(!content?.includes(value), `${id}: leaked ${value}`);
+    }
+    for (const literal of code) assert(richCode.some(content => content.includes(literal)), `${id}: missing actual code ${literal}`);
+    assert(!rich?.querySelector("script, video, iframe, style"), `${id}: raw HTML entered the rich result`);
+  }
+  assert(probes === 1, "only the explicit authorizer should receive a probe");
+  window.result.probes = probes;
   window.result.safeText = true;
   document.getElementById("result").textContent = "PASS";
   document.documentElement.dataset.result = "pass";
