@@ -132,11 +132,13 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
   // 从 Yjs structuredMessages 计算渲染用的 ThreadEntry[]
   // 数据层窗口先截到最近 100 条，投影函数与 ChatView 只处理窗口内条目；更早内容由“显示更早”分批揭示。
   const structuredMessages = sessionState?.structuredMessages;
-  const timelineWindow = useChatMessageWindow(
-    structuredMessages ?? EMPTY_STRUCTURED_MESSAGES,
-    historyScopeKey ?? rcsSessionId ?? detailSessionId ?? activeSessionId ?? null,
-    { hasEarlierHistory, historyLoading, onLoadEarlierHistory },
-  );
+  // 数据窗口与正文重挂载必须使用同一个换代键，避免只换代其中一个。
+  const bodyScopeKey = historyScopeKey ?? rcsSessionId ?? detailSessionId ?? activeSessionId ?? null;
+  const timelineWindow = useChatMessageWindow(structuredMessages ?? EMPTY_STRUCTURED_MESSAGES, bodyScopeKey, {
+    hasEarlierHistory,
+    historyLoading,
+    onLoadEarlierHistory,
+  });
   const renderEntries: ThreadEntry[] = useMemo(() => {
     if (!timelineWindow.visible.length || !projectEntries) return [];
     return projectEntries(timelineWindow.visible);
@@ -425,7 +427,7 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
             preWindowed
             bodyRenderer={bodyRenderer}
             sessionState={sessionState}
-            historyScopeKey={historyScopeKey ?? rcsSessionId ?? activeSessionId ?? undefined}
+            historyScopeKey={bodyScopeKey ?? undefined}
           />
 
           <div className="relative z-20 shrink-0 bg-white">

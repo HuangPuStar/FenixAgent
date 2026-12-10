@@ -46,8 +46,8 @@
 1. `ChatPanelHostPorts.renderBody` 可选；传入时在 `ChatView` 既有滚动容器内整段替换正文，未传入时原版路径不变。
 2. 插槽输入为原版同源数据：`entries`、`sessionState`、分页/空态回调、`scrollAnchor`、`onQuote`、`onOpenWorkspaceFile`、`renderDefault`；不提供额外的安全投影、文件授权或动作协议。
 3. 回合分组、可见文本、脱敏、文件打开与卡片动作安全由使用方负责；服务端仍是数据权限的最终裁决方。
-4. 切换原版/自定义视图保留滚动节点、输入、附件、待发送队列和 Y.Doc 订阅；`scrollAnchor` 用于贴底或同一回合锚点恢复。
-5. 自定义 renderer 同步抛错时在同一外壳内回退 `renderDefault()`；会话切换后旧 renderer 不得缓存旧 `entries`。
+4. 切换原版/自定义视图保留滚动节点、输入、附件、待发送队列和 Y.Doc 订阅；`scrollAnchor` 用于贴底或同一回合锚点恢复。自定义正文按回合恢复时，应在回合根节点标记 `data-turn-id`。
+5. 自定义 renderer 应传入稳定引用；同步抛错时在同一外壳内回退原版正文（含提示词导航与选区动作），会话切换后旧 renderer 不得缓存旧 `entries`。
 
 ## 会话分组
 

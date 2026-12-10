@@ -52,7 +52,7 @@ function summarizePrompt(content: string, untitled: string): string {
 }
 
 interface PromptJumpRailProps {
-  entries: UserMessageEntry[];
+  entries: readonly UserMessageEntry[];
 }
 
 /**

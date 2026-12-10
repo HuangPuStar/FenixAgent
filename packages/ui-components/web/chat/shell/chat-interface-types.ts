@@ -157,7 +157,7 @@ export interface ChatInterfaceProps {
   onPromptComplete?: () => void;
   contextKey?: string;
   sessionState?: SessionStateSnapshot | null;
-  /** 可选：整段替换正文；未传入时保持原版正文。 */
+  /** 可选：整段替换正文；引用应保持稳定，未传入时保持原版正文。 */
   bodyRenderer?: ChatBodyRenderer;
   chatState?: ChatStateSnapshot;
   onSendPrompt: (contentBlocks: ContentBlock[]) => Promise<void>;
@@ -278,7 +278,12 @@ export interface TimelineScrollAnchor {
   readonly offsetTop?: number;
 }
 
-/** 操作聊天壳既有滚动容器；不引入额外证明或授权状态。 */
+/**
+ * 操作聊天壳既有滚动容器。
+ *
+ * 自定义正文若需要按回合恢复位置，应在每个回合根节点标记 `data-turn-id`；
+ * 未标记时只能恢复贴底状态或保留当前偏移。
+ */
 export interface TimelineScrollAnchorHandle {
   readonly isAtBottom: () => boolean;
   readonly scrollToBottom: (behavior?: "instant" | "smooth") => void;
@@ -305,5 +310,9 @@ export interface ChatBodyRenderProps {
   readonly renderDefault: () => ReactNode;
 }
 
-/** 整段正文渲染器；未传入时保持原版正文。 */
+/**
+ * 整段正文渲染器；未传入时保持原版正文。
+ *
+ * 宿主应传入稳定引用：引用变化会重置局部故障边界并重试渲染。
+ */
 export type ChatBodyRenderer = (props: ChatBodyRenderProps) => ReactNode;
