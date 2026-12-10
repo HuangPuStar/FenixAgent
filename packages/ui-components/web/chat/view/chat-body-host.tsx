@@ -86,16 +86,15 @@ export function ChatBodyHost({
   const customActive = Boolean(renderBody && !bodyFailed);
 
   // 切到其他渲染器、原版正文或换代后清除旧故障记录，确保切回原渲染器时可以重新尝试。
+  // 用函数式更新读取最新 failure：同一提交内新渲染器也抛错时，不能把它的记录当成旧记录清掉。
   useEffect(() => {
-    if (
-      failure &&
-      (failure.renderer !== renderBody ||
-        failure.renderBodyKey !== renderBodyKey ||
-        failure.scope !== historyScopeKey)
-    ) {
-      setFailure(null);
-    }
-  }, [failure, renderBody, renderBodyKey, historyScopeKey]);
+    setFailure((current) => {
+      if (!current) return current;
+      const stale =
+        current.renderer !== renderBody || current.renderBodyKey !== renderBodyKey || current.scope !== historyScopeKey;
+      return stale ? null : current;
+    });
+  }, [historyScopeKey, renderBody, renderBodyKey]);
 
   const scrollAnchor = useMemo<TimelineScrollAnchorHandle>(() => {
     const captureAnchor = (): TimelineScrollAnchor | null => {

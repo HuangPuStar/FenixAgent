@@ -438,6 +438,42 @@ describe("ChatView 正文替换端口", () => {
     }
   });
 
+  // A 抛错后切到同样抛错的 B，再切到正常的 C：B 的新故障记录不能被旧 A 的清理逻辑误删。
+  test("preserves a newer renderer failure when clearing the old one", async () => {
+    const failingA: ChatBodyRenderer = () => {
+      throw new Error("failure A");
+    };
+    const failingB: ChatBodyRenderer = () => {
+      throw new Error("failure B");
+    };
+    const workingC: ChatBodyRenderer = () => <div data-testid="working-c">working C</div>;
+    const originalError = console.error;
+    console.error = () => {};
+    try {
+      await act(async () =>
+        root.render(
+          <ChatView entries={ENTRIES} preWindowed sessionState={SESSION} renderBody={failingA} renderBodyKey="board" />,
+        ),
+      );
+      expect(host.textContent).toContain("classic hello");
+
+      await act(async () =>
+        root.render(
+          <ChatView entries={ENTRIES} preWindowed sessionState={SESSION} renderBody={failingB} renderBodyKey="board" />,
+        ),
+      );
+
+      await act(async () =>
+        root.render(
+          <ChatView entries={ENTRIES} preWindowed sessionState={SESSION} renderBody={workingC} renderBodyKey="board" />,
+        ),
+      );
+      expect(host.querySelector('[data-testid="working-c"]')).not.toBeNull();
+    } finally {
+      console.error = originalError;
+    }
+  });
+
   // 故障后切到其他渲染器（或原版）会清除旧故障记录，再切回原渲染器时必须重新尝试渲染。
   test("clears stored failure when switching away so returning to the renderer retries it", async () => {
     let shouldThrow = true;
