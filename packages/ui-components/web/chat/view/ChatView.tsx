@@ -3,18 +3,15 @@ import "./ChatView.css";
 import React, { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { UI_COMPONENTS_NS } from "../../i18n/namespace";
-import { Spinner } from "../../ui/spinner";
-import { buildChatRenderBlocks } from "../lib/chat-render-layout";
-import { Conversation, ConversationContent, ConversationScrollButtons } from "../primitives/conversation";
+import { Conversation } from "../primitives/conversation";
 import type { AgentSkillInfo } from "../shell/AgentBadge";
 import { SubAgentToolCallGroupContext } from "../timeline/sub-agent-tool-call-context";
 import { ToolCallGroup } from "../timeline/ToolCallGroup";
-import type { ThreadEntry, ToolCallEntry } from "../types";
-import { ActivityChain } from "./ActivityChain";
-import { ChatEmptyState } from "./chat-empty-state";
-import { ChatSelectionAction, PromptJumpRail } from "./chat-navigation-aids";
-import { ChatRenderItemView, renderItemKey } from "./chat-render-item-view";
-import { ChatLoadEarlier, useChatRenderWindow } from "./chat-render-window";
+import type { SessionStateSnapshot, ThreadEntry, ToolCallEntry } from "../types";
+import { ChatBodyHost } from "./chat-body-host";
+import type { ChatBodyRenderer } from "./chat-body-slot";
+import { useChatRenderWindow } from "./chat-render-window";
+import { DefaultChatBody, type DefaultChatBodyProps } from "./default-chat-body";
 import type { CardEmitter } from "./internal/card-emitter";
 
 // =============================================================================
@@ -52,6 +49,20 @@ interface ChatViewProps {
   onLoadEarlierHistory?: () => void;
   /** 上层已经把 entries 截成窗口；true 时本组件不再做第二层窗口，避免“揭示后又被裁掉”。 */
   preWindowed?: boolean;
+  /** 可选：整段替换正文；引用应保持稳定，未传入时保持原版正文。 */
+  renderBody?: ChatBodyRenderer;
+  /** 同一 renderBody 引用下的视图标识；变化时重挂载自定义正文并恢复滚动锚点。 */
+  renderBodyKey?: string;
+  /** 与原版正文共用的会话状态；未传入或未连接时为 null。 */
+  sessionState?: SessionStateSnapshot | null;
+  /** 滚动锚点所属的会话/投影换代键。 */
+  historyScopeKey?: string | null;
+  /** 只读模式；自定义正文的 onSubmitText 在此模式下为空操作。 */
+  readonly?: boolean;
+  /** 会话系统是否就绪；未就绪时 onSubmitText 为空操作。 */
+  sessionReady?: boolean;
+  /** 经外壳完整提交链路发送纯文本（无会话懒创建、运行中入队等由外壳处理）。 */
+  onSubmitText?: (text: string) => Promise<void> | void;
 }
 
 function renderSubAgentToolGroup(entries: ToolCallEntry[]) {
@@ -70,6 +81,8 @@ function renderSubAgentToolGroup(entries: ToolCallEntry[]) {
  *   按最终路径导入；`useCardEmitter` 通道改为 `cardEmitter` 透传。
  * - i18n 命名空间收敛为包内单一命名空间并加 `chat.components.` 前缀；类名、DOM 结构与 memo
  *   比较器逻辑逐字保留（新增 props 一并纳入比较）。
+ * - 原版正文拆到 `./default-chat-body`（独立 memo，不接收 `sessionState`）；本组件只保留滚动外壳、
+ *   窗口计算与 `./chat-body-host` 分流。
  */
 export const ChatView = React.memo(
   function ChatView({
@@ -90,12 +103,23 @@ export const ChatView = React.memo(
     historyLoading = false,
     onLoadEarlierHistory,
     preWindowed = false,
+    renderBody,
+    renderBodyKey,
+    sessionState,
+    historyScopeKey,
+    readonly = false,
+    sessionReady = true,
+    onSubmitText,
   }: ChatViewProps) {
     const { t } = useTranslation(UI_COMPONENTS_NS);
     const finalEmptyTitle = emptyTitle ?? t("chat.components.chatView.startConversation");
     const finalEmptyDescription = emptyDescription ?? t("chat.components.chatView.startConversationDesc");
     // 大基线只挂载最近 100 条，避免单次提交 >500ms；更早消息由用户显式加载。
-    const { visible: visibleEntries, hiddenCount, loadEarlier } = useChatRenderWindow(entries, sessionId, !preWindowed);
+    const {
+      visible: visibleEntries,
+      hiddenCount,
+      loadEarlier,
+    } = useChatRenderWindow(entries, historyScopeKey ?? sessionId, !preWindowed);
     // 数据层已经截到 100 条时，ChatView 自身 hiddenCount 为 0；协议层还剩更早历史时仍要保留入口。
     const earlierCount = Math.max(hiddenCount, earlierMessageCount);
     const showEarlier = earlierCount > 0 || hasEarlierHistory;
@@ -106,17 +130,6 @@ export const ChatView = React.memo(
       }
       onLoadEarlierHistory?.();
     }, [hiddenCount, loadEarlier, onLoadEarlierHistory]);
-    // 将相邻的 ToolCallEntry 合并为一组；memo 化避免 isLoading 等无关 prop 变化时重复 O(N) 分组
-    const renderBlocks = useMemo(() => buildChatRenderBlocks(visibleEntries), [visibleEntries]);
-    // plan 由 ChatStatusPanel 展示、不进时间线；它落在末尾时不能算作活动链的末条条目，否则链会误折叠。
-    const lastRenderableEntry = useMemo(() => {
-      for (let index = visibleEntries.length - 1; index >= 0; index -= 1) {
-        const entry = visibleEntries[index];
-        if (entry.type !== "plan") return entry;
-      }
-      return;
-    }, [visibleEntries]);
-    const hasMessages = renderBlocks.length > 0;
     // 滚动按钮只关心是否存在用户消息，memo 化避免每次渲染全量扫描
     const hasUserMessages = useMemo(() => visibleEntries.some((e) => e.type === "user_message"), [visibleEntries]);
     const userEntries = useMemo(
@@ -126,83 +139,83 @@ export const ChatView = React.memo(
         ),
       [visibleEntries],
     );
+    // 原版正文 props 对象保持引用稳定，renderDefault 只创建元素、不执行 Hooks。
+    const defaultBodyProps = useMemo<DefaultChatBodyProps>(
+      () => ({
+        entries: visibleEntries,
+        isLoading,
+        emptyTitle: finalEmptyTitle,
+        emptyDescription: finalEmptyDescription,
+        agentName,
+        emptyLogoSrc,
+        onApplySuggestedPrompt,
+        hasEarlierHistory: showEarlier,
+        earlierMessageCount: earlierCount,
+        historyLoading,
+        onLoadEarlierHistory: handleLoadEarlier,
+        scrollToFirstNew: hiddenCount > 0,
+        sessionId,
+        envId,
+        cardEmitter,
+        onQuote,
+        onOpenWorkspaceFile,
+      }),
+      [
+        visibleEntries,
+        isLoading,
+        finalEmptyTitle,
+        finalEmptyDescription,
+        agentName,
+        emptyLogoSrc,
+        onApplySuggestedPrompt,
+        showEarlier,
+        earlierCount,
+        historyLoading,
+        handleLoadEarlier,
+        hiddenCount,
+        sessionId,
+        envId,
+        cardEmitter,
+        onQuote,
+        onOpenWorkspaceFile,
+      ],
+    );
+    const renderDefault = useCallback(() => <DefaultChatBody {...defaultBodyProps} />, [defaultBodyProps]);
+    // 直接使用 ChatView 时同样遵守插槽契约：只读或会话未就绪时调用为空操作；未注入时保持 undefined。
+    const guardedSubmitText = useMemo(() => {
+      if (!onSubmitText) return;
+      if (readonly || !sessionReady) return () => {};
+      return onSubmitText;
+    }, [onSubmitText, readonly, sessionReady]);
 
     return (
       <SubAgentToolCallGroupContext.Provider value={renderSubAgentToolGroup}>
         <Conversation className="min-h-0 flex-1">
-          <PromptJumpRail entries={userEntries} />
-          <ConversationContent
-            // 源 `.chat-conversation-content` 的声明；`sm:` 级重复是为了压过 `ConversationContent`
-            // 自带的 `sm:py-12`（变体工具类在样式表里晚于基础工具类，仅写基础 `pt/pb` 会被它顶掉）。
-            className="min-h-full max-w-200 gap-0 pt-7.5 pb-2 sm:pt-7.5 sm:pb-2"
-            data-slot="chat-conversation-content"
-          >
-            {!hasMessages ? (
-              isLoading && !agentName ? (
-                // 会话加载中：用标准转圈加载态，不再渲染工牌卡骨架（卡片会被误读为会话内容）。
-                <Spinner variant="panel" className="min-h-40" label={t("chat.components.chatView.loadingSession")} />
-              ) : (
-                <ChatEmptyState
-                  title={finalEmptyTitle}
-                  description={finalEmptyDescription}
-                  agentName={agentName}
-                  logoSrc={emptyLogoSrc}
-                  onApplySuggestedPrompt={onApplySuggestedPrompt}
-                />
-              )
-            ) : (
-              <>
-                {showEarlier && (
-                  <ChatLoadEarlier
-                    hiddenCount={earlierCount}
-                    onLoadEarlier={handleLoadEarlier}
-                    loading={historyLoading}
-                    scrollToFirstNew={hiddenCount > 0}
-                  />
-                )}
-                {renderBlocks.map((block, blockIndex) => {
-                  if (block.type === "activity_chain") {
-                    const previousBlock = renderBlocks[blockIndex - 1];
-                    const followsAssistantMessage =
-                      previousBlock?.type === "item" &&
-                      previousBlock.item.type === "entry" &&
-                      previousBlock.item.entry.type === "assistant_message";
-                    return (
-                      <ActivityChain
-                        key={`activity-${renderItemKey(block.items[0], blockIndex)}`}
-                        items={block.items}
-                        isLoading={isLoading}
-                        lastEntry={lastRenderableEntry}
-                        afterMessage={followsAssistantMessage}
-                        sessionId={sessionId}
-                        envId={envId}
-                        cardEmitter={cardEmitter}
-                        onQuote={onQuote}
-                        onOpenWorkspaceFile={onOpenWorkspaceFile}
-                      />
-                    );
-                  }
-                  return (
-                    <ChatRenderItemView
-                      key={renderItemKey(block.item, blockIndex)}
-                      item={block.item}
-                      isLoading={isLoading && block.item.type === "entry" && block.item.entry === visibleEntries.at(-1)}
-                      sessionId={sessionId}
-                      envId={envId}
-                      cardEmitter={cardEmitter}
-                      onQuote={onQuote}
-                      onOpenWorkspaceFile={onOpenWorkspaceFile}
-                    />
-                  );
-                })}
-
-                {/* 加载指示器 — loading 期间一直显示，阶段文字由末条条目类型派生 */}
-                {isLoading && <LoadingIndicator stage={deriveLoadingStage(visibleEntries)} />}
-              </>
-            )}
-            <ConversationScrollButtons hasUserMessages={hasUserMessages} />
-          </ConversationContent>
-          <ChatSelectionAction contextScope={sessionId} onQuote={onQuote} />
+          <ChatBodyHost
+            renderBody={renderBody}
+            renderBodyKey={renderBodyKey}
+            entries={visibleEntries}
+            sessionState={sessionState ?? null}
+            historyScopeKey={historyScopeKey ?? null}
+            isLoading={isLoading}
+            readonly={readonly}
+            sessionReady={sessionReady}
+            sessionId={sessionId}
+            envId={envId}
+            emptyTitle={finalEmptyTitle}
+            emptyDescription={finalEmptyDescription}
+            hasEarlierHistory={showEarlier}
+            earlierMessageCount={earlierCount}
+            historyLoading={historyLoading}
+            onLoadEarlierHistory={handleLoadEarlier}
+            onQuote={onQuote}
+            onApplySuggestedPrompt={onApplySuggestedPrompt}
+            onOpenWorkspaceFile={onOpenWorkspaceFile}
+            onSubmitText={guardedSubmitText}
+            hasUserMessages={hasUserMessages}
+            userEntries={userEntries}
+            renderDefault={renderDefault}
+          />
         </Conversation>
       </SubAgentToolCallGroupContext.Provider>
     );
@@ -216,6 +229,9 @@ export const ChatView = React.memo(
  *
  * 调用方传入稳定回调；漏比历史加载相关 props 会让按钮在 `historyLoading` / 数量变化时
  * 停留在旧状态，因此这几项与渲染窗口开关一并纳入。
+ *
+ * `sessionState` 只在自定义正文启用时参与比较：未传 `renderBody` 时它不影响原版正文，
+ * 会话快照更新不得击穿原版渲染防线。
  */
 function areChatViewPropsEqual(prev: Readonly<ChatViewProps>, next: Readonly<ChatViewProps>): boolean {
   return (
@@ -237,78 +253,15 @@ function areChatViewPropsEqual(prev: Readonly<ChatViewProps>, next: Readonly<Cha
     prev.earlierMessageCount === next.earlierMessageCount &&
     prev.historyLoading === next.historyLoading &&
     prev.onLoadEarlierHistory === next.onLoadEarlierHistory &&
-    prev.preWindowed === next.preWindowed
-  );
-}
-
-// =============================================================================
-// 空状态 — 与 Chat 设计稿保持一致
-// =============================================================================
-
-// =============================================================================
-// 加载指示器 — 阶段文字 + 流光条
-// =============================================================================
-
-/**
- * 加载阶段。只有这三步 + 兜底：能区分的阶段必须各有真实信号（见 `deriveLoadingStage`），
- * 拿不到信号的阶段不单独显示，一律并入 `working` 的通用文案。
- */
-type LoadingStage = "thinking" | "generating" | "callingTool" | "working";
-
-/**
- * 从条目派生加载阶段。信号只有两处，都是真实状态：
- * - `isLoading`：宿主 `ChatInterface` 由 `sessionState.loading != null`（Y.Doc 投影）算出。
- *   更细的 `loading.kind`（`session/bootstrap`／`session/respond`／`tool/executing`／
- *   `permission/pending`）与 `loading.label` 都停在宿主侧，没有透传进本组件，因此用不到；
- * - `entries` 末条条目的类型，即当前投影出来的最后一步。
- *
- * 据此能可靠区分三步：末条 `tool_call` → 工具刚发起或仍在跑；末条 `assistant_message` →
- * 助手正在产出（判据与 `ChatRenderItemView` 的 `isStreaming` 同源：末条 + loading）；
- * 末条 `user_message` → 本轮尚无任何产出。末条是 `plan` 或空列表时拿不到可靠信号，退回 `working`。
- */
-function deriveLoadingStage(entries: readonly ThreadEntry[]): LoadingStage {
-  const last = entries.at(-1);
-  if (last?.type === "tool_call") return "callingTool";
-  if (last?.type === "assistant_message") return "generating";
-  if (last?.type === "user_message") return "thinking";
-  return "working";
-}
-
-/**
- * 流式等待指示器：当前阶段文字 + 一条扫光的细条。
- *
- * 阶段切换才改文案，不随流式 token 变化——每秒多次的 state 更新在这里没有立足点，扫光也是纯 CSS 动画
- * （`./ChatView.css` 的 `.chat-loading-beam`），不进 React 渲染循环。
- */
-function LoadingIndicator({ stage }: { stage: LoadingStage }) {
-  const { t } = useTranslation(UI_COMPONENTS_NS);
-  let label: string;
-  switch (stage) {
-    case "callingTool":
-      label = t("chat.components.chatView.stage.callingTool");
-      break;
-    case "generating":
-      label = t("chat.components.chatView.stage.generating");
-      break;
-    case "thinking":
-      label = t("chat.components.chatView.stage.thinking");
-      break;
-    default:
-      label = t("chat.components.chatView.stage.working");
-  }
-
-  return (
-    /* `role="status"` + `aria-live="polite"`：与输入岛的上传／粘贴进行中提示同一口径，让读屏播报
-       阶段变化；文案只在阶段切换时变，不会对每条流式 token 反复播报。 */
-    <div className="pt-3" role="status" aria-live="polite">
-      {/* 宽度由文案撑开（`w-fit` 收窄后，轨道的 `w-full` 即等于文字宽度），轨道高度 2px。颜色全部走 token：
-          轨道 `surface-3`（中性灰）、光带 `brand-light`；裁切（`overflow-hidden`）让光带只在轨道内可见。 */}
-      <div className="w-fit">
-        <span className="text-xs text-text-muted">{label}</span>
-        <div aria-hidden="true" className="mt-1.5 h-0.5 w-full overflow-hidden rounded-full bg-surface-3">
-          <div className="chat-loading-beam h-full w-1/3 rounded-full bg-gradient-to-r from-transparent via-brand-light to-transparent" />
-        </div>
-      </div>
-    </div>
+    prev.preWindowed === next.preWindowed &&
+    prev.renderBody === next.renderBody &&
+    prev.renderBodyKey === next.renderBodyKey &&
+    prev.historyScopeKey === next.historyScopeKey &&
+    // 仅自定义正文消费这些字段；原版模式下忽略它们，避免队列/提交链路的状态变化击穿 memo。
+    (!prev.renderBody ||
+      (prev.readonly === next.readonly &&
+        prev.sessionReady === next.sessionReady &&
+        prev.onSubmitText === next.onSubmitText &&
+        prev.sessionState === next.sessionState))
   );
 }

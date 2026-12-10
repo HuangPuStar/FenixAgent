@@ -25,6 +25,7 @@
 import type { PeriTaskViewProjection } from "@fenix/chat-channel";
 import type { PeriTaskDetailSheetProps } from "@fenix/ui-components/chat/panels/PeriTaskDetailSheet";
 import type { BoundMcpOption } from "@fenix/ui-components/chat/shell/chat-interface-types";
+import type { ChatBodyRenderer } from "@fenix/ui-components/chat/types";
 import type { ChatAuthState } from "../hooks/chat-auth-state";
 
 /** `usePeriTaskViews` 的返回结构（与 `@fenix/resource-task` 的 `useTaskViews` 返回逐字段一致）。 */
@@ -61,4 +62,8 @@ export interface ChatPanelHostPorts {
   loadPeriTaskDetail?: PeriTaskDetailLoader;
   /** 已绑定 MCP 列表；未注入时命令菜单不含 MCP 条目。 */
   boundMcps?: readonly BoundMcpOption[];
+  /** 可选：整段替换正文；未注入时保持原版正文。 */
+  renderBody?: ChatBodyRenderer;
+  /** 可选：同一 renderBody 引用下的视图标识，用于切换子视图时重挂载并恢复滚动位置。 */
+  renderBodyKey?: string;
 }

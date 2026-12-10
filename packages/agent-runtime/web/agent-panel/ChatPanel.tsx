@@ -14,6 +14,7 @@
 // `apps/web/src/pages/agent-panel/ChatArea.tsx`，它经包出口 `@fenix/agent-runtime/web` 取本组件。
 
 import { ACPMain } from "@fenix/ui-components/chat/shell/ACPMain";
+import type { ChatBodyRenderer } from "@fenix/ui-components/chat/types";
 import { PublicErrorCard } from "@fenix/ui-components/chat/view/PublicErrorCard";
 import { UI_COMPONENTS_NS } from "@fenix/ui-components/i18n/namespace";
 import { ErrorFallback } from "@fenix/ui-components/ui/error-fallback";
@@ -93,6 +94,10 @@ export interface ChatPanelProps {
   scenePrompt?: string;
   contextKey?: string;
   onPromptComplete?: () => void;
+  /** 可选：按实例覆盖 `hostPorts.renderBody`；未传时使用宿主默认。 */
+  renderBody?: ChatBodyRenderer;
+  /** 可选：按实例覆盖 `hostPorts.renderBodyKey`。 */
+  renderBodyKey?: string;
   /**
    * 宿主注入的能力端口（登录态、Peri Task 订阅与详情取数、已绑定 MCP）。
    *
@@ -128,6 +133,8 @@ function ChatPanelView({
   scenePrompt,
   contextKey,
   onPromptComplete,
+  renderBody,
+  renderBodyKey,
   hostPorts,
 }: ChatPanelProps) {
   const { t } = useTranslation(AGENT_CHAT_NS);
@@ -361,6 +368,8 @@ function ChatPanelView({
           onPromptComplete={onPromptComplete}
           chatState={chatState}
           sessionState={sessionState}
+          renderBody={renderBody ?? hostPorts.renderBody}
+          renderBodyKey={renderBodyKey ?? hostPorts.renderBodyKey}
           connectionState={connectionState}
           // Peri Task 视图（切片 2）：会话活动面板数据，经 ACPMain 透传给 ChatInterface
           periTasks={periTasks}

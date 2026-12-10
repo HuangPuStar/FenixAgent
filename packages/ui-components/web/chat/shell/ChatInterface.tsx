@@ -65,6 +65,8 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
     contextKey,
     onPromptComplete: _onPromptComplete,
     sessionState,
+    renderBody,
+    renderBodyKey,
     chatState,
     onSendPrompt,
     onCancel,
@@ -131,10 +133,16 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
   // 从 Yjs structuredMessages 计算渲染用的 ThreadEntry[]
   // 数据层窗口先截到最近 100 条，投影函数与 ChatView 只处理窗口内条目；更早内容由“显示更早”分批揭示。
   const structuredMessages = sessionState?.structuredMessages;
+  // 数据窗口与正文重挂载必须使用同一个换代键，避免只换代其中一个。
+  const effectiveHistoryScopeKey = historyScopeKey ?? rcsSessionId ?? detailSessionId ?? activeSessionId ?? null;
   const timelineWindow = useChatMessageWindow(
     structuredMessages ?? EMPTY_STRUCTURED_MESSAGES,
-    historyScopeKey ?? rcsSessionId ?? detailSessionId ?? activeSessionId ?? null,
-    { hasEarlierHistory, historyLoading, onLoadEarlierHistory },
+    effectiveHistoryScopeKey,
+    {
+      hasEarlierHistory,
+      historyLoading,
+      onLoadEarlierHistory,
+    },
   );
   const renderEntries: ThreadEntry[] = useMemo(() => {
     if (!timelineWindow.visible.length || !projectEntries) return [];
@@ -247,6 +255,15 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
     sessionCreateFailedMessage: t("chat.components.chatInterface.sessionCreateFailed"),
     sendPromptFailedMessage: t("chat.components.chatInterface.sendPromptFailed"),
   });
+
+  // 只读或会话未就绪时为空操作；其余交给完整提交链路（懒创建、入队、flushContext）。
+  const handleSubmitText = useCallback(
+    (text: string) => {
+      if (readonly || !sessionReady || !text.trim()) return;
+      return handleChatInputSubmit({ text });
+    },
+    [readonly, sessionReady, handleChatInputSubmit],
+  );
 
   // OpenUI 按钮动作：`open_url` 交给浏览器，其余动作按用户消息走同一条提交链路
   // （无会话懒创建、运行中入队、失败回执都由 `useChatInputSubmit` 处理，这里不绕过它）。
@@ -422,6 +439,13 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
             historyLoading={timelineWindow.loading}
             onLoadEarlierHistory={timelineWindow.loadEarlier}
             preWindowed
+            renderBody={renderBody}
+            renderBodyKey={renderBodyKey}
+            sessionState={sessionState}
+            historyScopeKey={effectiveHistoryScopeKey}
+            readonly={readonly}
+            sessionReady={sessionReady}
+            onSubmitText={handleSubmitText}
           />
 
           <div className="relative z-20 shrink-0 bg-white">

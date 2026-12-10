@@ -1,0 +1,188 @@
+// packages/ui-components/web/__tests__/chat-body-renderer-recovery.test.tsx
+// 正文替换端口的故障与恢复：回退原版、更换 renderer 重试、故障记录清理顺序。
+
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { initializeHappyDomWindow } from "@fenix/ui-components/testing";
+import { Window } from "happy-dom";
+import { createInstance } from "i18next";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { initReactI18next } from "react-i18next/initReactI18next";
+import type { ChatBodyRenderer, SessionStateSnapshot, ThreadEntry } from "../chat/types";
+import { ChatView } from "../chat/view/ChatView";
+import en from "../i18n/locales/en/uiComponents.json";
+import { UI_COMPONENTS_NS } from "../i18n/namespace";
+
+const window = initializeHappyDomWindow(new Window());
+/* biome-ignore lint/suspicious/noExplicitAny: 测试环境需要把 happy-dom 的 DOM 注入全局 */
+(globalThis as any).window = window;
+/* biome-ignore lint/suspicious/noExplicitAny: 同上 */
+(globalThis as any).document = window.document;
+/* biome-ignore lint/suspicious/noExplicitAny: 同上 */
+(globalThis as any).navigator = window.navigator;
+/* biome-ignore lint/suspicious/noExplicitAny: 同上 */
+(globalThis as any).HTMLElement = window.HTMLElement;
+/* biome-ignore lint/suspicious/noExplicitAny: 同上 */
+(globalThis as any).customElements = window.customElements;
+/* biome-ignore lint/suspicious/noExplicitAny: 同上（use-stick-to-bottom 需要 ResizeObserver） */
+(globalThis as any).ResizeObserver = window.ResizeObserver;
+/* biome-ignore lint/suspicious/noExplicitAny: 同上（use-stick-to-bottom 读取布局样式） */
+(globalThis as any).getComputedStyle = window.getComputedStyle.bind(window);
+/* biome-ignore lint/suspicious/noExplicitAny: 同上（use-stick-to-bottom 通过全局 rAF 调度滚动恢复） */
+(globalThis as any).requestAnimationFrame = window.requestAnimationFrame.bind(window);
+/* biome-ignore lint/suspicious/noExplicitAny: 同上 */
+(globalThis as any).cancelAnimationFrame = window.cancelAnimationFrame.bind(window);
+/* biome-ignore lint/suspicious/noExplicitAny: React 19 的 act 环境标记 */
+(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+
+const i18n = createInstance();
+void i18n.use(initReactI18next).init({
+  lng: "en",
+  fallbackLng: "en",
+  ns: [UI_COMPONENTS_NS],
+  defaultNS: UI_COMPONENTS_NS,
+  initAsync: false,
+  interpolation: { escapeValue: false },
+  resources: { en: { [UI_COMPONENTS_NS]: en } },
+});
+
+const ENTRIES: ThreadEntry[] = [{ type: "user_message", id: "u-1", content: "classic hello" }];
+const TWO_TURNS: ThreadEntry[] = [
+  { type: "user_message", id: "u-1", content: "first prompt" },
+  { type: "user_message", id: "u-2", content: "second prompt" },
+];
+const SESSION: SessionStateSnapshot = {
+  acpSessionId: "ses-test",
+  sessionStatus: "ready",
+  status: "idle",
+  loading: null,
+  canCancel: false,
+  structuredMessages: [],
+  pendingQuestions: new Map(),
+};
+
+describe("ChatView 正文替换端口故障恢复", () => {
+  let host: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    host = window.document.createElement("div") as unknown as HTMLDivElement;
+    window.document.body.appendChild(host as unknown as Parameters<typeof window.document.body.appendChild>[0]);
+    root = createRoot(host);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    window.document.body.replaceChildren();
+  });
+
+  // renderer 同步抛错时回退完整原版正文（含提示词导航与滚动锚点），不把故障扩散到输入和权限面板。
+  test("falls back to the classic body when the renderer throws", async () => {
+    const renderer: ChatBodyRenderer = () => {
+      throw new Error("fixture failure");
+    };
+    const originalError = console.error;
+    console.error = () => {};
+    try {
+      await act(async () =>
+        root.render(<ChatView entries={TWO_TURNS} preWindowed sessionState={SESSION} renderBody={renderer} />),
+      );
+      expect(host.textContent).toContain("second prompt");
+      expect(host.querySelector(".chat-prompt-rail-anchor")).not.toBeNull();
+      expect(host.querySelector("#chat-entry-u-2")).not.toBeNull();
+      expect(host.querySelector('[data-chat-anchor="u-2"]')).not.toBeNull();
+    } finally {
+      console.error = originalError;
+    }
+  });
+
+  // 故障后更换 renderer 引用必须重试自定义正文，验证文档承诺的恢复路径。
+  test("retries the custom body when the renderer reference changes", async () => {
+    const failing: ChatBodyRenderer = () => {
+      throw new Error("fixture failure");
+    };
+    const working: ChatBodyRenderer = () => <div data-testid="recovered-body">recovered</div>;
+    const originalError = console.error;
+    console.error = () => {};
+    try {
+      await act(async () =>
+        root.render(<ChatView entries={ENTRIES} preWindowed sessionState={SESSION} renderBody={failing} />),
+      );
+      expect(host.textContent).toContain("classic hello");
+
+      await act(async () =>
+        root.render(<ChatView entries={ENTRIES} preWindowed sessionState={SESSION} renderBody={working} />),
+      );
+      expect(host.querySelector('[data-testid="recovered-body"]')).not.toBeNull();
+    } finally {
+      console.error = originalError;
+    }
+  });
+
+  // A 抛错后切到同样抛错的 B，再切到正常的 C：B 的新故障记录不能被旧 A 的清理逻辑误删。
+  test("preserves a newer renderer failure when clearing the old one", async () => {
+    const failingA: ChatBodyRenderer = () => {
+      throw new Error("failure A");
+    };
+    const failingB: ChatBodyRenderer = () => {
+      throw new Error("failure B");
+    };
+    const workingC: ChatBodyRenderer = () => <div data-testid="working-c">working C</div>;
+    const originalError = console.error;
+    console.error = () => {};
+    try {
+      await act(async () =>
+        root.render(
+          <ChatView entries={ENTRIES} preWindowed sessionState={SESSION} renderBody={failingA} renderBodyKey="board" />,
+        ),
+      );
+      expect(host.textContent).toContain("classic hello");
+
+      await act(async () =>
+        root.render(
+          <ChatView entries={ENTRIES} preWindowed sessionState={SESSION} renderBody={failingB} renderBodyKey="board" />,
+        ),
+      );
+
+      await act(async () =>
+        root.render(
+          <ChatView entries={ENTRIES} preWindowed sessionState={SESSION} renderBody={workingC} renderBodyKey="board" />,
+        ),
+      );
+      expect(host.querySelector('[data-testid="working-c"]')).not.toBeNull();
+    } finally {
+      console.error = originalError;
+    }
+  });
+
+  // 故障后切到其他渲染器（或原版）会清除旧故障记录，再切回原渲染器时必须重新尝试渲染。
+  test("clears stored failure when switching away so returning to the renderer retries it", async () => {
+    let shouldThrow = true;
+    const flaky: ChatBodyRenderer = () => {
+      if (shouldThrow) throw new Error("transient failure");
+      return <div data-testid="flaky-recovered">flaky recovered</div>;
+    };
+    const other: ChatBodyRenderer = () => <div data-testid="other-body">other</div>;
+    const originalError = console.error;
+    console.error = () => {};
+    try {
+      await act(async () =>
+        root.render(<ChatView entries={ENTRIES} preWindowed sessionState={SESSION} renderBody={flaky} />),
+      );
+      expect(host.textContent).toContain("classic hello");
+
+      await act(async () =>
+        root.render(<ChatView entries={ENTRIES} preWindowed sessionState={SESSION} renderBody={other} />),
+      );
+      expect(host.querySelector('[data-testid="other-body"]')).not.toBeNull();
+
+      shouldThrow = false;
+      await act(async () =>
+        root.render(<ChatView entries={ENTRIES} preWindowed sessionState={SESSION} renderBody={flaky} />),
+      );
+      expect(host.querySelector('[data-testid="flaky-recovered"]')).not.toBeNull();
+    } finally {
+      console.error = originalError;
+    }
+  });
+});
