@@ -17,11 +17,11 @@ import type {
   StructuredMessage,
   ThreadEntry,
 } from "../types";
+import type { ChatBodyRenderer } from "../view/chat-body-slot";
 import { ChatHeader } from "./ChatHeader";
 import { ChatInterface, type ChatInterfaceHandle } from "./ChatInterface";
 import type {
   BoundMcpOption,
-  ChatBodyRenderer,
   ChatNotice,
   ChatSpaceItem,
   ChatStatsSummary,
@@ -53,7 +53,9 @@ interface ACPMainProps {
   chatState?: ChatStateSnapshot;
   sessionState?: SessionStateSnapshot | null;
   /** 可选：整段替换正文；未传入时保持原版正文。 */
-  bodyRenderer?: ChatBodyRenderer;
+  renderBody?: ChatBodyRenderer;
+  /** 同一 renderBody 引用下的视图标识；变化时重挂载自定义正文并恢复滚动锚点。 */
+  renderBodyKey?: string;
   connectionState?: string;
 
   // ── 出站操作回调（替代 client 方法）──
@@ -185,7 +187,8 @@ export function ACPMain({
   onPromptComplete,
   chatState,
   sessionState,
-  bodyRenderer,
+  renderBody,
+  renderBodyKey,
   connectionState,
   onSendPrompt,
   onCancel,
@@ -463,7 +466,8 @@ export function ACPMain({
               onSessionCreated={handleSessionCreated}
               onPromptComplete={onPromptComplete}
               sessionState={sessionState}
-              bodyRenderer={bodyRenderer}
+              renderBody={renderBody}
+              renderBodyKey={renderBodyKey}
               chatState={chatState}
               onSendPrompt={handleSendPrompt}
               onCancel={handleCancel}

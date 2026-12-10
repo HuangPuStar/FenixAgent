@@ -28,6 +28,7 @@ import type {
   ThreadEntry,
   TokenUsage,
 } from "../types";
+import type { ChatBodyRenderer } from "../view/chat-body-slot";
 
 /**
  * 会话可用的 MCP 选项（结构等同源 `@/components/chat/CommandMenu` 的 `McpOption`）。
@@ -158,7 +159,9 @@ export interface ChatInterfaceProps {
   contextKey?: string;
   sessionState?: SessionStateSnapshot | null;
   /** 可选：整段替换正文；引用应保持稳定，未传入时保持原版正文。 */
-  bodyRenderer?: ChatBodyRenderer;
+  renderBody?: ChatBodyRenderer;
+  /** 同一 renderBody 引用下的视图标识；变化时重挂载自定义正文并恢复滚动锚点。 */
+  renderBodyKey?: string;
   chatState?: ChatStateSnapshot;
   onSendPrompt: (contentBlocks: ContentBlock[]) => Promise<void>;
   onCancel: () => void;
@@ -269,52 +272,3 @@ export interface ChatInterfaceHandle {
   /** 当前是否正在等待 agent 响应。 */
   isLoading: boolean;
 }
-
-/** 正文视图切换前捕获的滚动锚点；只在外壳滚动节点内有效。 */
-export interface TimelineScrollAnchor {
-  readonly historyScopeKey: string;
-  readonly atBottom: boolean;
-  readonly turnKey?: string;
-  readonly offsetTop?: number;
-}
-
-/**
- * 操作聊天壳既有滚动容器。
- *
- * 自定义正文若需要按回合恢复位置，应在每个回合根节点标记 `data-turn-id`；
- * 未标记时只能恢复贴底状态或保留当前偏移。
- */
-export interface TimelineScrollAnchorHandle {
-  readonly isAtBottom: () => boolean;
-  readonly scrollToBottom: (behavior?: "instant" | "smooth") => void;
-  readonly captureTurnAnchor: () => TimelineScrollAnchor | null;
-  readonly restoreTurnAnchor: (anchor: TimelineScrollAnchor | null) => void;
-}
-
-/** 整段正文替换的输入；与原版正文共用同一份窗口条目和会话状态。 */
-export interface ChatBodyRenderProps {
-  readonly entries: readonly ThreadEntry[];
-  readonly sessionState: SessionStateSnapshot;
-  readonly isLoading: boolean;
-  readonly sessionId?: string;
-  readonly emptyTitle?: string;
-  readonly emptyDescription?: string;
-  readonly hasEarlierHistory: boolean;
-  readonly earlierMessageCount?: number;
-  readonly historyLoading: boolean;
-  readonly onLoadEarlierHistory: () => void;
-  readonly scrollAnchor: TimelineScrollAnchorHandle;
-  readonly onQuote?: (text: string, sessionId?: string) => void;
-  readonly onOpenWorkspaceFile?: (envId: string, path: string) => void;
-  /** 空态建议提示词回调；与输入岛共用同一条写入通道。 */
-  readonly onApplySuggestedPrompt?: (prompt: string) => void;
-  /** 原版正文内容（空态或消息时间线）；提示词导航与选区动作属于外壳，不在其中。 */
-  readonly renderDefault: () => ReactNode;
-}
-
-/**
- * 整段正文渲染器；未传入时保持原版正文。
- *
- * 宿主应传入稳定引用：引用变化会重置局部故障边界并重试渲染。
- */
-export type ChatBodyRenderer = (props: ChatBodyRenderProps) => ReactNode;

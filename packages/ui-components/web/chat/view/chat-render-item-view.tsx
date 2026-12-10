@@ -103,8 +103,10 @@ export function ChatRenderItemView({
 
   const entryId = item.entry.type === "tool_call" ? item.entry.toolCall.id : item.entry.id;
   const entryIsStreaming = isLoading && item.entry.type === "assistant_message";
+  // 用户消息是回合边界：标注滚动锚点供切换正文视图时恢复位置（与 `CHAT_SCROLL_ANCHOR_ATTR` 同值）。
+  const scrollAnchor = item.entry.type === "user_message" ? item.entry.id : undefined;
   return (
-    <div id={`chat-entry-${entryId}`} className={entryClassName(item)}>
+    <div id={`chat-entry-${entryId}`} data-chat-anchor={scrollAnchor} className={entryClassName(item)}>
       <EntryRenderer
         entry={item.entry}
         density={item.density}

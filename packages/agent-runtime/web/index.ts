@@ -18,7 +18,7 @@ export type {
   ChatBodyRenderProps,
   TimelineScrollAnchor,
   TimelineScrollAnchorHandle,
-} from "@fenix/ui-components/chat/shell/chat-interface-types";
+} from "@fenix/ui-components/chat/types";
 export { ChatPanel, type ChatPanelProps } from "./agent-panel/ChatPanel";
 export type {
   ChatPanelHostPorts,

@@ -43,11 +43,13 @@
 
 ## 会话正文渲染插槽
 
-1. `ChatPanelHostPorts.renderBody` 可选；传入时在 `ChatView` 既有滚动容器内整段替换正文，未传入时原版路径不变。
-2. 插槽输入为原版同源数据：`entries`、`sessionState`、分页/空态回调、`scrollAnchor`、`onQuote`、`onOpenWorkspaceFile`、`renderDefault`；不提供额外的安全投影、文件授权或动作协议。
-3. 回合分组、可见文本、脱敏、文件打开与卡片动作安全由使用方负责；服务端仍是数据权限的最终裁决方。
-4. 切换原版/自定义视图保留滚动节点、输入、附件、待发送队列和 Y.Doc 订阅；`scrollAnchor` 用于贴底或同一回合锚点恢复。自定义正文按回合恢复时，应在回合根节点标记 `data-turn-id`。
-5. 自定义 renderer 应传入稳定引用；同步抛错时在同一外壳内回退原版正文（含提示词导航与选区动作），会话切换后旧 renderer 不得缓存旧 `entries`。
+1. `ChatPanelHostPorts.renderBody` / `renderBodyKey` 可选；`ChatPanel` 支持按实例覆盖，传入时在 `ChatView` 既有滚动容器内整段替换正文，未传入时原版路径不变。
+2. 插槽输入为原版同源数据：`entries`、`sessionState`（可为 null）、`historyScopeKey`、`isLoading`、`readonly`、`sessionReady`、`sessionId` / `envId`、分页与空态回调、`scrollAnchor`、`onQuote` / `onApplySuggestedPrompt` / `onOpenWorkspaceFile` / `onSubmitText`、`renderDefault`；不提供额外的安全投影、文件授权或动作协议。
+3. 回合分组、可见文本、脱敏、文件打开与卡片动作安全由使用方负责；`entries` / `sessionState` 含工具原始输入输出，服务端仍是数据权限的最终裁决方。
+4. 外壳（`Conversation` 滚动节点、输入岛、权限/提问/状态/队列面板、Y.Doc 订阅）在切换视图时不重建；自定义正文启用时 `PromptJumpRail` 与 `ChatSelectionAction` 不挂载，正文容器解除原版 `max-w` 窄栏锁。
+5. 切换视图或 `renderBodyKey` 时外壳自动捕获/恢复滚动锚点；原版用户消息与自定义回合根节点标注 `data-chat-anchor={entryId}`（常量 `CHAT_SCROLL_ANCHOR_ATTR`），未标注时退化为贴底或 `scrollTop`。
+6. 自定义 renderer 应传入稳定引用；同步抛错时在同一外壳内回退原版正文（含提示词导航与选区动作），只记录 `chat_body_renderer_error` 诊断码与换代键，不输出正文或原始入参；会话/投影换代或更换 renderer 后自动恢复。
+7. 原版正文由独立 `DefaultChatBody`（`React.memo`）承载且不接收 `sessionState`；未启用插槽时 `sessionState` 更新不得触发正文重渲染。
 
 ## 会话分组
 

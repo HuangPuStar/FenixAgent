@@ -10,7 +10,7 @@ import { type MockChatSession, useMockChatSession } from "../chat/mocks/mock-cha
 import { MOCK_AGENT_ID, MOCK_RCS_SESSION_ID } from "../chat/mocks/mock-fixtures";
 import { ACPMain } from "../chat/shell/ACPMain";
 import { ChatInterface } from "../chat/shell/ChatInterface";
-import type { ChatBodyRenderer } from "../chat/shell/chat-interface-types";
+import type { ChatBodyRenderer } from "../chat/types";
 import en from "../i18n/locales/en/uiComponents.json";
 import { UI_COMPONENTS_NS } from "../i18n/namespace";
 
@@ -69,16 +69,16 @@ let root: Root;
 /** 渲染完整 ChatInterface；`subscribeExternal` 按需注入，缺省时不注入任何宿主订阅。 */
 function ChatHarness({
   subscribeExternal,
-  bodyRenderer,
+  renderBody,
 }: {
   subscribeExternal?: ComposerExternalSubscribe;
-  bodyRenderer?: ChatBodyRenderer;
+  renderBody?: ChatBodyRenderer;
 }) {
   const mock = useMockChatSession({ stepDelayMs: 0 });
   session = mock;
   return (
     <ChatInterface
-      bodyRenderer={bodyRenderer}
+      renderBody={renderBody}
       agentId={MOCK_AGENT_ID}
       rcsSessionId={MOCK_RCS_SESSION_ID}
       sessionState={mock.sessionState}
@@ -111,16 +111,16 @@ function ChatHarness({
 /** 只读模式的 ACPMain（不渲染顶部会话头与输入岛，聚焦消息区的端口透传）。 */
 function AcpMainHarness({
   onOpenWorkspaceFile,
-  bodyRenderer,
+  renderBody,
 }: {
   onOpenWorkspaceFile: (envId: string, path: string) => void;
-  bodyRenderer?: ChatBodyRenderer;
+  renderBody?: ChatBodyRenderer;
 }) {
   const mock = useMockChatSession({ stepDelayMs: 0 });
   session = mock;
   return (
     <ACPMain
-      bodyRenderer={bodyRenderer}
+      renderBody={renderBody}
       agentId={MOCK_AGENT_ID}
       rcsSessionId={MOCK_RCS_SESSION_ID}
       readonly={true}
@@ -207,14 +207,14 @@ describe("Chat 外壳接线", () => {
     expect(container.querySelector("textarea")?.value).toBe(suggestion.textContent?.trim());
   });
 
-  // bodyRenderer 必须从 ChatInterface 与 ACPMain 两层都透传到消息区，不能被中间层丢弃。
-  test("bodyRenderer 透传到聊天消息区", async () => {
+  // renderBody 必须从 ChatInterface 与 ACPMain 两层都透传到消息区，不能被中间层丢弃。
+  test("renderBody 透传到聊天消息区", async () => {
     const renderer: ChatBodyRenderer = () => <div data-testid="wired-body">wired</div>;
 
-    await act(async () => root.render(<ChatHarness bodyRenderer={renderer} />));
+    await act(async () => root.render(<ChatHarness renderBody={renderer} />));
     expect(container.querySelector('[data-testid="wired-body"]')).not.toBeNull();
 
-    await act(async () => root.render(<AcpMainHarness bodyRenderer={renderer} onOpenWorkspaceFile={() => {}} />));
+    await act(async () => root.render(<AcpMainHarness renderBody={renderer} onOpenWorkspaceFile={() => {}} />));
     expect(container.querySelector('[data-testid="wired-body"]')).not.toBeNull();
   });
 

@@ -8,8 +8,7 @@ import { createInstance } from "i18next";
 import { act, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { initReactI18next } from "react-i18next/initReactI18next";
-import type { ChatBodyRenderer, ChatBodyRenderProps } from "../chat/shell/chat-interface-types";
-import type { SessionStateSnapshot, ThreadEntry } from "../chat/types";
+import type { ChatBodyRenderer, ChatBodyRenderProps, SessionStateSnapshot, ThreadEntry } from "../chat/types";
 import { ChatView } from "../chat/view/ChatView";
 import en from "../i18n/locales/en/uiComponents.json";
 import { UI_COMPONENTS_NS } from "../i18n/namespace";
@@ -29,6 +28,10 @@ const window = initializeHappyDomWindow(new Window());
 (globalThis as any).ResizeObserver = window.ResizeObserver;
 /* biome-ignore lint/suspicious/noExplicitAny: 同上（use-stick-to-bottom 读取布局样式） */
 (globalThis as any).getComputedStyle = window.getComputedStyle.bind(window);
+/* biome-ignore lint/suspicious/noExplicitAny: 同上（use-stick-to-bottom 通过全局 rAF 调度滚动恢复） */
+(globalThis as any).requestAnimationFrame = window.requestAnimationFrame.bind(window);
+/* biome-ignore lint/suspicious/noExplicitAny: 同上 */
+(globalThis as any).cancelAnimationFrame = window.cancelAnimationFrame.bind(window);
 /* biome-ignore lint/suspicious/noExplicitAny: React 19 的 act 环境标记 */
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -44,6 +47,10 @@ void i18n.use(initReactI18next).init({
 });
 
 const ENTRIES: ThreadEntry[] = [{ type: "user_message", id: "u-1", content: "classic hello" }];
+const TWO_TURNS: ThreadEntry[] = [
+  { type: "user_message", id: "u-1", content: "first prompt" },
+  { type: "user_message", id: "u-2", content: "second prompt" },
+];
 const SESSION: SessionStateSnapshot = {
   acpSessionId: "ses-test",
   sessionStatus: "ready",
@@ -69,19 +76,38 @@ describe("ChatView 正文替换端口", () => {
     window.document.body.replaceChildren();
   });
 
-  // 传入 bodyRenderer 时整段替换正文，原版正文不再渲染，滚动外壳保持同一节点。
+  // 传入 renderBody 时整段替换正文，原版正文不再渲染，滚动外壳保持同一节点；新契约字段同源透传。
   test("replaces the classic body and keeps the scroll shell mounted", async () => {
     let received: ChatBodyRenderProps | null = null;
+    const submitted: string[] = [];
     const renderer: ChatBodyRenderer = (props) => {
       received = props;
       return <div data-testid="custom-body">custom {props.entries.length}</div>;
     };
 
     await act(async () =>
-      root.render(<ChatView entries={ENTRIES} preWindowed sessionState={SESSION} bodyRenderer={renderer} />),
+      root.render(
+        <ChatView
+          entries={ENTRIES}
+          preWindowed
+          envId="env-1"
+          historyScopeKey="scope-a"
+          readonly={false}
+          sessionReady={true}
+          onSubmitText={(text) => submitted.push(text)}
+          sessionState={SESSION}
+          renderBody={renderer}
+        />,
+      ),
     );
     expect(host.querySelector('[data-testid="custom-body"]')?.textContent).toBe("custom 1");
-    expect(received?.sessionState.acpSessionId).toBe("ses-test");
+    expect(received?.sessionState?.acpSessionId).toBe("ses-test");
+    expect(received?.historyScopeKey).toBe("scope-a");
+    expect(received?.envId).toBe("env-1");
+    expect(received?.readonly).toBe(false);
+    expect(received?.sessionReady).toBe(true);
+    await act(async () => received?.onSubmitText?.("from custom"));
+    expect(submitted).toEqual(["from custom"]);
     expect(host.textContent).not.toContain("classic hello");
     const log = host.querySelector('[role="log"]');
 
@@ -96,7 +122,7 @@ describe("ChatView 正文替换端口", () => {
     const renderer: ChatBodyRenderer = (props) => <div data-testid="custom-body">{props.renderDefault()}</div>;
 
     await act(async () =>
-      root.render(<ChatView entries={ENTRIES} preWindowed sessionState={SESSION} bodyRenderer={renderer} />),
+      root.render(<ChatView entries={ENTRIES} preWindowed sessionState={SESSION} renderBody={renderer} />),
     );
     expect(host.querySelector('[data-testid="custom-body"]')?.textContent).toContain("classic hello");
   });
@@ -119,7 +145,7 @@ describe("ChatView 正文替换端口", () => {
           preWindowed
           sessionState={SESSION}
           historyScopeKey="scope-a"
-          bodyRenderer={renderer}
+          renderBody={renderer}
         />,
       ),
     );
@@ -131,11 +157,70 @@ describe("ChatView 正文替换端口", () => {
           preWindowed
           sessionState={SESSION}
           historyScopeKey="scope-b"
-          bodyRenderer={renderer}
+          renderBody={renderer}
         />,
       ),
     );
     expect(mounts).toBe(2);
+  });
+
+  // 同一 renderer 函数内切换子视图时，renderBodyKey 必须重挂载自定义正文。
+  test("remounts the custom body when renderBodyKey changes", async () => {
+    let mounts = 0;
+    function StatefulBody() {
+      useEffect(() => {
+        mounts += 1;
+      }, []);
+      return <div data-testid="stateful-body">stateful</div>;
+    }
+    const renderer: ChatBodyRenderer = () => <StatefulBody />;
+
+    await act(async () =>
+      root.render(
+        <ChatView
+          entries={ENTRIES}
+          preWindowed
+          sessionState={SESSION}
+          historyScopeKey="scope-a"
+          renderBody={renderer}
+          renderBodyKey="timeline"
+        />,
+      ),
+    );
+    expect(mounts).toBe(1);
+    await act(async () =>
+      root.render(
+        <ChatView
+          entries={ENTRIES}
+          preWindowed
+          sessionState={SESSION}
+          historyScopeKey="scope-a"
+          renderBody={renderer}
+          renderBodyKey="board"
+        />,
+      ),
+    );
+    expect(mounts).toBe(2);
+  });
+
+  // 自定义正文必须解除原版窄栏并隐藏提示词导航；原版路径保持窄栏与导航轨。
+  test("unlocks the width and hides prompt navigation for custom bodies", async () => {
+    const renderer: ChatBodyRenderer = () => <div data-testid="custom-body">wide</div>;
+
+    await act(async () =>
+      root.render(<ChatView entries={TWO_TURNS} preWindowed sessionState={SESSION} renderBody={renderer} />),
+    );
+    const customContent = host.querySelector('[data-slot="chat-conversation-content"]');
+    expect(customContent?.className).toContain("max-w-none");
+    expect(customContent?.className).toContain("w-full");
+    expect(host.querySelector(".chat-prompt-rail-anchor")).toBeNull();
+
+    await act(async () => root.render(<ChatView entries={TWO_TURNS} preWindowed sessionState={SESSION} />));
+    const classicContent = host.querySelector('[data-slot="chat-conversation-content"]');
+    expect(classicContent?.className).toContain("max-w-200");
+    expect(host.querySelector(".chat-prompt-rail-anchor")).not.toBeNull();
+    // 原版用户消息是滚动锚点（跨视图恢复依赖该属性）。
+    expect(host.querySelector('[data-chat-anchor="u-2"]')).not.toBeNull();
   });
 
   // 空态建议回调必须进插槽契约，自绘空态才能复用输入岛同一条写入通道。
@@ -153,7 +238,7 @@ describe("ChatView 正文替换端口", () => {
           entries={[]}
           preWindowed
           sessionState={SESSION}
-          bodyRenderer={renderer}
+          renderBody={renderer}
           onApplySuggestedPrompt={(prompt) => applied.push(prompt)}
         />,
       ),
@@ -162,12 +247,8 @@ describe("ChatView 正文替换端口", () => {
     expect(applied).toEqual(["suggested"]);
   });
 
-  // renderer 同步抛错时回退完整原版正文（含提示词导航），不把故障扩散到输入和权限面板。
+  // renderer 同步抛错时回退完整原版正文（含提示词导航与滚动锚点），不把故障扩散到输入和权限面板。
   test("falls back to the classic body when the renderer throws", async () => {
-    const entries: ThreadEntry[] = [
-      { type: "user_message", id: "u-1", content: "first prompt" },
-      { type: "user_message", id: "u-2", content: "second prompt" },
-    ];
     const renderer: ChatBodyRenderer = () => {
       throw new Error("fixture failure");
     };
@@ -175,11 +256,12 @@ describe("ChatView 正文替换端口", () => {
     console.error = () => {};
     try {
       await act(async () =>
-        root.render(<ChatView entries={entries} preWindowed sessionState={SESSION} bodyRenderer={renderer} />),
+        root.render(<ChatView entries={TWO_TURNS} preWindowed sessionState={SESSION} renderBody={renderer} />),
       );
       expect(host.textContent).toContain("second prompt");
       expect(host.querySelector(".chat-prompt-rail-anchor")).not.toBeNull();
       expect(host.querySelector("#chat-entry-u-2")).not.toBeNull();
+      expect(host.querySelector('[data-chat-anchor="u-2"]')).not.toBeNull();
     } finally {
       console.error = originalError;
     }
@@ -195,12 +277,12 @@ describe("ChatView 正文替换端口", () => {
     console.error = () => {};
     try {
       await act(async () =>
-        root.render(<ChatView entries={ENTRIES} preWindowed sessionState={SESSION} bodyRenderer={failing} />),
+        root.render(<ChatView entries={ENTRIES} preWindowed sessionState={SESSION} renderBody={failing} />),
       );
       expect(host.textContent).toContain("classic hello");
 
       await act(async () =>
-        root.render(<ChatView entries={ENTRIES} preWindowed sessionState={SESSION} bodyRenderer={working} />),
+        root.render(<ChatView entries={ENTRIES} preWindowed sessionState={SESSION} renderBody={working} />),
       );
       expect(host.querySelector('[data-testid="recovered-body"]')).not.toBeNull();
     } finally {
