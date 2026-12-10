@@ -143,7 +143,7 @@ function CustomBodyHost({
 ### 2. 错误边界与自愈
 
 - `CustomBodyHost` 外层包裹 `BodyErrorBoundary`，重置条件同时包含 `effectiveHistoryScopeKey`、`renderBody` 与 `renderBodyKey`（renderer 与 key 分别比较，key 不得掩盖 renderer 替换）。
-- 同步抛错时在同一 `Conversation` 外壳内回退渲染 `DefaultChatBody`，记录非敏感诊断码（`chat_body_renderer_error` + `historyScopeKey` 摘要）。React 19 默认仍会把被边界捕获的错误输出到浏览器控制台，其 message 可能包含渲染入参片段；诊断记录本身不输出正文与原始工具参数。
+- 同步抛错时在同一 `Conversation` 外壳内回退渲染 `DefaultChatBody`，记录非敏感诊断码（`chat_body_renderer_error` + 原始 `historyScopeKey`，调用方不应将敏感信息编入该换代键）。React 19 默认仍会把被边界捕获的错误输出到浏览器控制台，其 message 可能包含渲染入参片段；诊断记录本身不输出正文与原始工具参数。
 - 用户切换会话或切换至其他渲染器时，错误边界自动重置恢复，不会永久卡在降级态。
 
 ### 3. 会话切换与卸载

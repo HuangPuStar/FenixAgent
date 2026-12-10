@@ -85,6 +85,18 @@ export function ChatBodyHost({
   );
   const customActive = Boolean(renderBody && !bodyFailed);
 
+  // 切到其他渲染器、原版正文或换代后清除旧故障记录，确保切回原渲染器时可以重新尝试。
+  useEffect(() => {
+    if (
+      failure &&
+      (failure.renderer !== renderBody ||
+        failure.renderBodyKey !== renderBodyKey ||
+        failure.scope !== historyScopeKey)
+    ) {
+      setFailure(null);
+    }
+  }, [failure, renderBody, renderBodyKey, historyScopeKey]);
+
   const scrollAnchor = useMemo<TimelineScrollAnchorHandle>(() => {
     const captureAnchor = (): TimelineScrollAnchor | null => {
       const scroller = scrollRef.current;

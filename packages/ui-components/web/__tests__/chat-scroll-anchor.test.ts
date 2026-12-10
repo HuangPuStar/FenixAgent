@@ -63,6 +63,23 @@ describe("正文滚动锚点", () => {
     });
   });
 
+  // 所有锚点都在视口上方（如停在最后一条超长助手回复中间）时，保留最后一个上方锚点而非退化为纯 scrollTop。
+  test("falls back to the last anchor above the viewport when reading inside a long trailing reply", () => {
+    const anchor = captureChatScrollAnchor({
+      scroller: scrollerAt(900, 20),
+      content: contentWith([anchorNode("turn-0", -600, -560), anchorNode("turn-1", -240, -180)]),
+      historyScopeKey: SCOPE,
+      atBottom: false,
+    });
+    expect(anchor).toEqual({
+      historyScopeKey: SCOPE,
+      atBottom: false,
+      anchorKey: "turn-1",
+      offsetTop: -260,
+      scrollTop: 900,
+    });
+  });
+
   // 没有任何锚点节点时回退到 scrollTop，保证切换后至少不被拉回顶部。
   test("falls back to scrollTop when no anchor node exists", () => {
     const anchor = captureChatScrollAnchor({

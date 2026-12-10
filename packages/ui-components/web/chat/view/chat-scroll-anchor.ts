@@ -33,7 +33,8 @@ export interface CaptureChatScrollAnchorInput {
 }
 
 /**
- * 捕获滚动锚点：贴底时只记贴底；否则取最接近视口顶部、且底部越过视口的锚点节点；
+ * 捕获滚动锚点：贴底时只记贴底；否则优先取底部越过视口顶部的第一个锚点节点；
+ * 若所有锚点均在视口上方（如停在末尾超长回复中间），回退为最后一个上方锚点；
  * 没有任何锚点节点时记录当前 `scrollTop`。
  */
 export function captureChatScrollAnchor({
@@ -44,21 +45,26 @@ export function captureChatScrollAnchor({
 }: CaptureChatScrollAnchorInput): TimelineScrollAnchor | null {
   if (atBottom) return { historyScopeKey, atBottom: true };
   const scrollerTop = scroller.getBoundingClientRect().top;
+  let lastAbove: TimelineScrollAnchor | null = null;
   for (const node of content.querySelectorAll(`[${CHAT_SCROLL_ANCHOR_ATTR}]`)) {
-    const rect = node.getBoundingClientRect();
-    if (rect.bottom <= scrollerTop) continue;
     const anchorKey = node.getAttribute(CHAT_SCROLL_ANCHOR_ATTR);
     if (!anchorKey) continue;
+    const rect = node.getBoundingClientRect();
     // 同时保留像素位置：目标视图缺少同名锚点时仍能回到原阅读位置。
-    return {
+    const anchor: TimelineScrollAnchor = {
       historyScopeKey,
       atBottom: false,
       anchorKey,
       offsetTop: rect.top - scrollerTop,
       scrollTop: scroller.scrollTop,
     };
+    if (rect.bottom <= scrollerTop) {
+      lastAbove = anchor;
+      continue;
+    }
+    return anchor;
   }
-  return { historyScopeKey, atBottom: false, scrollTop: scroller.scrollTop };
+  return lastAbove ?? { historyScopeKey, atBottom: false, scrollTop: scroller.scrollTop };
 }
 
 /** 恢复目标：贴底交给外壳滚动；锚点算偏移；无锚点时回到记录的 `scrollTop`。 */

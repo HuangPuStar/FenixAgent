@@ -279,13 +279,13 @@ describe("ChatView 正文替换端口", () => {
     expect(applied).toEqual(["suggested"]);
   });
 
-  // 两个 renderer 各自使用不同数量的 Hooks 来回切换时不得混用 hook 顺序（createElement 隔离）。
+  // 两个 renderer 直接在函数体内使用不同数量的 Hooks 来回切换时不得混用 hook 顺序（createElement 隔离）。
   test("switches renderers with different hook counts without hook errors", async () => {
-    function OneHookBody() {
+    const one: ChatBodyRenderer = () => {
       const [value] = useState("one");
       return <div data-testid="custom-body">{value}</div>;
-    }
-    function ThreeHooksBody() {
+    };
+    const three: ChatBodyRenderer = () => {
       const [prefix] = useState("three");
       const [suffix] = useState("-hooks");
       useEffect(() => {}, []);
@@ -295,9 +295,7 @@ describe("ChatView 正文替换端口", () => {
           {suffix}
         </div>
       );
-    }
-    const one: ChatBodyRenderer = () => <OneHookBody />;
-    const three: ChatBodyRenderer = () => <ThreeHooksBody />;
+    };
 
     await act(async () =>
       root.render(<ChatView entries={ENTRIES} preWindowed sessionState={SESSION} renderBody={one} />),
@@ -435,6 +433,37 @@ describe("ChatView 正文替换端口", () => {
         root.render(<ChatView entries={ENTRIES} preWindowed sessionState={SESSION} renderBody={working} />),
       );
       expect(host.querySelector('[data-testid="recovered-body"]')).not.toBeNull();
+    } finally {
+      console.error = originalError;
+    }
+  });
+
+  // 故障后切到其他渲染器（或原版）会清除旧故障记录，再切回原渲染器时必须重新尝试渲染。
+  test("clears stored failure when switching away so returning to the renderer retries it", async () => {
+    let shouldThrow = true;
+    const flaky: ChatBodyRenderer = () => {
+      if (shouldThrow) throw new Error("transient failure");
+      return <div data-testid="flaky-recovered">flaky recovered</div>;
+    };
+    const other: ChatBodyRenderer = () => <div data-testid="other-body">other</div>;
+    const originalError = console.error;
+    console.error = () => {};
+    try {
+      await act(async () =>
+        root.render(<ChatView entries={ENTRIES} preWindowed sessionState={SESSION} renderBody={flaky} />),
+      );
+      expect(host.textContent).toContain("classic hello");
+
+      await act(async () =>
+        root.render(<ChatView entries={ENTRIES} preWindowed sessionState={SESSION} renderBody={other} />),
+      );
+      expect(host.querySelector('[data-testid="other-body"]')).not.toBeNull();
+
+      shouldThrow = false;
+      await act(async () =>
+        root.render(<ChatView entries={ENTRIES} preWindowed sessionState={SESSION} renderBody={flaky} />),
+      );
+      expect(host.querySelector('[data-testid="flaky-recovered"]')).not.toBeNull();
     } finally {
       console.error = originalError;
     }
