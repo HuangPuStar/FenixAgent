@@ -8,8 +8,10 @@ import { createInstance } from "i18next";
 import { act, useEffect, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { initReactI18next } from "react-i18next/initReactI18next";
+import type { ChatRenderItem } from "../chat/lib/chat-render-layout";
 import type { ChatBodyRenderer, ChatBodyRenderProps, SessionStateSnapshot, ThreadEntry } from "../chat/types";
 import { ChatView } from "../chat/view/ChatView";
+import { ChatRenderItemView } from "../chat/view/chat-render-item-view";
 import en from "../i18n/locales/en/uiComponents.json";
 import { UI_COMPONENTS_NS } from "../i18n/namespace";
 
@@ -264,6 +266,18 @@ describe("ChatView 正文替换端口", () => {
     await act(async () => root.render(<ChatView entries={entries} preWindowed sessionState={SESSION} />));
     expect(host.querySelector('[data-chat-anchor="u-1"]')).not.toBeNull();
     expect(host.querySelector('[data-chat-anchor="a-1"]')).not.toBeNull();
+  });
+
+  // 活动链内部条目会被独立滚动容器裁剪，不能作为外层滚动锚点。
+  test("skips anchors for entries nested in an activity chain", async () => {
+    const item: ChatRenderItem = {
+      type: "entry",
+      density: "activity",
+      entry: { type: "assistant_message", id: "thought-1", chunks: [{ type: "thought", text: "hidden" }] },
+    };
+    await act(async () => root.render(<ChatRenderItemView item={item} inActivityChain isLoading={false} />));
+    expect(host.querySelector("#chat-entry-thought-1")).not.toBeNull();
+    expect(host.querySelector('[data-chat-anchor="thought-1"]')).toBeNull();
   });
 
   // 空态建议回调必须进插槽契约，自绘空态才能复用输入岛同一条写入通道。

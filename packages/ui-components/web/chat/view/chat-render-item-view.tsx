@@ -104,9 +104,10 @@ export function ChatRenderItemView({
   const entryId = item.entry.type === "tool_call" ? item.entry.toolCall.id : item.entry.id;
   const entryIsStreaming = isLoading && item.entry.type === "assistant_message";
   // 消息/回合根节点都标注锚点：读者停在长助手回复中间时，回复根节点可作为内容锚点恢复位置
-  // （与 `CHAT_SCROLL_ANCHOR_ATTR` 同值）。
+  // （与 `CHAT_SCROLL_ANCHOR_ATTR` 同值）。活动链内部条目被独立滚动容器裁剪，不作为外层锚点。
+  const scrollAnchor = inActivityChain ? undefined : entryId;
   return (
-    <div id={`chat-entry-${entryId}`} data-chat-anchor={entryId} className={entryClassName(item)}>
+    <div id={`chat-entry-${entryId}`} data-chat-anchor={scrollAnchor} className={entryClassName(item)}>
       <EntryRenderer
         entry={item.entry}
         density={item.density}

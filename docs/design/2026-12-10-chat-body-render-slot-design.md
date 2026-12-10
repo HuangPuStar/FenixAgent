@@ -180,7 +180,7 @@ function CustomBodyHost({
 
 1. 宿主不再消费聊天壳派生的 `turns`、`ChatVisibleResult` 或 `changedFiles` 投影，统一从 `entries + sessionState` 自行派生（若多套自定义视图需要复用归组逻辑，可在宿主包内沉淀纯函数 `groupTurns` helper，不承担安全边界）。
 2. 状态卡片、Markdown / OpenUI 渲染器、文件列表与路径展示完全由宿主自定义视图控制。
-3. 若希望在「原版 ↔ 自定义」切换时精准停留在同一回合，只需在自定义视图的对应节点标注 `data-chat-anchor={entryId}` 即可自动接入外壳的锚点恢复机制。
+3. 若希望在「原版 ↔ 自定义」切换时精准停留在同一回合，应在自定义视图的对应节点标注 `data-chat-anchor={entryId}`，且尽量为与原版同源的每个条目（含助手回复）标注同名锚点；仅标注回合根节点时，若原版捕获的是助手回复锚点会找不到匹配节点，退化为 `scrollTop`。
 
 ## 09　验收标准
 
