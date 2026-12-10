@@ -9,7 +9,11 @@ export type MarkdownNode = {
 };
 
 const opaqueHtmlNames = "iframe|script|style|video|audio";
-const rawHtml = new RegExp(String.raw`<!--|<(\/?)(${opaqueHtmlNames})\b[^>]*>|<(\/?)([A-Za-z][\w-]*)\b[^>]*>`, "gi");
+const quotedAttributes = String.raw`(?:[^>"']|"[^"]*"|'[^']*')*`;
+const rawHtml = new RegExp(
+  String.raw`<!--|<(\/?)(${opaqueHtmlNames})(?![\w-])${quotedAttributes}>|<(\/?)([A-Za-z][\w-]*)(?![\w-])${quotedAttributes}>`,
+  "gi",
+);
 
 // Treat wrappers as transparent to Markdown block parsing while still tokenizing inline HTML.
 const transparentHtml = { extensions: [{ disable: { null: ["htmlFlow"] } }] };

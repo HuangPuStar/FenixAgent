@@ -144,6 +144,14 @@ function closingWrapperIndex(line: string, opener: string, closer: string): numb
   return fallback;
 }
 
+function matchesKnownPath(value: string, knownPaths?: ReadonlySet<string>): boolean {
+  return Boolean(knownPaths?.has(value) || (value.startsWith("./") && knownPaths?.has(value.slice(2))));
+}
+
+function isRootedPath(value: string): boolean {
+  return !/^[\\/]{1,2}\s/u.test(value) && rootedPath.test(value);
+}
+
 function isDeclaredPath(text: string, knownPaths?: ReadonlySet<string>, wrapping: PathWrapping = "none"): boolean {
   let value = text.trim();
   // Formatting may wrap inline code (or a quoted value) as a single Markdown field.
@@ -153,7 +161,7 @@ function isDeclaredPath(text: string, knownPaths?: ReadonlySet<string>, wrapping
     value = value.slice(opener.length, -closer.length).trim();
     if (wrapping !== "literal") wrapping = pathWrapping(opener);
   }
-  if (knownPaths?.has(value) || rootedPath.test(value)) return true;
+  if (matchesKnownPath(value, knownPaths) || isRootedPath(value)) return true;
   // A code fence is not a quote around a path. Unanchored whitespace is prose unless independently identified.
   if (wrapping === "literal") return isQuotedPath(value);
   if (wrapping === "format") {
@@ -232,14 +240,16 @@ function declaredValueEnd(text: string, start: number, knownPaths?: ReadonlySet<
   }
   let knownEnd = start;
   for (const path of knownPaths ?? []) {
-    if (!text.startsWith(path, start) || start + path.length <= knownEnd) continue;
-    afterKnownPath.lastIndex = start + path.length;
-    if (afterKnownPath.test(text)) knownEnd = start + path.length;
+    for (const candidate of [path, `./${path}`]) {
+      if (!text.startsWith(candidate, start) || start + candidate.length <= knownEnd) continue;
+      afterKnownPath.lastIndex = start + candidate.length;
+      if (afterKnownPath.test(text)) knownEnd = start + candidate.length;
+    }
   }
   if (knownEnd > start) return knownEnd;
   rootedLocator.lastIndex = start;
   const rooted = rootedLocator.exec(text)?.[0];
-  if (rooted) return start + rooted.length;
+  if (rooted && isRootedPath(rooted)) return start + rooted.length;
   bareLocator.lastIndex = start;
   const value = bareLocator.exec(text)?.[0];
   if (value && isBarePath(value)) return start + value.length;
@@ -298,7 +308,7 @@ function redactKnownInlineFiles(markdown: string, knownPaths?: ReadonlySet<strin
   let result = "";
   let copiedTo = 0;
   for (const { start, end, inlineValue } of markdownCode(markdown)) {
-    if (!inlineValue || !knownPaths.has(inlineValue)) continue;
+    if (!inlineValue || !matchesKnownPath(inlineValue, knownPaths)) continue;
     result += markdown.slice(copiedTo, start);
     copiedTo = end;
   }
@@ -315,11 +325,12 @@ function safeMarkdown(text: string, knownPaths?: ReadonlySet<string>): string {
   // Ordinary wrappers no longer suppress real HTML blocks in this authoritative parse.
   const published = stripPublicationHtml(layout);
   const exact = redactKnownInlineFiles(published, knownPaths);
-  const markdown = withoutFileLocators(exact, knownPaths)
+  const rewritten = withoutFileLocators(exact, knownPaths)
     .replace(/\b(?:data|file|blob):(?!(?:[\x60*_~]+)(?=$|[\s.,;:!?，。；：！？、]))[^\s<>]+/gi, "")
-    .replace(/(^|[\s`(["'=])(?:@?\.{0,2}\/|[A-Za-z]:[\\/])[^\s`<>\])"']*/gi, "$1")
+    .replace(/(^|[\s`(["'=])(?:[\\/]{1,2}|[A-Za-z]:[\\/])[^\s`<>\])"']+/gi, "$1")
     .trim();
-  return markdown === exact ? markdown : redactKnownInlineFiles(markdown, knownPaths).trim();
+  const exactAfterRewrite = redactKnownInlineFiles(rewritten, knownPaths).trim();
+  return stripPublicationHtml(exactAfterRewrite);
 }
 
 function plainText(markdown: string): string {

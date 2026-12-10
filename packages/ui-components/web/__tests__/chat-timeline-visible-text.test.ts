@@ -453,3 +453,59 @@ test("checks code spans revealed by final whitespace normalization", () => {
   expect(output.plain).toBe("is ready.");
   expect(output.markdown).toBe("is ready.");
 });
+
+// 只有精确同轮候选允许把可选 ./ 归一；相似文件名仍是普通文本。
+test("normalizes ./ only when the full same-turn file path is known", () => {
+  const path = "Release #2 notes.md";
+  const similar = "Release #2 notes v2.md";
+  const text = `Saved \`./${path}\` and kept \`./${similar}\`.`;
+  const [answer, file] = [
+    { type: "assistant_message", id: "a", turnId: "t", chunks: [{ type: "message", text }] },
+    {
+      type: "tool_call",
+      toolCall: { id: "write", turnId: "t", title: "write", status: "complete", rawInput: { file_path: path } },
+    },
+  ] satisfies ThreadEntry[];
+  const projected = projectTimeline({ ...options, entries: [answer, file], resolveFiles: false });
+  const turn = projected.turns[0]!;
+  expect(turn.visibleResult.text).toBe("Saved  and kept ./Release #2 notes v2.md.");
+  expect(projected.fragments.get(turn.visibleResult)?.[0]?.markdown).toBe(
+    "Saved  and kept `./Release #2 notes v2.md`.",
+  );
+  expect(visibleFragment(`File: ./Release #2 notes.md, Continue.`, new Set([path])).markdown).toBe("File: , Continue.");
+  expect(visibleFragment(text).plain).toContain(`./${path}`);
+});
+
+// 普通独立斜杠属于行文；真实根路径仍从两个发布字段中移除。
+test("preserves standalone slash prose while removing rooted file paths", () => {
+  const output = visibleFragment("Use 1 / 2, not /private/work, for the ratio.");
+  for (const displayed of [output.markdown, output.plain]) {
+    expect(displayed).toContain("1 / 2");
+    expect(displayed).not.toContain("/private/work");
+  }
+});
+
+// 路径清理可能改变围栏语法，因此发布前要按最终 Markdown 重新清理 HTML。
+test("strips comments exposed by path rewriting but preserves genuine code literals", () => {
+  const exposed = [
+    "~~~ts",
+    'const value = "<tag>";',
+    "~~~ user/private.ts",
+    "<!-- synthetic hidden comment -->",
+    "~~~",
+    "After the example.",
+  ].join("\n");
+  const result = visibleFragment(exposed);
+  for (const displayed of [result.markdown, result.plain]) {
+    expect(displayed).toContain('const value = "<tag>";');
+    expect(displayed).toContain("After the example.");
+    expect(displayed).not.toContain("synthetic hidden comment");
+  }
+
+  const literal = visibleFragment(
+    ["~~~~ts", 'const value = "<tag>";', "<!-- literal code comment -->", "~~~~", "After the example."].join("\n"),
+  );
+  expect(literal.markdown).toContain('const value = "<tag>";');
+  expect(literal.markdown).toContain("<!-- literal code comment -->");
+  expect(literal.plain).toContain("<!-- literal code comment -->");
+});

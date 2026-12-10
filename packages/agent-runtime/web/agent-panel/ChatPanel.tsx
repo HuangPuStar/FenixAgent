@@ -172,6 +172,7 @@ function ChatPanelView({
     userId: hostPorts.userId,
     usePeriTaskViews: hostPorts.usePeriTaskViews,
     timelineAccessScope: hostPorts.renderTimeline ? hostPorts.timelineAccessScope : undefined,
+    timelineRendererEnabled: Boolean(hostPorts.renderTimeline),
   });
 
   // 面板端口（纯化后由 ui-components 的 chat 外壳注入；实现与来源见 chat-panel-ports.tsx）

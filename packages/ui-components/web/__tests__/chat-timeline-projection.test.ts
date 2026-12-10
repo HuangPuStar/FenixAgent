@@ -216,3 +216,22 @@ test("publishes only verified public error fields", () => {
     projectTimeline({ ...options, entries: [valid], acceptPublicError: undefined }).turns[0]?.publicError,
   ).toBeUndefined();
 });
+
+// continuation evidence 只标记自身回合，不得推断相邻回合的完整性。
+test("keeps the visible right edge unknown when continuation evidence belongs to an earlier turn", () => {
+  const previousUser: ThreadEntry = { type: "user_message", id: "u-a", turnId: "turn-a", content: "Earlier" };
+  const previousAnswer: ThreadEntry = { ...answer, id: "a-a", turnId: "turn-a" };
+  const latestUser: ThreadEntry = { type: "user_message", id: "u-b", turnId: "turn-b", content: "Latest" };
+  const latestAnswer: ThreadEntry = { ...answer, id: "a-b", turnId: "turn-b" };
+  const entries = [previousUser, previousAnswer, latestUser, latestAnswer];
+  const project = (partialAfterTurnIds: readonly string[]) =>
+    projectTimeline({ ...options, entries, hasLater: true, partialAfterTurnIds }).turns;
+
+  expect(project(["turn-a"]).map((turn) => turn.presentation.completeness)).toEqual(["partial", "unknown"]);
+  expect(project(["turn-b"]).map((turn) => turn.presentation.completeness)).toEqual(["complete", "partial"]);
+  expect(
+    projectTimeline({ ...options, entries, hasLater: false, partialAfterTurnIds: ["turn-a"] }).turns.map(
+      (turn) => turn.presentation.completeness,
+    ),
+  ).toEqual(["complete", "complete"]);
+});

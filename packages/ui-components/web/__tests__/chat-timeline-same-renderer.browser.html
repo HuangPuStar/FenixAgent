@@ -31,7 +31,7 @@ const draw = (renderer, items = entries, ports = {}) => flushSync(() => root.ren
   agentId:"env_fixture",rcsSessionId:"rcs_fixture",sessionState:{...state, structuredMessages:items},projectEntries:()=>items,
   onSendPrompt:async()=>{throw new Error("unexpected submit");},onCancel:()=>{},onCreateSession:()=>null,onRespondPermission:()=>{},onRespondQuestion:()=>{},
   availableCommands:[],availableModes:[],currentModeId:null,onSetMode:()=>{},supportsModeSelection:false,supportsImages:false,
-  subscribeExternal,renderTimeline:renderer,...ports,
+  subscribeExternal,renderTimeline:renderer,timelineAccessScope:"fixture-scope",...ports,
 }))));
 const offset = (key) => Array.from(layout().querySelectorAll("[data-turn-id]")).find(node=>node.dataset.turnId===key)?.getBoundingClientRect().top - layout().getBoundingClientRect().top;
 let changeMode;

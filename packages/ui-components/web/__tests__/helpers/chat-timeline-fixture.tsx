@@ -119,6 +119,7 @@ function show(props: Partial<ChatInterfaceProps> = {}) {
         supportsImages={false}
         modelName={undefined}
         projectEntries={projectEntries}
+        timelineAccessScope="fixture-scope"
         {...props}
       />
     </I18nextProvider>,

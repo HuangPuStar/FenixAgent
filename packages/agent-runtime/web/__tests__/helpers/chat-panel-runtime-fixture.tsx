@@ -61,7 +61,7 @@ const originalWebSocket = Object.getOwnPropertyDescriptor(globalThis, "WebSocket
 const usePeriTaskViews = () => ({ state: { tasks: [], loaded: true } });
 
 /** 使用真实 hook 观察状态与动作，避免模块替身掩盖协议接线。 */
-export function renderRuntime() {
+export function renderRuntime(options: { timelineAccessScope?: string; timelineRendererEnabled?: boolean } = {}) {
   const latest: { current: ChatPanelRuntime | null } = { current: null };
   function Probe() {
     latest.current = useChatPanelRuntime({
@@ -70,6 +70,8 @@ export function renderRuntime() {
       authState: "ready",
       userId: "user-1",
       usePeriTaskViews,
+      timelineAccessScope: options.timelineAccessScope,
+      timelineRendererEnabled: options.timelineRendererEnabled,
     });
     return null;
   }

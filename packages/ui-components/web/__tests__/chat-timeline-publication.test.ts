@@ -225,3 +225,36 @@ test("cannot borrow fence markers from opaque bodies between wrappers", () => {
   }
   expect(markdown).toContain("const second = 2;\n```\n");
 });
+
+// 标签名须完整匹配，属性中的 > 不能提前结束 HTML 标签扫描。
+test("preserves custom hyphenated tag contents and handles greater-than signs inside attributes", () => {
+  const custom = publish("<video-note>Visible after custom tag</video-note> trailing prose");
+  for (const content of Object.values(custom)) {
+    expect(content).toContain("Visible after custom tag");
+    expect(content).toContain("trailing prose");
+    expect(content).not.toContain("<video-note>");
+  }
+
+  for (const attribute of ['title="x > draft label"', "title='x > draft label'", "title=x"]) {
+    const result = publish(`<span ${attribute}>Visible</span> trailing prose`);
+    for (const content of Object.values(result)) {
+      expect(content).toContain("Visible");
+      expect(content).toContain("trailing prose");
+      expect(content).not.toContain("draft label");
+    }
+  }
+
+  const opaque = publish("<video>synthetic hidden media</video> After the media.");
+  for (const content of Object.values(opaque)) {
+    expect(content).toContain("After the media.");
+    expect(content).not.toContain("synthetic hidden media");
+  }
+
+  const literals = publish(
+    'Keep `<span title="x > label">inline literal</span>` and:\n\n```html\n<span title="x > label">fenced literal</span>\n```',
+  );
+  for (const content of Object.values(literals)) {
+    expect(content).toContain('<span title="x > label">inline literal</span>');
+    expect(content).toContain('<span title="x > label">fenced literal</span>');
+  }
+});

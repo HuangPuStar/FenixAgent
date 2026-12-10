@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import {
+  createDeterministicRcsSessionId,
   createPublicError,
   encodeYjsReplaceFrame,
   encodeYjsUpdateFrame,
@@ -28,6 +29,21 @@ function deliverDoc(socket: FakeWebSocket, docName: string, generation: string, 
   const encode = replace ? encodeYjsReplaceFrame : encodeYjsUpdateFrame;
   act(() => socket.onmessage?.({ data: encode(docName, generation, Y.encodeStateAsUpdate(doc)) } as MessageEvent));
   doc.destroy();
+}
+
+function deliverSession(socket: FakeWebSocket, docName: string, generation: string, sessionId: string) {
+  const doc = new Y.Doc();
+  try {
+    initSessionDocStructure(doc);
+    setSessionInfo(doc, { sessionId, status: "ready", replayState: "complete" });
+    act(() =>
+      socket.onmessage?.({
+        data: encodeYjsReplaceFrame(docName, generation, Y.encodeStateAsUpdate(doc)),
+      } as MessageEvent),
+    );
+  } finally {
+    doc.destroy();
+  }
 }
 
 describe("ChatPanel 历史恢复证明", () => {
@@ -430,10 +446,10 @@ test("ACP session replacement retires recovery and rejects obsolete generation f
     seed("ses-B", "g-B", true);
     expect(h.latest.current?.historyRecovery?.docs).toEqual([chat, session]);
     deliverDoc(socket, chat, "g-B", true);
-    expect(h.latest.current?.historyRecovery).toBeNull();
+    expect(h.latest.current?.historyRecovery?.docs).toEqual([chat, session]);
     send("yjs:history-incomplete", "g-A", [chat]);
     send("yjs:history-incomplete", "g-B", ["chat:unrelated"]);
-    expect(h.latest.current?.historyRecovery).toBeNull();
+    expect(h.latest.current?.historyRecovery?.docs).toEqual([chat, session]);
     send("yjs:history-incomplete", "g-B", [session]);
     expect(h.latest.current?.historyRecovery?.docs).toEqual([session]);
     act(oldRetry);
@@ -444,6 +460,103 @@ test("ACP session replacement retires recovery and rejects obsolete generation f
     expect(h.latest.current?.historyRecovery?.docs).toEqual([session]);
     send("yjs:sync-complete", "g-B", [session]);
     expect(h.latest.current?.historyRecovery).toBeNull();
+  } finally {
+    h.unmount();
+  }
+});
+
+// A 的未完成恢复不能被 B 的替换帧清除；只有 B 当前绑定才可结算。
+test("keeps recovery actionable for B until its own session-bound dual-doc proof arrives", () => {
+  installFakeWebSocket();
+  const h = renderRuntime({ timelineRendererEnabled: true, timelineAccessScope: "scope-A" });
+  const first = legacySockets()[0]!;
+  const key = createDeterministicRcsSessionId("env-1", "user-1", "inst-1");
+  const chat = `chat:${key}`;
+  const session = `session:${key}`;
+  try {
+    act(() => first.open());
+    deliverSession(first, session, "g-A", "ses-A");
+    deliverDoc(first, chat, "g-A", true);
+    act(() =>
+      first.onmessage?.({
+        data: JSON.stringify({
+          type: "yjs:history-incomplete",
+          generation: "g-A",
+          docs: [chat, session],
+          reason: "too_large",
+          bytes: 100,
+          limitBytes: 10,
+        }),
+      } as MessageEvent),
+    );
+    const retryA = h.latest.current!.retryHistoryRecovery;
+    expect(h.latest.current?.historyRecovery).not.toBeNull();
+
+    deliverDoc(first, chat, "g-B", true);
+    deliverSession(first, session, "g-B", "ses-B");
+    expect(h.latest.current?.historyRecovery?.docs).toEqual([chat, session]);
+    act(retryA);
+    expect(legacySockets()).toEqual([first]);
+
+    act(() => h.latest.current?.retryHistoryRecovery());
+    const retryB = legacySockets().at(-1)!;
+    expect(retryB).not.toBe(first);
+    expect(new URL(retryB.url).searchParams.get("acpSessionId")).toBe("ses-B");
+    act(() => retryB.open());
+
+    deliverSession(retryB, session, "g-B", "ses-A");
+    deliverDoc(retryB, chat, "g-B", true);
+    act(() =>
+      retryB.onmessage?.({
+        data: JSON.stringify({ type: "yjs:sync-complete", docs: [chat, session], generation: "g-B" }),
+      } as MessageEvent),
+    );
+    expect(h.latest.current?.historyRecovery).not.toBeNull();
+    expect(h.latest.current?.timelineSnapshotBound).toBe(false);
+
+    deliverSession(retryB, session, "g-B", "ses-B");
+    deliverDoc(retryB, chat, "g-B", true);
+    expect(h.latest.current?.sessionState.acpSessionId).toBe("ses-B");
+    act(() =>
+      retryB.onmessage?.({
+        data: JSON.stringify({ type: "yjs:sync-complete", docs: [chat, session], generation: "g-B" }),
+      } as MessageEvent),
+    );
+    expect(h.latest.current?.historyRecovery).toBeNull();
+    expect(h.latest.current?.timelineSnapshotBound).toBe(true);
+  } finally {
+    h.unmount();
+  }
+});
+
+// 已有 A 的初始证明后，普通 A→B 切换应由当前连接同步，不得无故重连。
+test("does not reconnect when a proven session is replaced on the current connection", () => {
+  installFakeWebSocket();
+  const h = renderRuntime({ timelineRendererEnabled: true, timelineAccessScope: "scope-A" });
+  const socket = legacySockets()[0]!;
+  const key = createDeterministicRcsSessionId("env-1", "user-1", "inst-1");
+  const chat = `chat:${key}`;
+  const session = `session:${key}`;
+  const complete = (generation: string) =>
+    act(() =>
+      socket.onmessage?.({
+        data: JSON.stringify({ type: "yjs:sync-complete", docs: [chat, session], generation }),
+      } as MessageEvent),
+    );
+  try {
+    act(() => socket.open());
+    deliverSession(socket, session, "g-A", "ses-A");
+    deliverDoc(socket, chat, "g-A", true);
+    complete("g-A");
+    expect(h.latest.current?.timelineSnapshotBound).toBe(true);
+
+    deliverDoc(socket, chat, "g-B", true);
+    deliverSession(socket, session, "g-B", "ses-B");
+    expect(legacySockets()).toEqual([socket]);
+    expect(h.latest.current?.timelineSnapshotBound).toBe(false);
+    complete("g-B");
+    expect(h.latest.current?.timelineSnapshotBound).toBe(true);
+    expect(legacySockets()).toEqual([socket]);
   } finally {
     h.unmount();
   }

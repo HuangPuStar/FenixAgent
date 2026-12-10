@@ -68,6 +68,7 @@ export function useChatPanelRuntime({
   userId,
   usePeriTaskViews,
   timelineAccessScope,
+  timelineRendererEnabled = false,
 }: {
   agentId: string | null;
   sessionId?: string | null;
@@ -75,9 +76,15 @@ export function useChatPanelRuntime({
   userId: string | undefined;
   usePeriTaskViews: UsePeriTaskViews;
   timelineAccessScope?: string;
+  timelineRendererEnabled?: boolean;
 }): ChatPanelRuntime {
   const [connectionState, setConnectionState] = useState<ChatWsConnectionState>("disconnected");
   const [initialSyncKey, setInitialSyncKey] = useState<string | null>(null);
+  const [initialSyncProof, setInitialSyncProof] = useState<{
+    docHubKey: string;
+    acpSessionId: string | null;
+    generation: string;
+  } | null>(null);
   const { proof, resetBaseline, recordBaseline } = useLegacyFallbackPresentation();
   const [reconnectAttempt, setReconnectAttempt] = useState(0);
   const [autoReconnecting, setAutoReconnecting] = useState(false);
@@ -88,24 +95,34 @@ export function useChatPanelRuntime({
   const localCreateEpochRef = useRef(0);
   const localCreateBindingRef = useRef<LocalCreateBinding>(NO_LOCAL_CREATE);
   const previousMergeScopeRef = useRef<string | null>(null);
+  const organizationId = readSyncChatOrganizationId();
   const rcsSessionKey =
     agentId && userId ? createDeterministicRcsSessionId(agentId, userId, sessionId ?? undefined) : undefined;
   const panelId = useId();
-  // Scoped panels must not offer state vectors or reuse cached documents from a previous grant.
+  // A renderer without a host scope still needs a private cache namespace; this is isolation, not authorization.
   const docHubKey =
-    rcsSessionKey && timelineAccessScope !== undefined
-      ? JSON.stringify([rcsSessionKey, panelId, timelineAccessScope, authState])
-      : (rcsSessionKey ?? `__pending_${agentId ?? "unknown"}`);
+    rcsSessionKey && timelineRendererEnabled
+      ? JSON.stringify([rcsSessionKey, panelId, organizationId, userId, authState, timelineAccessScope ?? null])
+      : rcsSessionKey && timelineAccessScope !== undefined
+        ? JSON.stringify([rcsSessionKey, panelId, timelineAccessScope, authState])
+        : (rcsSessionKey ?? `__pending_${agentId ?? "unknown"}`);
   // 默认新协议读取文本；旧连接保留历史、非文本和动作，直到新协议拥有完整历史恢复能力。
   const { state: chatState } = useChatState(docHubKey);
   const { state: legacySessionState, boundScopeKey: legacyBoundScopeKey } = useSessionState(docHubKey);
   const replacementVersion = useDocHubReplacementVersion(docHubKey);
   const mergeScope = `${docHubKey}:${replacementVersion}`;
   const legacyScopeReady = legacyBoundScopeKey === mergeScope;
+  const hasCurrentInitialSyncProof = (acpSessionId: string | null) => {
+    if (!initialSyncProof || initialSyncProof.docHubKey !== docHubKey || initialSyncProof.acpSessionId !== acpSessionId)
+      return false;
+    const generations = getDocHubGenerations(docHubKey, rcsSessionKey);
+    return [`chat:${rcsSessionKey}`, `session:${rcsSessionKey}`].every((docName) =>
+      generations.some((doc) => doc.docName === docName && doc.generation === initialSyncProof.generation),
+    );
+  };
   const syncSessionKey = useStableSyncSessionKey(docHubKey, legacyScopeReady ? legacySessionState.acpSessionId : null);
   const syncChatSearch = typeof window === "undefined" ? "" : window.location.search;
   const syncEnabled = readSyncChatSwitch(syncChatSearch);
-  const organizationId = readSyncChatOrganizationId();
   const {
     controller: recovery,
     historyRecovery,
@@ -120,7 +137,7 @@ export function useChatPanelRuntime({
     rcsSessionId: rcsSessionKey ?? null,
     organizationId,
     sessionKey: syncSessionKey,
-    accessEpoch: timelineAccessScope === undefined ? undefined : docHubKey,
+    accessEpoch: timelineRendererEnabled || timelineAccessScope !== undefined ? docHubKey : undefined,
     projectionVersion: replacementVersion,
     connectionAttempt: reconnectAttempt,
   });
@@ -173,7 +190,12 @@ export function useChatPanelRuntime({
     sync: syncChat.projection.messages,
     sourceReady: connectionState === "connected",
     replayActive: legacyScopeReady && legacySessionState.status === "replaying",
-    liveActive: legacyScopeReady && initialSyncKey === docHubKey && legacySessionState.status === "responding",
+    liveActive:
+      legacyScopeReady &&
+      (timelineRendererEnabled
+        ? hasCurrentInitialSyncProof(legacySessionState.acpSessionId ?? null)
+        : initialSyncKey === docHubKey) &&
+      legacySessionState.status === "responding",
     blocked: hydrationBlockedBySync,
     syncTerminalError,
     noReplaySession,
@@ -275,14 +297,14 @@ export function useChatPanelRuntime({
 
     setConnectionState("connecting");
     if (!rcsSessionKey || !sessionId) return;
+    const requestedAcpSessionId = acpSessionIdRef.current || undefined;
     const relayUrl = buildYjsUrl(agentId, {
       instanceUid: sessionId,
       rcsSessionId: rcsSessionKey,
-      acpSessionId:
-        timelineAccessScope === undefined || initialSyncKey === docHubKey
-          ? acpSessionIdRef.current || undefined
-          : undefined,
+      acpSessionId: requestedAcpSessionId,
     });
+    // Keep the current ACP locator out of React dependencies; `acpSessionIdRef.current || undefined` is read per handshake.
+    // The legacy fast path remains keyed by the proven `initialSyncKey === docHubKey` baseline.
 
     let disposed = false;
     let connectionEpoch = 0;
@@ -318,18 +340,23 @@ export function useChatPanelRuntime({
       onSyncComplete: (info) => {
         if (disposed || !recovery.isCurrentConnection(connectionEpoch)) return;
         const generations = getDocHubGenerations(docHubKey, rcsSessionKey);
-        recovery.complete(connectionEpoch, info, generations);
         if (recordBaseline(docHubKey, organizationId, info, rcsSessionKey)) clearRecoveredConnectionError();
         // onopen 早于快照；快速显示实时回复前须确认本轮两个 Doc 都已交付。
+        const currentSessionId = getDocHubSessionId(docHubKey);
+        const recovered = recovery.complete(connectionEpoch, info, generations, currentSessionId);
         if (
           info.generation &&
+          (!requestedAcpSessionId || currentSessionId === requestedAcpSessionId) &&
           [`chat:${rcsSessionKey}`, `session:${rcsSessionKey}`].every(
             (docName) =>
               info.docs.includes(docName) &&
               generations.some((doc) => doc.docName === docName && doc.generation === info.generation),
-          )
-        )
+          ) &&
+          (recovered || recovery.read().historyRecovery === null)
+        ) {
           setInitialSyncKey(docHubKey);
+          setInitialSyncProof({ docHubKey, acpSessionId: currentSessionId, generation: info.generation });
+        }
       },
       onClose: (close) => {
         if (disposed || !recovery.ownsConnection(connectionEpoch)) return;
@@ -354,12 +381,12 @@ export function useChatPanelRuntime({
         if (state === "connecting") {
           // 主动重建会屏蔽旧 socket 回调，恢复身份仍须随每次新连接失效。
           handleConnectionLost();
-          connectionEpoch = recovery.beginConnection();
+          connectionEpoch = recovery.beginConnection(requestedAcpSessionId);
         }
         if (!recovery.ownsConnection(connectionEpoch)) return;
         if (state === "connecting") {
           resetBaseline();
-          setInitialSyncKey(null);
+          setInitialSyncProof(null);
           setAutoReconnecting(false);
           // 重试/自动重连开始：历史缺失保持到缺失文档真正重新交付，连接事件不构成恢复证明。
           // 新连接开始即作废旧终止语义：先前「实例已停止」的空态不得跨过一次成功重连留存。
@@ -465,6 +492,12 @@ export function useChatPanelRuntime({
     chatState.tokenUsage,
   ]);
 
+  const currentSessionId = sessionState.acpSessionId ?? null;
+  const timelineProofCurrent = hasCurrentInitialSyncProof(currentSessionId);
+  const timelineSnapshotBound =
+    legacyScopeReady &&
+    (timelineRendererEnabled ? timelineProofCurrent : timelineAccessScope === undefined || timelineProofCurrent);
+
   return {
     authState,
     connectionState,
@@ -483,7 +516,7 @@ export function useChatPanelRuntime({
     terminalUiCode,
     rcsSessionKey,
     historyScopeKey: mergeScope,
-    timelineSnapshotBound: legacyScopeReady && (timelineAccessScope === undefined || initialSyncKey === docHubKey),
+    timelineSnapshotBound,
     timelineActive: pageVisible,
     timelineHistoryReady:
       legacyScopeReady && !hydration.hydrating && !syncDegradedBlocked && !historyRecovery && !syncChat.history.loading,

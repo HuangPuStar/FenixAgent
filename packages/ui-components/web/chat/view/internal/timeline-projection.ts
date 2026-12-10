@@ -160,7 +160,7 @@ export function projectTimeline({
     const partialAfter = nextKey === turnKey || (turnId !== undefined && afterTurnIds.has(turnId));
     const uncertainEdge =
       (hasEarlier && !previousKey && groupKeys[0] === turnKey) ||
-      (hasLater && !nextKey && afterTurnIds.size === 0 && groupKeys.at(-1) === turnKey);
+      (hasLater && !nextKey && groupKeys.at(-1) === turnKey && (turnId === undefined || !afterTurnIds.has(turnId)));
     const completeness =
       partialBefore || partialAfter
         ? "partial"

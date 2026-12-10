@@ -9,6 +9,7 @@ import {
   mountTimeline,
   renderer,
   show,
+  state,
   textarea,
   unmountTimeline,
 } from "./helpers/chat-timeline-fixture";
@@ -157,4 +158,45 @@ test("renderer abort listeners cannot write to the composer during retirement", 
   expect(aborted).toBe(true);
   expect(textarea()?.value).toBe("");
   expect(open).not.toHaveBeenCalled();
+});
+
+// ACP 会话换代是 renderer lease 身份的一部分；同一回合路径不应复用旧授权或旧端口。
+test("retires file leases when the ACP session snapshot changes", async () => {
+  const opening = mock((_id: string, _path: string) => {});
+  const authorize = mock(async () => true);
+  const props = { renderTimeline: renderer, authorizeTimelineFile: authorize, onOpenWorkspaceFile: opening };
+  await act(async () => show(props));
+  await act(async () => Bun.sleep(20));
+  const old = context;
+  const oldFile = old.turns[0]!.changedFiles[0]!;
+  expect(oldFile.label).toBe("note.txt");
+  await act(async () =>
+    show({
+      ...props,
+      sessionState: { ...state, acpSessionId: "ses_timeline_next" },
+    }),
+  );
+  expect(context.turns[0]?.changedFiles[0]?.fileId).not.toBe(oldFile.fileId);
+  act(() => old.actions.openWorkspaceFile?.(oldFile.fileId));
+  expect(opening).not.toHaveBeenCalled();
+  expect(authorize).toHaveBeenCalledTimes(2);
+  expect(context.turns[0]?.changedFiles[0]?.fileId).not.toBe(oldFile.fileId);
+});
+
+// 缺少宿主授权 scope 时仍可展示已证明文本，但不应创建或打开文件能力。
+test("keeps renderer text while disabling file capabilities without an access scope", async () => {
+  const opening = mock((_id: string, _path: string) => {});
+  const authorize = mock(async () => true);
+  await act(async () =>
+    show({
+      timelineAccessScope: undefined,
+      renderTimeline: renderer,
+      authorizeTimelineFile: authorize,
+      onOpenWorkspaceFile: opening,
+    }),
+  );
+  expect(context.turns[0]?.visibleResult.text).toContain("Answer");
+  expect(context.turns[0]?.changedFiles).toEqual([]);
+  expect(context.actions.openWorkspaceFile).toBeUndefined();
+  expect(authorize).not.toHaveBeenCalled();
 });
