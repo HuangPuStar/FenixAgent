@@ -70,7 +70,7 @@ test("preserves the legacy fast path and the live composer while swapping only t
   expect(onSendPrompt).not.toHaveBeenCalled();
 });
 
-// 合法选区仅进入 CE 的引用草稿，建议仅填草稿；伪造结果、越界和旧作用域都不能执行。
+// 合法选区仅进入聊天壳的引用草稿，建议仅填草稿；伪造结果、越界和旧作用域都不能执行。
 test("validates visible-result capability, quote ranges and readonly draft permissions", async () => {
   await act(async () => show({ renderTimeline: renderer }));
   const prior = context;
@@ -98,7 +98,7 @@ test("validates visible-result capability, quote ranges and readonly draft permi
   expect(textarea()?.value).not.toBe("stale callback");
 });
 
-// 用量只更新 CE 外壳；快照变化才重新发布替换正文。
+// 用量只更新聊天壳；快照变化才重新发布替换正文。
 test("does not rerender the timeline for token-usage-only updates", async () => {
   const renderTimeline = mock(renderer);
   const props = { renderTimeline, tokenUsage: { inputTokens: 1 } };
@@ -112,7 +112,7 @@ test("does not rerender the timeline for token-usage-only updates", async () => 
   expect(context.turns[0]?.presentation.outcome).toBe("pending");
 });
 
-// 文件只在 CE 探测通过后发放，打开时重验；撤权与过期回调不打开路径。
+// 文件只在平台探测通过后发放，打开时重验；撤权与过期回调不打开路径。
 test("issues scoped file IDs and checks authorization again before opening", async () => {
   let allowed = false;
   const authorize = mock(async () => allowed);
@@ -268,7 +268,7 @@ test("restores nearby anchors, corrects delayed layout and cancels stale correct
   expect(scroll.scrollTop).toBe(305);
 });
 
-// 富文本展开可看卡片但禁用 open_url；已授权原版仍沿 CE 原门控打开外链。
+// 富文本展开可看卡片但禁用 open_url；已授权原版仍沿原版门控打开外链。
 test("keeps OpenUI actions readonly in expansion but live in the authorized original", async () => {
   const findButton = () =>
     Array.from(container.querySelectorAll("button")).find((node) => node.textContent?.includes("Interactive button"));
@@ -371,7 +371,7 @@ test("a same-scope streamed token must not cancel authorized file opening", asyn
   expect(open).toHaveBeenCalledWith("env_timeline", "user/note.txt");
 });
 
-// 真实挂载槽从 CE 分页的后沿证明中读取 partialAfter，而不是宿主自己猜。
+// 真实挂载槽从聊天壳分页的后沿证明中读取 partialAfter，而不是宿主自己猜。
 test("publishes a proved right boundary through ChatInterface", async () => {
   await act(async () => show({ renderTimeline: renderer, hasLaterHistory: true, partialAfterTurnIds: ["t"] }));
   expect(context.turns[0]?.partialAfter).toBe(true);

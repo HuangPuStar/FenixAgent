@@ -13,7 +13,7 @@ function anchors(content: HTMLElement | null) {
   return Array.from(content?.querySelectorAll<HTMLElement>("[data-turn-id]") ?? []);
 }
 
-/** Restores inside the live CE scroll node, not a replacement shell. */
+/** Restores inside the live chat scroll node, not a replacement shell. */
 export function useTimelineScroll(scope: string, readonly: boolean) {
   const { scrollRef, contentRef, scrollToBottom, state, stopScroll } = useStickToBottomContext();
   const lifetime = useMemo(
@@ -127,7 +127,7 @@ export function useTimelineScroll(scope: string, readonly: boolean) {
             previous = capture();
           });
       };
-      // A host child can swap branches without a parent React commit. Observe the CE default marker
+      // A host child can swap branches without a parent React commit. Observe the chat default marker
       // and restore the last stable anchor; streamed text does not count as a view switch.
       const observer = new MutationObserver(() => {
         const mode = classic();

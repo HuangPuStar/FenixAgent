@@ -80,7 +80,7 @@ function TimelineRendererCall({
     return renderer(context);
   } catch {
     // React roots can log caught errors before componentDidCatch. Do not hand them host payloads.
-    throw new Error("CE_TIMELINE_RENDER_FAILED");
+    throw new Error("CHAT_TIMELINE_RENDER_FAILED");
   }
 }
 
@@ -283,7 +283,7 @@ export function TimelineSlot({ options, entries, defaultBody, ...presentation }:
     readonly,
     sessionStatus: snapshot?.sessionStatus ?? null,
     presentingStatus: snapshot?.status ?? null,
-    // Loading labels can describe a tool or request; the extension only needs the CE stage and time.
+    // Loading labels can describe a tool or request; the extension only needs the chat stage and time.
     loadingState: loading ? Object.freeze({ kind: loading.kind, since: loading.since }) : null,
     replayState: snapshot?.replayState ?? null,
     timelineEmpty: snapshot?.timelineEmpty ?? null,

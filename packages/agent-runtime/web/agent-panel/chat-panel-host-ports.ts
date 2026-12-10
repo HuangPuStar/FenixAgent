@@ -65,7 +65,7 @@ export interface ChatPanelHostPorts {
   loadPeriTaskDetail?: PeriTaskDetailLoader;
   /** 已绑定 MCP 列表；未注入时命令菜单不含 MCP 条目。 */
   boundMcps?: readonly BoundMcpOption[];
-  /** 可选正文插槽，不接管 CE 交互。 */
+  /** 可选正文插槽，不接管聊天壳交互。 */
   renderTimeline?: ChatTimelineRenderer;
   /** 受信任的读取授权端口；不会进入 renderer context。 */
   authorizeTimelineFile?: TimelineFileAuthorizer;

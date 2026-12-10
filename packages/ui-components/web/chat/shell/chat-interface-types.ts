@@ -143,10 +143,10 @@ export type SessionCreateReceipt = string | null | undefined;
 
 /** ChatInterface 属性。复制自源 `chat-interface-types.ts`，字段名保持一致。 */
 export interface ChatInterfaceProps {
-  /** 替换 CE 正文，滚动和输入仍由 CE 持有。 */
+  /** 替换聊天正文，滚动和输入仍由聊天壳持有。 */
   renderTimeline?: ChatTimelineRenderer;
   hasLaterHistory?: boolean;
-  /** Proven right-edge continuation IDs from CE pagination, not from the host renderer. */
+  /** Proven right-edge continuation IDs from chat-shell pagination, not from the host renderer. */
   partialAfterTurnIds?: readonly string[];
   timelineHistoryReady?: boolean;
   timelineAccessScope?: string;
@@ -295,7 +295,7 @@ export interface ChatVisibleResult {
   readonly text: string;
 }
 
-/** 已在 CE 窗口内归组的安全回合投影。 */
+/** 已在正文窗口内归组的安全回合投影。 */
 export interface ChatTimelineTurn {
   readonly turnKey: string;
   readonly turnId?: string;
@@ -316,7 +316,7 @@ export interface TimelineScrollAnchor {
   readonly offsetTop?: number;
 }
 
-/** 操作 CE 既有滚动容器；绑定到获得此句柄的正文。 */
+/** 操作聊天壳既有滚动容器；绑定到获得此句柄的正文。 */
 export interface TimelineScrollAnchorHandle {
   readonly isAtBottom: () => boolean;
   readonly scrollToBottom: (behavior?: "instant" | "smooth") => void;
@@ -331,14 +331,14 @@ export interface TimelinePresentationActions {
   readonly openWorkspaceFile?: (fileId: string) => void;
 }
 
-/** 受信任的 CE 文件读取端口，不属于 renderer context。 */
+/** 受信任的平台文件读取端口，不属于 renderer context。 */
 export type TimelineFileAuthorizer = (
   environmentId: string,
   relativePath: string,
   signal: AbortSignal,
 ) => Promise<boolean>;
 
-/** 宿主只接收展示窗口和受限的 CE 操作，不拥有会话提交。 */
+/** 宿主只接收展示窗口和受限的正文操作，不拥有会话提交。 */
 export interface ChatTimelineRenderContext {
   readonly agentId?: string;
   readonly sessionId?: string;

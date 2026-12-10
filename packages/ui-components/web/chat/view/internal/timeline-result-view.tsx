@@ -29,7 +29,7 @@ function preventNavigation(event: SyntheticEvent<HTMLElement>) {
   if (event.target instanceof Element && event.target.closest("a,form")) event.preventDefault();
 }
 
-/** Render CE-owned Markdown and OpenUI with no URL or submission action handler. */
+/** Render shell-owned Markdown and OpenUI with no URL or submission action handler. */
 export function TimelineResultView({ fragments }: { fragments: readonly (VisibleFragment & { id: string })[] }) {
   return (
     <OpenUIActionProvider value={READ_ONLY}>

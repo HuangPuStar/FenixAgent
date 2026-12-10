@@ -1,4 +1,4 @@
-/** CE owns the conversation shell, input, permissions and submissions. */
+/** ChatInterface owns the conversation shell, input, permissions and submissions. */
 
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";

@@ -47,7 +47,7 @@ function fileCandidates(turnKey: string, entries: readonly ThreadEntry[]): Timel
       ? [{ type: "tool_call" as const, toolCall: { ...entry.toolCall, subEntries: undefined } }]
       : [],
   );
-  // Only a successful tool with a known turn provides attribution; paths are merely candidates for CE's auth probe.
+  // Only a successful tool with a known turn provides attribution; paths are merely candidates for the platform auth probe.
   return extractChangedFiles(tools).flatMap(({ path }) => {
     const relative = path.replace(/^\.\//, "");
     return relative &&
@@ -100,7 +100,7 @@ interface TimelineProjectionInput {
   acceptPublicError?: (value: unknown) => boolean;
 }
 
-/** Projects only the CE window; outside evidence is limited to the known cut boundary. */
+/** Projects only the chat window; outside evidence is limited to the known cut boundary. */
 export function projectTimeline({
   entries,
   scope,

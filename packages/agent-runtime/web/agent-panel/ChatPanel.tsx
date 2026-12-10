@@ -1,4 +1,4 @@
-// ChatPanel.tsx —— chat 域的面板壳（CE 阶段 2 §1.6 T6d 曾从
+// ChatPanel.tsx —— chat 域的面板壳（早期曾从
 // `packages/agent-runtime/web/agent-panel/ChatPanel.tsx` 归位宿主并按用户裁定拆成三份；
 // 2026-09-25 随台账 `ce-standards-todo.md` D1 的归属裁定回到本包）。
 //

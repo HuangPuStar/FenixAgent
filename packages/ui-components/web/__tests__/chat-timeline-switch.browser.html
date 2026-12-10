@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><title>CE timeline local smoke</title>
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Timeline local smoke</title>
 <style>#root { width: 820px; height: 600px; }</style>
 <!-- bunx vite --config packages/ui-components/vite.config.ts --host 127.0.0.1 --port 54179 --strictPort -->
 <div id="root"></div><output id="result">running</output>
@@ -66,7 +66,7 @@ try {
   assert(Math.abs(offset(historical.turnKey) - historical.offsetTop) < 4, "reverse switch lost history anchor");
   draw(() => { throw new Error("sensitive-fixture"); });
   await sleep(280);
-  assert(window.lastCaught === "CE_TIMELINE_RENDER_FAILED", "exception was not declassified");
+  assert(window.lastCaught === "CHAT_TIMELINE_RENDER_FAILED", "exception was not declassified");
   assert(log.textContent.includes("Question 1") && composer.value === draft, "fallback damaged shell");
   document.documentElement.dataset.result = "pass";
   document.getElementById("result").textContent = "PASS: real viewport, bottom and dual historical switches, preserved input and attachment, one subscription, safe fallback";

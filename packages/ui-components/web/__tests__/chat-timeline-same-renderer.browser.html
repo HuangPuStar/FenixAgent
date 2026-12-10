@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><title>CE timeline local smoke</title>
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Timeline local smoke</title>
 <style>#root { width: 820px; height: 600px; }</style>
 <!-- bunx vite --config packages/ui-components/vite.config.ts --host 127.0.0.1 --port 54179 --strictPort -->
 <div id="root"></div><output id="result">running</output>
@@ -66,7 +66,7 @@ try {
   assert(popover(), "classic body selection lost its quote action");
   popover().click();
   await sleep(30);
-  assert(document.querySelector('[data-slot="chat-composer-quote-preview"]')?.textContent.includes("Question 0"), "classic quote did not reach CE composer");
+  assert(document.querySelector('[data-slot="chat-composer-quote-preview"]')?.textContent.includes("Question 0"), "classic quote did not reach chat composer");
   const anchorNode = document.getElementById("chat-entry-u-11");
   scroller.scrollTop += anchorNode.getBoundingClientRect().top - scroller.getBoundingClientRect().top + 24;
   await sleep(220);
