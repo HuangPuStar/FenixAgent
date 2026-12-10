@@ -529,6 +529,55 @@ test("keeps recovery actionable for B until its own session-bound dual-doc proof
   }
 });
 
+// 重连握手携带 A 时，同一连接随后切到 B 仍必须为 B 取得自己的证明，不能锁死在握手会话上。
+test("proves a later session replacement after reconnecting with the previous session", () => {
+  installFakeWebSocket();
+  const h = renderRuntime({ timelineRendererEnabled: true, timelineAccessScope: "scope-A" });
+  const key = createDeterministicRcsSessionId("env-1", "user-1", "inst-1");
+  const chat = `chat:${key}`;
+  const session = `session:${key}`;
+  const complete = (socket: FakeWebSocket, generation: string) =>
+    act(() =>
+      socket.onmessage?.({
+        data: JSON.stringify({ type: "yjs:sync-complete", docs: [chat, session], generation }),
+      } as MessageEvent),
+    );
+  try {
+    const first = legacySockets()[0]!;
+    act(() => first.open());
+    deliverSession(first, session, "g-A", "ses-A");
+    deliverDoc(first, chat, "g-A", true);
+    complete(first, "g-A");
+    expect(h.latest.current?.timelineSnapshotBound).toBe(true);
+
+    act(() => first.closeFromServer(4001, "instance_reclaimed"));
+    act(() =>
+      win.dispatchEvent(
+        new win.CustomEvent("agent:entered", {
+          detail: { envId: "env-1", instanceUid: "inst-1" },
+        }),
+      ),
+    );
+    const second = legacySockets().at(-1)!;
+    expect(second).not.toBe(first);
+    expect(new URL(second.url).searchParams.get("acpSessionId")).toBe("ses-A");
+    act(() => second.open());
+    deliverSession(second, session, "g-A2", "ses-A");
+    deliverDoc(second, chat, "g-A2", true);
+    complete(second, "g-A2");
+    expect(h.latest.current?.timelineSnapshotBound).toBe(true);
+
+    deliverDoc(second, chat, "g-B", true);
+    deliverSession(second, session, "g-B", "ses-B");
+    complete(second, "g-B");
+    expect(h.latest.current?.sessionState.acpSessionId).toBe("ses-B");
+    expect(h.latest.current?.timelineSnapshotBound).toBe(true);
+    expect(legacySockets()).toHaveLength(2);
+  } finally {
+    h.unmount();
+  }
+});
+
 // 已有 A 的初始证明后，普通 A→B 切换应由当前连接同步，不得无故重连。
 test("does not reconnect when a proven session is replaced on the current connection", () => {
   installFakeWebSocket();

@@ -309,6 +309,13 @@ export function useChatPanelRuntime({
     let disposed = false;
     let connectionEpoch = 0;
     let transportState: YjsWsState = "connecting";
+    // 握手携带的 ACP scope 只用于校验本次连接的初始快照；一旦该会话在本连接内绑定过，
+    // 后续 A→B 换代的同代双文档证明必须能为 B 签发，不能被握手时的旧 id 永久锁死。
+    let handshakeSessionObserved = false;
+    const observeHandshakeSession = () => {
+      if (requestedAcpSessionId && getDocHubSessionId(docHubKey) === requestedAcpSessionId)
+        handshakeSessionObserved = true;
+    };
     const yjsWs = createYjsWs({
       url: relayUrl,
       onYjsUpdate: (docName, data, generation) => {
@@ -316,7 +323,10 @@ export function useChatPanelRuntime({
         try {
           if (docName !== `chat:${rcsSessionKey}` && docName !== `session:${rcsSessionKey}`) return;
           applyDocHubUpdate(docHubKey, docName, generation ?? "", data);
-          if (docName === `session:${rcsSessionKey}`) recovery.bindSession(getDocHubSessionId(docHubKey), generation);
+          if (docName === `session:${rcsSessionKey}`) {
+            recovery.bindSession(getDocHubSessionId(docHubKey), generation);
+            observeHandshakeSession();
+          }
         } catch (err) {
           console.warn("[Yjs] Failed to apply update:", err);
         }
@@ -324,8 +334,11 @@ export function useChatPanelRuntime({
       onYjsReplace: (docName, generation, data) => {
         if (disposed || !recovery.isCurrentConnection(connectionEpoch)) return;
         if (docName !== `chat:${rcsSessionKey}` && docName !== `session:${rcsSessionKey}`) return;
-        if (replaceDocHubUpdate(docHubKey, docName, generation, data))
+        if (replaceDocHubUpdate(docHubKey, docName, generation, data)) {
           recovery.bindSession(getDocHubSessionId(docHubKey), generation, true);
+          // 换代由两文档同代到齐才提交，触发提交的可能是 chat 帧；观察已提交的会话绑定。
+          observeHandshakeSession();
+        }
       },
       getYjsStateVectors: () => getDocHubStateVectors(docHubKey, rcsSessionKey),
       getYjsGenerations: () => getDocHubGenerations(docHubKey, rcsSessionKey),
@@ -344,9 +357,11 @@ export function useChatPanelRuntime({
         // onopen 早于快照；快速显示实时回复前须确认本轮两个 Doc 都已交付。
         const currentSessionId = getDocHubSessionId(docHubKey);
         const recovered = recovery.complete(connectionEpoch, info, generations, currentSessionId);
+        // 握手 scope 只约束首个快照：当前会话与它不符且从未在本连接内绑定过时，不能把过期
+        // 会话快照当成初始证明；握手会话已出现过之后，换代必须能为新会话各自取得证明。
         if (
           info.generation &&
-          (!requestedAcpSessionId || currentSessionId === requestedAcpSessionId) &&
+          (!requestedAcpSessionId || currentSessionId === requestedAcpSessionId || handshakeSessionObserved) &&
           [`chat:${rcsSessionKey}`, `session:${rcsSessionKey}`].every(
             (docName) =>
               info.docs.includes(docName) &&
