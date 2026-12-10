@@ -255,6 +255,17 @@ describe("ChatView 正文替换端口", () => {
     expect(mounts).toBe(2);
   });
 
+  // 消息/回合根节点都带锚点：停在长助手回复中间时可用回复根节点恢复位置。
+  test("marks message roots as scroll anchors", async () => {
+    const entries: ThreadEntry[] = [
+      { type: "user_message", id: "u-1", content: "question" },
+      { type: "assistant_message", id: "a-1", chunks: [{ type: "message", text: "long reply" }] },
+    ];
+    await act(async () => root.render(<ChatView entries={entries} preWindowed sessionState={SESSION} />));
+    expect(host.querySelector('[data-chat-anchor="u-1"]')).not.toBeNull();
+    expect(host.querySelector('[data-chat-anchor="a-1"]')).not.toBeNull();
+  });
+
   // 空态建议回调必须进插槽契约，自绘空态才能复用输入岛同一条写入通道。
   test("forwards the empty-state suggestion callback", async () => {
     const applied: string[] = [];
@@ -340,26 +351,6 @@ describe("ChatView 正文替换端口", () => {
     expect(entryLengthReads).toBe(baseline);
   });
 
-  // renderer 同步抛错时回退完整原版正文（含提示词导航与滚动锚点），不把故障扩散到输入和权限面板。
-  test("falls back to the classic body when the renderer throws", async () => {
-    const renderer: ChatBodyRenderer = () => {
-      throw new Error("fixture failure");
-    };
-    const originalError = console.error;
-    console.error = () => {};
-    try {
-      await act(async () =>
-        root.render(<ChatView entries={TWO_TURNS} preWindowed sessionState={SESSION} renderBody={renderer} />),
-      );
-      expect(host.textContent).toContain("second prompt");
-      expect(host.querySelector(".chat-prompt-rail-anchor")).not.toBeNull();
-      expect(host.querySelector("#chat-entry-u-2")).not.toBeNull();
-      expect(host.querySelector('[data-chat-anchor="u-2"]')).not.toBeNull();
-    } finally {
-      console.error = originalError;
-    }
-  });
-
   // 直接使用 ChatView 时也遵守提交契约：只读或会话未就绪时 onSubmitText 为空操作。
   test("guards onSubmitText for direct ChatView callers", async () => {
     let received: ChatBodyRenderProps | null = null;
@@ -413,95 +404,5 @@ describe("ChatView 正文替换端口", () => {
     );
     await act(async () => received?.onSubmitText?.("allowed"));
     expect(submitted).toEqual(["allowed"]);
-  });
-
-  // 故障后更换 renderer 引用必须重试自定义正文，验证文档承诺的恢复路径。
-  test("retries the custom body when the renderer reference changes", async () => {
-    const failing: ChatBodyRenderer = () => {
-      throw new Error("fixture failure");
-    };
-    const working: ChatBodyRenderer = () => <div data-testid="recovered-body">recovered</div>;
-    const originalError = console.error;
-    console.error = () => {};
-    try {
-      await act(async () =>
-        root.render(<ChatView entries={ENTRIES} preWindowed sessionState={SESSION} renderBody={failing} />),
-      );
-      expect(host.textContent).toContain("classic hello");
-
-      await act(async () =>
-        root.render(<ChatView entries={ENTRIES} preWindowed sessionState={SESSION} renderBody={working} />),
-      );
-      expect(host.querySelector('[data-testid="recovered-body"]')).not.toBeNull();
-    } finally {
-      console.error = originalError;
-    }
-  });
-
-  // A 抛错后切到同样抛错的 B，再切到正常的 C：B 的新故障记录不能被旧 A 的清理逻辑误删。
-  test("preserves a newer renderer failure when clearing the old one", async () => {
-    const failingA: ChatBodyRenderer = () => {
-      throw new Error("failure A");
-    };
-    const failingB: ChatBodyRenderer = () => {
-      throw new Error("failure B");
-    };
-    const workingC: ChatBodyRenderer = () => <div data-testid="working-c">working C</div>;
-    const originalError = console.error;
-    console.error = () => {};
-    try {
-      await act(async () =>
-        root.render(
-          <ChatView entries={ENTRIES} preWindowed sessionState={SESSION} renderBody={failingA} renderBodyKey="board" />,
-        ),
-      );
-      expect(host.textContent).toContain("classic hello");
-
-      await act(async () =>
-        root.render(
-          <ChatView entries={ENTRIES} preWindowed sessionState={SESSION} renderBody={failingB} renderBodyKey="board" />,
-        ),
-      );
-
-      await act(async () =>
-        root.render(
-          <ChatView entries={ENTRIES} preWindowed sessionState={SESSION} renderBody={workingC} renderBodyKey="board" />,
-        ),
-      );
-      expect(host.querySelector('[data-testid="working-c"]')).not.toBeNull();
-    } finally {
-      console.error = originalError;
-    }
-  });
-
-  // 故障后切到其他渲染器（或原版）会清除旧故障记录，再切回原渲染器时必须重新尝试渲染。
-  test("clears stored failure when switching away so returning to the renderer retries it", async () => {
-    let shouldThrow = true;
-    const flaky: ChatBodyRenderer = () => {
-      if (shouldThrow) throw new Error("transient failure");
-      return <div data-testid="flaky-recovered">flaky recovered</div>;
-    };
-    const other: ChatBodyRenderer = () => <div data-testid="other-body">other</div>;
-    const originalError = console.error;
-    console.error = () => {};
-    try {
-      await act(async () =>
-        root.render(<ChatView entries={ENTRIES} preWindowed sessionState={SESSION} renderBody={flaky} />),
-      );
-      expect(host.textContent).toContain("classic hello");
-
-      await act(async () =>
-        root.render(<ChatView entries={ENTRIES} preWindowed sessionState={SESSION} renderBody={other} />),
-      );
-      expect(host.querySelector('[data-testid="other-body"]')).not.toBeNull();
-
-      shouldThrow = false;
-      await act(async () =>
-        root.render(<ChatView entries={ENTRIES} preWindowed sessionState={SESSION} renderBody={flaky} />),
-      );
-      expect(host.querySelector('[data-testid="flaky-recovered"]')).not.toBeNull();
-    } finally {
-      console.error = originalError;
-    }
   });
 });

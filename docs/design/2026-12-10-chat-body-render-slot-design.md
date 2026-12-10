@@ -157,7 +157,7 @@ function CustomBodyHost({
 - `ChatView` 在 `Conversation` 内部实现 `TimelineScrollAnchorHandle`：
   - `captureAnchor()`：先检查 `isAtBottom()`；若未贴底，在滚动容器内扫描带 `[data-chat-anchor]` 的元素，取最接近视口顶部的节点记录 `anchorKey`、`offsetTop`，并同时保留当前 `scrollTop`；若无锚点元素，只记录当前 `scrollTop`。
   - `restoreAnchor(anchor)`：若 `anchor.atBottom` 则 `scrollToBottom("instant")`；否则查找 `[data-chat-anchor="${CSS.escape(anchor.anchorKey)}"]` 恢复到对应 `offsetTop`；找不到锚点节点则回退到 `anchor.scrollTop`。
-- **原版正文**在用户消息/回合节点上顺手标注 `data-chat-anchor={entry.id}`（零视觉影响）。
+- **原版正文**在消息/回合根节点上顺手标注 `data-chat-anchor={entry.id}`（零视觉影响）；读者停在长助手回复中间时，回复根节点同样可作为内容锚点。
 - 当渲染器身份（`renderBody` / `renderBodyKey`）或自定义/默认正文选择（渲染器故障回退）变化而 `historyScopeKey` 不变时，`ChatView` 自动调用 `restoreAnchor()`。从原版切到自定义、自定义切回原版、两套自定义互切或故障回退均可保持阅读位置，且输入草稿、附件、待发送队列与 Y.Doc 订阅全程不丢。
 
 ### 5. `React.memo` 性能隔离
