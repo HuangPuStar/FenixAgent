@@ -21,6 +21,7 @@ import { ChatHeader } from "./ChatHeader";
 import { ChatInterface, type ChatInterfaceHandle } from "./ChatInterface";
 import type {
   BoundMcpOption,
+  ChatBodyRenderer,
   ChatNotice,
   ChatSpaceItem,
   ChatStatsSummary,
@@ -51,6 +52,8 @@ interface ACPMainProps {
   onPromptComplete?: () => void;
   chatState?: ChatStateSnapshot;
   sessionState?: SessionStateSnapshot | null;
+  /** 可选：整段替换正文；未传入时保持原版正文。 */
+  bodyRenderer?: ChatBodyRenderer;
   connectionState?: string;
 
   // ── 出站操作回调（替代 client 方法）──
@@ -182,6 +185,7 @@ export function ACPMain({
   onPromptComplete,
   chatState,
   sessionState,
+  bodyRenderer,
   connectionState,
   onSendPrompt,
   onCancel,
@@ -459,6 +463,7 @@ export function ACPMain({
               onSessionCreated={handleSessionCreated}
               onPromptComplete={onPromptComplete}
               sessionState={sessionState}
+              bodyRenderer={bodyRenderer}
               chatState={chatState}
               onSendPrompt={handleSendPrompt}
               onCancel={handleCancel}

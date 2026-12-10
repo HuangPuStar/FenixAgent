@@ -65,6 +65,7 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
     contextKey,
     onPromptComplete: _onPromptComplete,
     sessionState,
+    bodyRenderer,
     chatState,
     onSendPrompt,
     onCancel,
@@ -422,6 +423,9 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
             historyLoading={timelineWindow.loading}
             onLoadEarlierHistory={timelineWindow.loadEarlier}
             preWindowed
+            bodyRenderer={bodyRenderer}
+            sessionState={sessionState}
+            historyScopeKey={historyScopeKey ?? rcsSessionId ?? activeSessionId ?? undefined}
           />
 
           <div className="relative z-20 shrink-0 bg-white">

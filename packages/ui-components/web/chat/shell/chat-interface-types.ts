@@ -157,6 +157,8 @@ export interface ChatInterfaceProps {
   onPromptComplete?: () => void;
   contextKey?: string;
   sessionState?: SessionStateSnapshot | null;
+  /** 可选：整段替换正文；未传入时保持原版正文。 */
+  bodyRenderer?: ChatBodyRenderer;
   chatState?: ChatStateSnapshot;
   onSendPrompt: (contentBlocks: ContentBlock[]) => Promise<void>;
   onCancel: () => void;
@@ -267,3 +269,41 @@ export interface ChatInterfaceHandle {
   /** 当前是否正在等待 agent 响应。 */
   isLoading: boolean;
 }
+
+/** 正文视图切换前捕获的滚动锚点；只在外壳滚动节点内有效。 */
+export interface TimelineScrollAnchor {
+  readonly historyScopeKey: string;
+  readonly atBottom: boolean;
+  readonly turnKey?: string;
+  readonly offsetTop?: number;
+}
+
+/** 操作聊天壳既有滚动容器；不引入额外证明或授权状态。 */
+export interface TimelineScrollAnchorHandle {
+  readonly isAtBottom: () => boolean;
+  readonly scrollToBottom: (behavior?: "instant" | "smooth") => void;
+  readonly captureTurnAnchor: () => TimelineScrollAnchor | null;
+  readonly restoreTurnAnchor: (anchor: TimelineScrollAnchor | null) => void;
+}
+
+/** 整段正文替换的输入；与原版正文共用同一份窗口条目和会话状态。 */
+export interface ChatBodyRenderProps {
+  readonly entries: readonly ThreadEntry[];
+  readonly sessionState: SessionStateSnapshot;
+  readonly isLoading: boolean;
+  readonly sessionId?: string;
+  readonly emptyTitle?: string;
+  readonly emptyDescription?: string;
+  readonly hasEarlierHistory: boolean;
+  readonly earlierMessageCount?: number;
+  readonly historyLoading: boolean;
+  readonly onLoadEarlierHistory: () => void;
+  readonly scrollAnchor: TimelineScrollAnchorHandle;
+  readonly onQuote?: (text: string, sessionId?: string) => void;
+  readonly onOpenWorkspaceFile?: (envId: string, path: string) => void;
+  /** 回退到原版正文；用于空态或 renderer 故障。 */
+  readonly renderDefault: () => ReactNode;
+}
+
+/** 整段正文渲染器；未传入时保持原版正文。 */
+export type ChatBodyRenderer = (props: ChatBodyRenderProps) => ReactNode;

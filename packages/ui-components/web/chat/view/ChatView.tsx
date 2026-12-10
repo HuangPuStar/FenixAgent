@@ -5,12 +5,14 @@ import { useTranslation } from "react-i18next";
 import { UI_COMPONENTS_NS } from "../../i18n/namespace";
 import { Spinner } from "../../ui/spinner";
 import { buildChatRenderBlocks } from "../lib/chat-render-layout";
-import { Conversation, ConversationContent, ConversationScrollButtons } from "../primitives/conversation";
+import { Conversation } from "../primitives/conversation";
 import type { AgentSkillInfo } from "../shell/AgentBadge";
+import type { ChatBodyRenderer } from "../shell/chat-interface-types";
 import { SubAgentToolCallGroupContext } from "../timeline/sub-agent-tool-call-context";
 import { ToolCallGroup } from "../timeline/ToolCallGroup";
-import type { ThreadEntry, ToolCallEntry } from "../types";
+import type { SessionStateSnapshot, ThreadEntry, ToolCallEntry } from "../types";
 import { ActivityChain } from "./ActivityChain";
+import { ChatBodyHost } from "./chat-body-host";
 import { ChatEmptyState } from "./chat-empty-state";
 import { ChatSelectionAction, PromptJumpRail } from "./chat-navigation-aids";
 import { ChatRenderItemView, renderItemKey } from "./chat-render-item-view";
@@ -52,7 +54,23 @@ interface ChatViewProps {
   onLoadEarlierHistory?: () => void;
   /** 上层已经把 entries 截成窗口；true 时本组件不再做第二层窗口，避免“揭示后又被裁掉”。 */
   preWindowed?: boolean;
+  /** 可选：整段替换正文；未传入时保持原版正文。 */
+  bodyRenderer?: ChatBodyRenderer;
+  /** 与原版正文共用的会话状态；未传入时使用空快照。 */
+  sessionState?: SessionStateSnapshot | null;
+  /** 滚动锚点所属的会话/投影换代键。 */
+  historyScopeKey?: string;
 }
+
+const EMPTY_SESSION_STATE: SessionStateSnapshot = {
+  acpSessionId: "",
+  sessionStatus: null,
+  status: "idle",
+  loading: null,
+  canCancel: false,
+  structuredMessages: [],
+  pendingQuestions: new Map(),
+};
 
 function renderSubAgentToolGroup(entries: ToolCallEntry[]) {
   return <ToolCallGroup entries={entries} />;
@@ -90,6 +108,9 @@ export const ChatView = React.memo(
     historyLoading = false,
     onLoadEarlierHistory,
     preWindowed = false,
+    bodyRenderer,
+    sessionState,
+    historyScopeKey,
   }: ChatViewProps) {
     const { t } = useTranslation(UI_COMPONENTS_NS);
     const finalEmptyTitle = emptyTitle ?? t("chat.components.chatView.startConversation");
@@ -127,82 +148,93 @@ export const ChatView = React.memo(
       [visibleEntries],
     );
 
+    const classicBody = !hasMessages ? (
+      isLoading && !agentName ? (
+        // 会话加载中：用标准转圈加载态，不再渲染工牌卡骨架（卡片会被误读为会话内容）。
+        <Spinner variant="panel" className="min-h-40" label={t("chat.components.chatView.loadingSession")} />
+      ) : (
+        <ChatEmptyState
+          title={finalEmptyTitle}
+          description={finalEmptyDescription}
+          agentName={agentName}
+          logoSrc={emptyLogoSrc}
+          onApplySuggestedPrompt={onApplySuggestedPrompt}
+        />
+      )
+    ) : (
+      <>
+        {showEarlier && (
+          <ChatLoadEarlier
+            hiddenCount={earlierCount}
+            onLoadEarlier={handleLoadEarlier}
+            loading={historyLoading}
+            scrollToFirstNew={hiddenCount > 0}
+          />
+        )}
+        {renderBlocks.map((block, blockIndex) => {
+          if (block.type === "activity_chain") {
+            const previousBlock = renderBlocks[blockIndex - 1];
+            const followsAssistantMessage =
+              previousBlock?.type === "item" &&
+              previousBlock.item.type === "entry" &&
+              previousBlock.item.entry.type === "assistant_message";
+            return (
+              <ActivityChain
+                key={`activity-${renderItemKey(block.items[0], blockIndex)}`}
+                items={block.items}
+                isLoading={isLoading}
+                lastEntry={lastRenderableEntry}
+                afterMessage={followsAssistantMessage}
+                sessionId={sessionId}
+                envId={envId}
+                cardEmitter={cardEmitter}
+                onQuote={onQuote}
+                onOpenWorkspaceFile={onOpenWorkspaceFile}
+              />
+            );
+          }
+          return (
+            <ChatRenderItemView
+              key={renderItemKey(block.item, blockIndex)}
+              item={block.item}
+              isLoading={isLoading && block.item.type === "entry" && block.item.entry === visibleEntries.at(-1)}
+              sessionId={sessionId}
+              envId={envId}
+              cardEmitter={cardEmitter}
+              onQuote={onQuote}
+              onOpenWorkspaceFile={onOpenWorkspaceFile}
+            />
+          );
+        })}
+
+        {/* 加载指示器 — loading 期间一直显示，阶段文字由末条条目类型派生 */}
+        {isLoading && <LoadingIndicator stage={deriveLoadingStage(visibleEntries)} />}
+      </>
+    );
+
     return (
       <SubAgentToolCallGroupContext.Provider value={renderSubAgentToolGroup}>
         <Conversation className="min-h-0 flex-1">
-          <PromptJumpRail entries={userEntries} />
-          <ConversationContent
-            // 源 `.chat-conversation-content` 的声明；`sm:` 级重复是为了压过 `ConversationContent`
-            // 自带的 `sm:py-12`（变体工具类在样式表里晚于基础工具类，仅写基础 `pt/pb` 会被它顶掉）。
-            className="min-h-full max-w-200 gap-0 pt-7.5 pb-2 sm:pt-7.5 sm:pb-2"
-            data-slot="chat-conversation-content"
-          >
-            {!hasMessages ? (
-              isLoading && !agentName ? (
-                // 会话加载中：用标准转圈加载态，不再渲染工牌卡骨架（卡片会被误读为会话内容）。
-                <Spinner variant="panel" className="min-h-40" label={t("chat.components.chatView.loadingSession")} />
-              ) : (
-                <ChatEmptyState
-                  title={finalEmptyTitle}
-                  description={finalEmptyDescription}
-                  agentName={agentName}
-                  logoSrc={emptyLogoSrc}
-                  onApplySuggestedPrompt={onApplySuggestedPrompt}
-                />
-              )
-            ) : (
-              <>
-                {showEarlier && (
-                  <ChatLoadEarlier
-                    hiddenCount={earlierCount}
-                    onLoadEarlier={handleLoadEarlier}
-                    loading={historyLoading}
-                    scrollToFirstNew={hiddenCount > 0}
-                  />
-                )}
-                {renderBlocks.map((block, blockIndex) => {
-                  if (block.type === "activity_chain") {
-                    const previousBlock = renderBlocks[blockIndex - 1];
-                    const followsAssistantMessage =
-                      previousBlock?.type === "item" &&
-                      previousBlock.item.type === "entry" &&
-                      previousBlock.item.entry.type === "assistant_message";
-                    return (
-                      <ActivityChain
-                        key={`activity-${renderItemKey(block.items[0], blockIndex)}`}
-                        items={block.items}
-                        isLoading={isLoading}
-                        lastEntry={lastRenderableEntry}
-                        afterMessage={followsAssistantMessage}
-                        sessionId={sessionId}
-                        envId={envId}
-                        cardEmitter={cardEmitter}
-                        onQuote={onQuote}
-                        onOpenWorkspaceFile={onOpenWorkspaceFile}
-                      />
-                    );
-                  }
-                  return (
-                    <ChatRenderItemView
-                      key={renderItemKey(block.item, blockIndex)}
-                      item={block.item}
-                      isLoading={isLoading && block.item.type === "entry" && block.item.entry === visibleEntries.at(-1)}
-                      sessionId={sessionId}
-                      envId={envId}
-                      cardEmitter={cardEmitter}
-                      onQuote={onQuote}
-                      onOpenWorkspaceFile={onOpenWorkspaceFile}
-                    />
-                  );
-                })}
-
-                {/* 加载指示器 — loading 期间一直显示，阶段文字由末条条目类型派生 */}
-                {isLoading && <LoadingIndicator stage={deriveLoadingStage(visibleEntries)} />}
-              </>
-            )}
-            <ConversationScrollButtons hasUserMessages={hasUserMessages} />
-          </ConversationContent>
-          <ChatSelectionAction contextScope={sessionId} onQuote={onQuote} />
+          {!bodyRenderer && <PromptJumpRail entries={userEntries} />}
+          <ChatBodyHost
+            bodyRenderer={bodyRenderer}
+            entries={visibleEntries}
+            sessionState={sessionState ?? EMPTY_SESSION_STATE}
+            isLoading={isLoading}
+            sessionId={sessionId}
+            emptyTitle={finalEmptyTitle}
+            emptyDescription={finalEmptyDescription}
+            hasEarlierHistory={showEarlier}
+            earlierMessageCount={earlierCount}
+            historyLoading={historyLoading}
+            onLoadEarlierHistory={handleLoadEarlier}
+            onQuote={onQuote}
+            onOpenWorkspaceFile={onOpenWorkspaceFile}
+            hasUserMessages={hasUserMessages}
+            historyScopeKey={historyScopeKey ?? sessionId ?? ""}
+            classicBody={classicBody}
+          />
+          {!bodyRenderer && <ChatSelectionAction contextScope={sessionId} onQuote={onQuote} />}
         </Conversation>
       </SubAgentToolCallGroupContext.Provider>
     );
@@ -237,7 +269,10 @@ function areChatViewPropsEqual(prev: Readonly<ChatViewProps>, next: Readonly<Cha
     prev.earlierMessageCount === next.earlierMessageCount &&
     prev.historyLoading === next.historyLoading &&
     prev.onLoadEarlierHistory === next.onLoadEarlierHistory &&
-    prev.preWindowed === next.preWindowed
+    prev.preWindowed === next.preWindowed &&
+    prev.bodyRenderer === next.bodyRenderer &&
+    prev.sessionState === next.sessionState &&
+    prev.historyScopeKey === next.historyScopeKey
   );
 }
 

@@ -41,6 +41,14 @@
 | 实例 spawn / 生命周期 / 编排域 | [20-orchestration-management](./20-orchestration-management.md) |
 | 文件操作信道（file-ws、条件请求、变更事件） | [12-files](./12-files.md) |
 
+## 会话正文渲染插槽
+
+1. `ChatPanelHostPorts.renderBody` 可选；传入时在 `ChatView` 既有滚动容器内整段替换正文，未传入时原版路径不变。
+2. 插槽输入为原版同源数据：`entries`、`sessionState`、分页/空态回调、`scrollAnchor`、`onQuote`、`onOpenWorkspaceFile`、`renderDefault`；不提供额外的安全投影、文件授权或动作协议。
+3. 回合分组、可见文本、脱敏、文件打开与卡片动作安全由使用方负责；服务端仍是数据权限的最终裁决方。
+4. 切换原版/自定义视图保留滚动节点、输入、附件、待发送队列和 Y.Doc 订阅；`scrollAnchor` 用于贴底或同一回合锚点恢复。
+5. 自定义 renderer 同步抛错时在同一外壳内回退 `renderDefault()`；会话切换后旧 renderer 不得缓存旧 `entries`。
+
 ## 会话分组
 
 1. Chat Space 由 `@fenix/agent-runtime` 持有，按 `(instanceUid, userId)` 隔离；Facade 校验实例与组织归属，分组不改变 ACP 会话本身。

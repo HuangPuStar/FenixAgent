@@ -13,6 +13,12 @@
  *   的 `web/pages/login/LoginPage` 口径）。
  */
 
+export type {
+  ChatBodyRenderer,
+  ChatBodyRenderProps,
+  TimelineScrollAnchor,
+  TimelineScrollAnchorHandle,
+} from "@fenix/ui-components/chat/shell/chat-interface-types";
 export { ChatPanel, type ChatPanelProps } from "./agent-panel/ChatPanel";
 export type {
   ChatPanelHostPorts,

@@ -361,6 +361,7 @@ function ChatPanelView({
           onPromptComplete={onPromptComplete}
           chatState={chatState}
           sessionState={sessionState}
+          bodyRenderer={hostPorts.renderBody}
           connectionState={connectionState}
           // Peri Task 视图（切片 2）：会话活动面板数据，经 ACPMain 透传给 ChatInterface
           periTasks={periTasks}
