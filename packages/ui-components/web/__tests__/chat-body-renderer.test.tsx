@@ -179,7 +179,30 @@ describe("ChatView 正文替换端口", () => {
       );
       expect(host.textContent).toContain("second prompt");
       expect(host.querySelector(".chat-prompt-rail-anchor")).not.toBeNull();
-      expect(host.querySelector('[data-slot="chat-conversation-content"]')).not.toBeNull();
+      expect(host.querySelector("#chat-entry-u-2")).not.toBeNull();
+    } finally {
+      console.error = originalError;
+    }
+  });
+
+  // 故障后更换 renderer 引用必须重试自定义正文，验证文档承诺的恢复路径。
+  test("retries the custom body when the renderer reference changes", async () => {
+    const failing: ChatBodyRenderer = () => {
+      throw new Error("fixture failure");
+    };
+    const working: ChatBodyRenderer = () => <div data-testid="recovered-body">recovered</div>;
+    const originalError = console.error;
+    console.error = () => {};
+    try {
+      await act(async () =>
+        root.render(<ChatView entries={ENTRIES} preWindowed sessionState={SESSION} bodyRenderer={failing} />),
+      );
+      expect(host.textContent).toContain("classic hello");
+
+      await act(async () =>
+        root.render(<ChatView entries={ENTRIES} preWindowed sessionState={SESSION} bodyRenderer={working} />),
+      );
+      expect(host.querySelector('[data-testid="recovered-body"]')).not.toBeNull();
     } finally {
       console.error = originalError;
     }

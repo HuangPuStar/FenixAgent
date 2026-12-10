@@ -53,8 +53,8 @@ export function ChatBodyHost({
   renderClassicBody,
 }: ChatBodyHostProps) {
   const { scrollRef, contentRef, isAtBottom, scrollToBottom } = useStickToBottomContext();
-  // 失败按 (renderer, scope) 记忆：该 scope 在当前 renderer 下保持原版回退，避免每次重渲染反复抛错；
-  // 更换 renderer 引用才会重试。
+  // 失败只记忆最近一次失败的 (renderer, scope)：命中时保持原版回退，避免每次重渲染反复抛错；
+  // 更换 renderer 引用后重新尝试。
   const [failure, setFailure] = useState<{ renderer: ChatBodyRenderer; scope: string } | null>(null);
   const bodyFailed = Boolean(bodyRenderer && failure?.renderer === bodyRenderer && failure.scope === historyScopeKey);
   const scrollAnchor = useMemo<TimelineScrollAnchorHandle>(() => {
