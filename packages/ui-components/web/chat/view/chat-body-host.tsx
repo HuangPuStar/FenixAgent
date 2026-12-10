@@ -152,16 +152,31 @@ export function ChatBodyHost({
     };
   }, [contentRef, historyScopeKey, isAtBottom, scrollRef]);
 
-  // 切换视图（renderer 引用或 renderBodyKey 变化）提交后恢复最近锚点；会话换代不跨 scope 恢复。
-  const rendererIdentity = renderBody ? (renderBodyKey ?? renderBody) : null;
-  const previousIdentityRef = useRef<{ identity: unknown; scope: string | null } | null>(null);
+  // 切换视图（renderer 引用、renderBodyKey 或自定义/默认正文切换）提交后恢复最近锚点；
+  // 会话换代不跨 scope 恢复。renderer 与 key 分别比较：相同 key 不能掩盖 renderer 替换。
+  const previousBodyStateRef = useRef<{
+    renderer: ChatBodyRenderer | null;
+    renderBodyKey?: string;
+    customActive: boolean;
+    scope: string | null;
+  } | null>(null);
   useLayoutEffect(() => {
-    const previous = previousIdentityRef.current;
-    previousIdentityRef.current = { identity: rendererIdentity, scope: historyScopeKey };
-    if (!previous || previous.identity === rendererIdentity || previous.scope !== historyScopeKey) return;
+    const previous = previousBodyStateRef.current;
+    previousBodyStateRef.current = {
+      renderer: renderBody ?? null,
+      renderBodyKey,
+      customActive,
+      scope: historyScopeKey,
+    };
+    if (!previous || previous.scope !== historyScopeKey) return;
+    const bodyChanged =
+      previous.renderer !== (renderBody ?? null) ||
+      previous.renderBodyKey !== renderBodyKey ||
+      previous.customActive !== customActive;
+    if (!bodyChanged) return;
     const anchor = lastAnchorRef.current;
     if (anchor) scrollAnchor.restoreAnchor(anchor);
-  }, [historyScopeKey, rendererIdentity, scrollAnchor]);
+  }, [customActive, historyScopeKey, renderBody, renderBodyKey, scrollAnchor]);
 
   const renderProps = useMemo<ChatBodyRenderProps>(
     () => ({
@@ -271,7 +286,8 @@ class ChatBodyErrorBoundary extends React.Component<
   }
 
   componentDidCatch() {
-    // 只记录非敏感诊断码与换代键，不输出渲染入参与原始错误内容。
+    // 只记录非敏感诊断码与换代键；React 19 默认仍会把被边界捕获的错误输出到控制台，
+    // 其 message 可能包含渲染入参片段，这里不重复输出原始错误。
     console.error("chat_body_renderer_error", { historyScopeKey: this.props.historyScopeKey });
     this.props.onError();
   }

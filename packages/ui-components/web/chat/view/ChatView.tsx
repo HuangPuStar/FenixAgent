@@ -181,6 +181,12 @@ export const ChatView = React.memo(
       ],
     );
     const renderDefault = useCallback(() => <DefaultChatBody {...defaultBodyProps} />, [defaultBodyProps]);
+    // 直接使用 ChatView 时同样遵守插槽契约：只读或会话未就绪时调用为空操作；未注入时保持 undefined。
+    const guardedSubmitText = useMemo(() => {
+      if (!onSubmitText) return;
+      if (readonly || !sessionReady) return () => {};
+      return onSubmitText;
+    }, [onSubmitText, readonly, sessionReady]);
 
     return (
       <SubAgentToolCallGroupContext.Provider value={renderSubAgentToolGroup}>
@@ -205,7 +211,7 @@ export const ChatView = React.memo(
             onQuote={onQuote}
             onApplySuggestedPrompt={onApplySuggestedPrompt}
             onOpenWorkspaceFile={onOpenWorkspaceFile}
-            onSubmitText={onSubmitText}
+            onSubmitText={guardedSubmitText}
             hasUserMessages={hasUserMessages}
             userEntries={userEntries}
             renderDefault={renderDefault}

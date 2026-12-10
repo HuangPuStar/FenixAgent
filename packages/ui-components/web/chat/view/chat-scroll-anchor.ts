@@ -49,7 +49,14 @@ export function captureChatScrollAnchor({
     if (rect.bottom <= scrollerTop) continue;
     const anchorKey = node.getAttribute(CHAT_SCROLL_ANCHOR_ATTR);
     if (!anchorKey) continue;
-    return { historyScopeKey, atBottom: false, anchorKey, offsetTop: rect.top - scrollerTop };
+    // 同时保留像素位置：目标视图缺少同名锚点时仍能回到原阅读位置。
+    return {
+      historyScopeKey,
+      atBottom: false,
+      anchorKey,
+      offsetTop: rect.top - scrollerTop,
+      scrollTop: scroller.scrollTop,
+    };
   }
   return { historyScopeKey, atBottom: false, scrollTop: scroller.scrollTop };
 }

@@ -46,7 +46,7 @@ describe("正文滚动锚点", () => {
     expect(anchor).toEqual({ historyScopeKey: SCOPE, atBottom: true });
   });
 
-  // 未贴底时取底部越过视口顶部的第一个锚点，并记录它与视口顶部的偏移。
+  // 未贴底时取底部越过视口顶部的第一个锚点，并同时记录偏移与像素位置。
   test("captures the first anchor crossing the viewport top", () => {
     const anchor = captureChatScrollAnchor({
       scroller: scrollerAt(500, 20),
@@ -54,7 +54,13 @@ describe("正文滚动锚点", () => {
       historyScopeKey: SCOPE,
       atBottom: false,
     });
-    expect(anchor).toEqual({ historyScopeKey: SCOPE, atBottom: false, anchorKey: "turn-1", offsetTop: 30 });
+    expect(anchor).toEqual({
+      historyScopeKey: SCOPE,
+      atBottom: false,
+      anchorKey: "turn-1",
+      offsetTop: 30,
+      scrollTop: 500,
+    });
   });
 
   // 没有任何锚点节点时回退到 scrollTop，保证切换后至少不被拉回顶部。
@@ -102,6 +108,23 @@ describe("正文滚动锚点", () => {
       anchor: { historyScopeKey: SCOPE, atBottom: false, anchorKey: "turn-9", offsetTop: 10, scrollTop: 240 },
     });
     expect(target).toEqual({ type: "scroll-top", top: 240 });
+  });
+
+  // 捕获到锚点但目标视图缺少同名节点时，必须回退到捕获时记录的像素位置。
+  test("restores the captured scrollTop when the destination lacks the anchor", () => {
+    const captured = captureChatScrollAnchor({
+      scroller: scrollerAt(500, 20),
+      content: contentWith([anchorNode("turn-1", 50, 90)]),
+      historyScopeKey: SCOPE,
+      atBottom: false,
+    });
+    expect(captured).not.toBeNull();
+    const target = resolveChatScrollRestore({
+      scroller: scrollerAt(0, 20),
+      content: contentWith([]),
+      anchor: captured,
+    });
+    expect(target).toEqual({ type: "scroll-top", top: 500 });
   });
 
   // 空锚点不产生恢复动作。

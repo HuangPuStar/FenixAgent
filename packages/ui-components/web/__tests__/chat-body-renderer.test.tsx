@@ -229,6 +229,32 @@ describe("ChatView 正文替换端口", () => {
     expect(host.querySelector('[data-chat-anchor="u-2"]')).not.toBeNull();
   });
 
+  // 相同 renderBodyKey 下更换 renderer 引用也必须重挂载，key 不能掩盖 renderer 替换。
+  test("remounts when the renderer changes without changing renderBodyKey", async () => {
+    let mounts = 0;
+    function StatefulBody() {
+      useEffect(() => {
+        mounts += 1;
+      }, []);
+      return <div data-testid="stateful-body">stateful</div>;
+    }
+    const rendererA: ChatBodyRenderer = () => <StatefulBody />;
+    const rendererB: ChatBodyRenderer = () => <StatefulBody />;
+
+    await act(async () =>
+      root.render(
+        <ChatView entries={ENTRIES} preWindowed sessionState={SESSION} renderBody={rendererA} renderBodyKey="board" />,
+      ),
+    );
+    expect(mounts).toBe(1);
+    await act(async () =>
+      root.render(
+        <ChatView entries={ENTRIES} preWindowed sessionState={SESSION} renderBody={rendererB} renderBodyKey="board" />,
+      ),
+    );
+    expect(mounts).toBe(2);
+  });
+
   // 空态建议回调必须进插槽契约，自绘空态才能复用输入岛同一条写入通道。
   test("forwards the empty-state suggestion callback", async () => {
     const applied: string[] = [];
@@ -334,6 +360,61 @@ describe("ChatView 正文替换端口", () => {
     } finally {
       console.error = originalError;
     }
+  });
+
+  // 直接使用 ChatView 时也遵守提交契约：只读或会话未就绪时 onSubmitText 为空操作。
+  test("guards onSubmitText for direct ChatView callers", async () => {
+    let received: ChatBodyRenderProps | null = null;
+    const submitted: string[] = [];
+    const renderer: ChatBodyRenderer = (props) => {
+      received = props;
+      return <div data-testid="custom-body" />;
+    };
+
+    await act(async () =>
+      root.render(
+        <ChatView
+          entries={ENTRIES}
+          preWindowed
+          sessionState={SESSION}
+          renderBody={renderer}
+          readonly
+          onSubmitText={(text) => submitted.push(text)}
+        />,
+      ),
+    );
+    await act(async () => received?.onSubmitText?.("readonly"));
+    expect(submitted).toEqual([]);
+
+    await act(async () =>
+      root.render(
+        <ChatView
+          entries={ENTRIES}
+          preWindowed
+          sessionState={SESSION}
+          renderBody={renderer}
+          readonly={false}
+          sessionReady={false}
+          onSubmitText={(text) => submitted.push(text)}
+        />,
+      ),
+    );
+    await act(async () => received?.onSubmitText?.("not-ready"));
+    expect(submitted).toEqual([]);
+
+    await act(async () =>
+      root.render(
+        <ChatView
+          entries={ENTRIES}
+          preWindowed
+          sessionState={SESSION}
+          renderBody={renderer}
+          onSubmitText={(text) => submitted.push(text)}
+        />,
+      ),
+    );
+    await act(async () => received?.onSubmitText?.("allowed"));
+    expect(submitted).toEqual(["allowed"]);
   });
 
   // 故障后更换 renderer 引用必须重试自定义正文，验证文档承诺的恢复路径。

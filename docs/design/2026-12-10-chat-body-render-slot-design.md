@@ -133,17 +133,17 @@ function CustomBodyHost({
   renderBody: ChatBodyRenderer;
   renderProps: ChatBodyRenderProps;
 }) {
-  return <>{renderBody(renderProps)}</>;
+  return React.createElement(renderBody, renderProps);
 }
 ```
 
-- 保证自定义渲染器内部使用任意 React Hooks 时，在「原版 ↔ 自定义」或「自定义 A ↔ 自定义 B」切换中不会触发 Hooks 数量/顺序异常。
+- 渲染器必须作为组件元素渲染（`React.createElement`），不能直接调用函数，否则 Hooks 会挂到 `CustomBodyHost` 实例上，「自定义 A ↔ 自定义 B」切换时可能触发 Hooks 数量/顺序异常。
 - 保证同步抛错能够被外层 `ErrorBoundary` 正常捕获。
 
 ### 2. 错误边界与自愈
 
-- `CustomBodyHost` 外层包裹 `BodyErrorBoundary`，并配置 `resetKeys={[effectiveHistoryScopeKey, activeRendererIdentity]}`（其中 `activeRendererIdentity = renderBodyKey ?? renderBody`）。
-- 同步抛错时在同一 `Conversation` 外壳内回退渲染 `DefaultChatBody`，记录非敏感诊断码（`chat_body_renderer_error` + `historyScopeKey` 摘要，不输出正文与原始工具参数）。
+- `CustomBodyHost` 外层包裹 `BodyErrorBoundary`，重置条件同时包含 `effectiveHistoryScopeKey`、`renderBody` 与 `renderBodyKey`（renderer 与 key 分别比较，key 不得掩盖 renderer 替换）。
+- 同步抛错时在同一 `Conversation` 外壳内回退渲染 `DefaultChatBody`，记录非敏感诊断码（`chat_body_renderer_error` + `historyScopeKey` 摘要）。React 19 默认仍会把被边界捕获的错误输出到浏览器控制台，其 message 可能包含渲染入参片段；诊断记录本身不输出正文与原始工具参数。
 - 用户切换会话或切换至其他渲染器时，错误边界自动重置恢复，不会永久卡在降级态。
 
 ### 3. 会话切换与卸载
@@ -155,10 +155,10 @@ function CustomBodyHost({
 ### 4. 自动滚动锚点捕获与恢复
 
 - `ChatView` 在 `Conversation` 内部实现 `TimelineScrollAnchorHandle`：
-  - `captureAnchor()`：先检查 `isAtBottom()`；若未贴底，在滚动容器内扫描带 `[data-chat-anchor]` 的元素，取最接近视口顶部的节点记录 `anchorKey` 与 `offsetTop`；若无锚点元素，记录当前 `scrollTop`。
-  - `restoreAnchor(anchor)`：若 `anchor.atBottom` 则 `scrollToBottom("instant")`；否则查找 `[data-chat-anchor="${CSS.escape(anchor.anchorKey)}"]` 恢复到对应 `offsetTop`；找不到则回退到 `anchor.scrollTop`。
+  - `captureAnchor()`：先检查 `isAtBottom()`；若未贴底，在滚动容器内扫描带 `[data-chat-anchor]` 的元素，取最接近视口顶部的节点记录 `anchorKey`、`offsetTop`，并同时保留当前 `scrollTop`；若无锚点元素，只记录当前 `scrollTop`。
+  - `restoreAnchor(anchor)`：若 `anchor.atBottom` 则 `scrollToBottom("instant")`；否则查找 `[data-chat-anchor="${CSS.escape(anchor.anchorKey)}"]` 恢复到对应 `offsetTop`；找不到锚点节点则回退到 `anchor.scrollTop`。
 - **原版正文**在用户消息/回合节点上顺手标注 `data-chat-anchor={entry.id}`（零视觉影响）。
-- 当渲染器身份（`renderBody` / `renderBodyKey`）变化而 `historyScopeKey` 不变时，`ChatView` 在切换前自动调用 `captureAnchor()`，新视图提交后在 `useLayoutEffect` 中自动调用 `restoreAnchor()`。从原版切到自定义、自定义切回原版、或两套自定义互切均可保持阅读位置，且输入草稿、附件、待发送队列与 Y.Doc 订阅全程不丢。
+- 当渲染器身份（`renderBody` / `renderBodyKey`）或自定义/默认正文选择（渲染器故障回退）变化而 `historyScopeKey` 不变时，`ChatView` 自动调用 `restoreAnchor()`。从原版切到自定义、自定义切回原版、两套自定义互切或故障回退均可保持阅读位置，且输入草稿、附件、待发送队列与 Y.Doc 订阅全程不丢。
 
 ### 5. `React.memo` 性能隔离
 
