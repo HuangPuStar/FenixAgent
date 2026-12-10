@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStickToBottomContext } from "use-stick-to-bottom";
 import { ConversationContent, ConversationScrollButtons } from "../primitives/conversation";
 import type { SessionStateSnapshot, ThreadEntry } from "../types";
@@ -8,8 +8,8 @@ import type {
   TimelineScrollAnchor,
   TimelineScrollAnchorHandle,
 } from "./chat-body-slot";
-import { CHAT_SCROLL_ANCHOR_ATTR } from "./chat-body-slot";
 import { ChatSelectionAction, PromptJumpRail } from "./chat-navigation-aids";
+import { captureChatScrollAnchor, resolveChatScrollRestore } from "./chat-scroll-anchor";
 
 interface ChatBodyHostProps {
   renderBody?: ChatBodyRenderer;
@@ -87,40 +87,30 @@ export function ChatBodyHost({
 
   const scrollAnchor = useMemo<TimelineScrollAnchorHandle>(() => {
     const captureAnchor = (): TimelineScrollAnchor | null => {
-      if (isAtBottom) return { historyScopeKey, atBottom: true };
       const scroller = scrollRef.current;
       const content = contentRef.current;
       if (!scroller || !content) return null;
-      const scrollerTop = scroller.getBoundingClientRect().top;
-      for (const node of content.querySelectorAll<HTMLElement>(`[${CHAT_SCROLL_ANCHOR_ATTR}]`)) {
-        const rect = node.getBoundingClientRect();
-        if (rect.bottom <= scrollerTop) continue;
-        const anchorKey = node.getAttribute(CHAT_SCROLL_ANCHOR_ATTR);
-        if (!anchorKey) continue;
-        return { historyScopeKey, atBottom: false, anchorKey, offsetTop: rect.top - scrollerTop };
-      }
-      return { historyScopeKey, atBottom: false, scrollTop: scroller.scrollTop };
+      return captureChatScrollAnchor({ scroller, content, historyScopeKey, atBottom: isAtBottom });
     };
     const restoreAnchor = (anchor: TimelineScrollAnchor | null) => {
       if (!anchor || anchor.historyScopeKey !== historyScopeKey) return;
-      if (anchor.atBottom) {
-        void scrollToBottom("instant");
-        return;
-      }
       const scroller = scrollRef.current;
       const content = contentRef.current;
       if (!scroller || !content) return;
-      if (anchor.anchorKey) {
-        const node = content.querySelector<HTMLElement>(
-          `[${CHAT_SCROLL_ANCHOR_ATTR}="${window.CSS.escape(anchor.anchorKey)}"]`,
-        );
-        if (node) {
-          const scrollerTop = scroller.getBoundingClientRect().top;
-          scroller.scrollTop += node.getBoundingClientRect().top - scrollerTop - (anchor.offsetTop ?? 0);
-          return;
-        }
+      const target = resolveChatScrollRestore({ scroller, content, anchor });
+      switch (target.type) {
+        case "bottom":
+          void scrollToBottom("instant");
+          break;
+        case "offset":
+          scroller.scrollTop += target.delta;
+          break;
+        case "scroll-top":
+          scroller.scrollTop = target.top;
+          break;
+        default:
+          break;
       }
-      if (anchor.scrollTop != null) scroller.scrollTop = anchor.scrollTop;
     };
     return {
       isAtBottom: () => isAtBottom,
@@ -132,27 +122,46 @@ export function ChatBodyHost({
     };
   }, [contentRef, historyScopeKey, isAtBottom, scrollRef, scrollToBottom]);
 
-  // 切换视图（renderBodyKey 或 renderer 引用变化）时自动保持阅读位置：
-  // 捕获必须在提交前完成——提交后旧视图 DOM 已被替换；恢复放到 useLayoutEffect，等新视图挂载后执行。
+  // 最近一次滚动锚点由滚动监听维护：render 阶段不读 DOM、不写 Ref，
+  // 避免并发渲染被丢弃时污染锚点状态；被动监听按帧节流，开销限定在滚动期间。
+  const lastAnchorRef = useRef<TimelineScrollAnchor | null>(null);
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    let frame = 0;
+    const capture = () => {
+      frame = 0;
+      const content = contentRef.current;
+      if (!content) return;
+      lastAnchorRef.current = captureChatScrollAnchor({
+        scroller,
+        content,
+        historyScopeKey,
+        atBottom: isAtBottom,
+      });
+    };
+    const schedule = () => {
+      if (frame !== 0) return;
+      frame = window.requestAnimationFrame(capture);
+    };
+    capture();
+    scroller.addEventListener("scroll", schedule, { passive: true });
+    return () => {
+      if (frame !== 0) window.cancelAnimationFrame(frame);
+      scroller.removeEventListener("scroll", schedule);
+    };
+  }, [contentRef, historyScopeKey, isAtBottom, scrollRef]);
+
+  // 切换视图（renderer 引用或 renderBodyKey 变化）提交后恢复最近锚点；会话换代不跨 scope 恢复。
   const rendererIdentity = renderBody ? (renderBodyKey ?? renderBody) : null;
-  const previousIdentityRef = useRef<{ identity: unknown; scope: string | null }>({
-    identity: rendererIdentity,
-    scope: historyScopeKey,
-  });
-  const pendingAnchorRef = useRef<TimelineScrollAnchor | null>(null);
-  if (
-    previousIdentityRef.current.identity !== rendererIdentity &&
-    previousIdentityRef.current.scope === historyScopeKey
-  ) {
-    pendingAnchorRef.current = scrollAnchor.captureAnchor();
-  }
-  previousIdentityRef.current = { identity: rendererIdentity, scope: historyScopeKey };
+  const previousIdentityRef = useRef<{ identity: unknown; scope: string | null } | null>(null);
   useLayoutEffect(() => {
-    const anchor = pendingAnchorRef.current;
-    if (!anchor) return;
-    pendingAnchorRef.current = null;
-    scrollAnchor.restoreAnchor(anchor);
-  });
+    const previous = previousIdentityRef.current;
+    previousIdentityRef.current = { identity: rendererIdentity, scope: historyScopeKey };
+    if (!previous || previous.identity === rendererIdentity || previous.scope !== historyScopeKey) return;
+    const anchor = lastAnchorRef.current;
+    if (anchor) scrollAnchor.restoreAnchor(anchor);
+  }, [historyScopeKey, rendererIdentity, scrollAnchor]);
 
   const renderProps = useMemo<ChatBodyRenderProps>(
     () => ({
@@ -210,7 +219,7 @@ export function ChatBodyHost({
         // 自定义正文解除原版窄栏（基类 `max-w-3xl`），由使用方自行控制宽屏布局。
         className={
           customActive
-            ? "min-h-full w-full min-w-0 max-w-none"
+            ? "min-h-full w-full min-w-0 max-w-none gap-0 p-0 sm:p-0"
             : "min-h-full max-w-200 gap-0 pt-7.5 pb-2 sm:pt-7.5 sm:pb-2"
         }
         data-slot="chat-conversation-content"
@@ -219,6 +228,7 @@ export function ChatBodyHost({
           <ChatBodyErrorBoundary
             key={`${historyScopeKey ?? "none"}:${renderBodyKey ?? "default"}`}
             historyScopeKey={historyScopeKey}
+            // 边界先渲染一帧原版正文承接故障，随后宿主 setFailure 接管并重挂载同一原版正文；视觉不闪。
             fallback={<ChatClassicFallback render={renderDefault} />}
             onError={() => setFailure({ renderer: renderBody, renderBodyKey, scope: historyScopeKey })}
           >

@@ -115,7 +115,11 @@ export const ChatView = React.memo(
     const finalEmptyTitle = emptyTitle ?? t("chat.components.chatView.startConversation");
     const finalEmptyDescription = emptyDescription ?? t("chat.components.chatView.startConversationDesc");
     // 大基线只挂载最近 100 条，避免单次提交 >500ms；更早消息由用户显式加载。
-    const { visible: visibleEntries, hiddenCount, loadEarlier } = useChatRenderWindow(entries, sessionId, !preWindowed);
+    const {
+      visible: visibleEntries,
+      hiddenCount,
+      loadEarlier,
+    } = useChatRenderWindow(entries, historyScopeKey ?? sessionId, !preWindowed);
     // 数据层已经截到 100 条时，ChatView 自身 hiddenCount 为 0；协议层还剩更早历史时仍要保留入口。
     const earlierCount = Math.max(hiddenCount, earlierMessageCount);
     const showEarlier = earlierCount > 0 || hasEarlierHistory;
@@ -246,10 +250,12 @@ function areChatViewPropsEqual(prev: Readonly<ChatViewProps>, next: Readonly<Cha
     prev.preWindowed === next.preWindowed &&
     prev.renderBody === next.renderBody &&
     prev.renderBodyKey === next.renderBodyKey &&
-    prev.readonly === next.readonly &&
-    prev.sessionReady === next.sessionReady &&
-    prev.onSubmitText === next.onSubmitText &&
     prev.historyScopeKey === next.historyScopeKey &&
-    (!prev.renderBody || prev.sessionState === next.sessionState)
+    // 仅自定义正文消费这些字段；原版模式下忽略它们，避免队列/提交链路的状态变化击穿 memo。
+    (!prev.renderBody ||
+      (prev.readonly === next.readonly &&
+        prev.sessionReady === next.sessionReady &&
+        prev.onSubmitText === next.onSubmitText &&
+        prev.sessionState === next.sessionState))
   );
 }

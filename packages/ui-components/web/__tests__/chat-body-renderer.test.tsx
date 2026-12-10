@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { initializeHappyDomWindow } from "@fenix/ui-components/testing";
 import { Window } from "happy-dom";
 import { createInstance } from "i18next";
-import { act, useEffect } from "react";
+import { act, useEffect, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { initReactI18next } from "react-i18next/initReactI18next";
 import type { ChatBodyRenderer, ChatBodyRenderProps, SessionStateSnapshot, ThreadEntry } from "../chat/types";
@@ -213,6 +213,12 @@ describe("ChatView 正文替换端口", () => {
     const customContent = host.querySelector('[data-slot="chat-conversation-content"]');
     expect(customContent?.className).toContain("max-w-none");
     expect(customContent?.className).toContain("w-full");
+    // 自定义分支必须清掉原版基类的内边距与间距，否则无法做贴边看板。
+    expect(customContent?.className).toContain("gap-0");
+    expect(customContent?.className).toContain("p-0");
+    expect(customContent?.className).toContain("sm:p-0");
+    expect(customContent?.className).not.toContain("px-4");
+    expect(customContent?.className).not.toContain("py-8");
     expect(host.querySelector(".chat-prompt-rail-anchor")).toBeNull();
 
     await act(async () => root.render(<ChatView entries={TWO_TURNS} preWindowed sessionState={SESSION} />));
@@ -245,6 +251,69 @@ describe("ChatView 正文替换端口", () => {
     );
     act(() => host.querySelector<HTMLButtonElement>('[data-testid="suggest"]')?.click());
     expect(applied).toEqual(["suggested"]);
+  });
+
+  // 两个 renderer 各自使用不同数量的 Hooks 来回切换时不得混用 hook 顺序（createElement 隔离）。
+  test("switches renderers with different hook counts without hook errors", async () => {
+    function OneHookBody() {
+      const [value] = useState("one");
+      return <div data-testid="custom-body">{value}</div>;
+    }
+    function ThreeHooksBody() {
+      const [prefix] = useState("three");
+      const [suffix] = useState("-hooks");
+      useEffect(() => {}, []);
+      return (
+        <div data-testid="custom-body">
+          {prefix}
+          {suffix}
+        </div>
+      );
+    }
+    const one: ChatBodyRenderer = () => <OneHookBody />;
+    const three: ChatBodyRenderer = () => <ThreeHooksBody />;
+
+    await act(async () =>
+      root.render(<ChatView entries={ENTRIES} preWindowed sessionState={SESSION} renderBody={one} />),
+    );
+    expect(host.textContent).toContain("one");
+
+    await act(async () =>
+      root.render(<ChatView entries={ENTRIES} preWindowed sessionState={SESSION} renderBody={three} />),
+    );
+    expect(host.textContent).toContain("three-hooks");
+
+    await act(async () =>
+      root.render(<ChatView entries={ENTRIES} preWindowed sessionState={SESSION} renderBody={one} />),
+    );
+    expect(host.textContent).toContain("one");
+  });
+
+  // 未传 renderBody 时 sessionState 与提交回调变化不得击穿原版正文的 memo 防线。
+  test("keeps the classic body memoized when sessionState or submit changes", async () => {
+    // 以 entries.length 读取次数作为「ChatView 是否真正重渲染」的探针：memo 短路时不会读窗口长度。
+    let entryLengthReads = 0;
+    const countedEntries = new Proxy(ENTRIES, {
+      get(target, property, receiver) {
+        if (property === "length") entryLengthReads += 1;
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    const renderAt = async (sessionState: SessionStateSnapshot, onSubmitText: () => void) => {
+      await act(async () =>
+        root.render(
+          <ChatView entries={countedEntries} preWindowed sessionState={sessionState} onSubmitText={onSubmitText} />,
+        ),
+      );
+    };
+
+    await renderAt(SESSION, () => {});
+    const baseline = entryLengthReads;
+    expect(baseline).toBeGreaterThan(0);
+
+    await renderAt({ ...SESSION, status: "running" }, () => {});
+    await renderAt({ ...SESSION, status: "idle" }, () => {});
+    expect(entryLengthReads).toBe(baseline);
   });
 
   // renderer 同步抛错时回退完整原版正文（含提示词导航与滚动锚点），不把故障扩散到输入和权限面板。
