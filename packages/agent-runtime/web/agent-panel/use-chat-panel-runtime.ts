@@ -1,10 +1,6 @@
-import {
-  createDeterministicRcsSessionId,
-  PERI_USER_INPUT_QUEUE_CAPABILITY,
-  type TerminalWsUiCode,
-} from "@fenix/chat-channel";
+import { createDeterministicRcsSessionId, type TerminalWsUiCode } from "@fenix/chat-channel";
 import { useChatPageVisible } from "@fenix/web-runtime/hooks/use-page-visible";
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ChatAuthState } from "../hooks/chat-auth-state";
 import {
   bindLocalCreateToScope,
@@ -14,7 +10,7 @@ import {
   resolveNoReplaySession,
 } from "../hooks/chat-replay-signal";
 import type { ChatWsConnectionState } from "../hooks/chat-visible-reconnect";
-import { applyChatHydration, useChatHydration } from "../hooks/use-chat-hydration";
+import { useChatHydration } from "../hooks/use-chat-hydration";
 import { useChatState } from "../hooks/use-chat-state";
 import { useDocHubReplacementVersion } from "../hooks/use-doc-hub-replacement";
 import { useSessionState } from "../hooks/use-session-state";
@@ -37,14 +33,17 @@ import {
   resolveYjsWsCloseOutcome,
   type YjsWsState,
 } from "../yjs/yjs-ws";
-import { isLegacyFallbackUsable } from "./chat-error-presentation";
+import { deriveChatPanelState, resolveChatDocHubKey, resolveTimelineSnapshotBound } from "./chat-panel-derivations";
 import type { UsePeriTaskViews } from "./chat-panel-host-ports";
-import type { ChatPanelDerivedState, ChatPanelRuntime } from "./chat-panel-runtime-types";
+import type { ChatPanelRuntime } from "./chat-panel-runtime-types";
 import { useStableSyncSessionKey } from "./stable-sync-session-key";
 import { useChatErrorNotices } from "./use-chat-error-notices";
 import { useChatHistoryRecovery } from "./use-chat-history-recovery";
 import { useChatPanelActions } from "./use-chat-panel-actions";
+import { useChatPanelSessionProjection } from "./use-chat-panel-session-projection";
 import { useLegacyFallbackPresentation } from "./use-legacy-fallback-presentation";
+import { useTimelineSyncProof } from "./use-timeline-sync-proof";
+import { useYjsKeepAlive } from "./use-yjs-keep-alive";
 
 export type { ChatPanelCallbacks, ChatPanelRuntime } from "./chat-panel-runtime-types";
 export type { StableSyncSessionKeyState } from "./stable-sync-session-key";
@@ -80,11 +79,6 @@ export function useChatPanelRuntime({
 }): ChatPanelRuntime {
   const [connectionState, setConnectionState] = useState<ChatWsConnectionState>("disconnected");
   const [initialSyncKey, setInitialSyncKey] = useState<string | null>(null);
-  const [initialSyncProof, setInitialSyncProof] = useState<{
-    docHubKey: string;
-    acpSessionId: string | null;
-    generation: string;
-  } | null>(null);
   const { proof, resetBaseline, recordBaseline } = useLegacyFallbackPresentation();
   const [reconnectAttempt, setReconnectAttempt] = useState(0);
   const [autoReconnecting, setAutoReconnecting] = useState(false);
@@ -99,27 +93,26 @@ export function useChatPanelRuntime({
   const rcsSessionKey =
     agentId && userId ? createDeterministicRcsSessionId(agentId, userId, sessionId ?? undefined) : undefined;
   const panelId = useId();
-  // A renderer without a host scope still needs a private cache namespace; this is isolation, not authorization.
-  const docHubKey =
-    rcsSessionKey && timelineRendererEnabled
-      ? JSON.stringify([rcsSessionKey, panelId, organizationId, userId, authState, timelineAccessScope ?? null])
-      : rcsSessionKey && timelineAccessScope !== undefined
-        ? JSON.stringify([rcsSessionKey, panelId, timelineAccessScope, authState])
-        : (rcsSessionKey ?? `__pending_${agentId ?? "unknown"}`);
+  const docHubKey = resolveChatDocHubKey({
+    agentId,
+    rcsSessionKey,
+    panelId,
+    organizationId,
+    userId,
+    authState,
+    timelineRendererEnabled,
+    timelineAccessScope,
+  });
+  const { setProof: setInitialSyncProof, hasCurrentProof: hasCurrentInitialSyncProof } = useTimelineSyncProof(
+    docHubKey,
+    rcsSessionKey,
+  );
   // 默认新协议读取文本；旧连接保留历史、非文本和动作，直到新协议拥有完整历史恢复能力。
   const { state: chatState } = useChatState(docHubKey);
   const { state: legacySessionState, boundScopeKey: legacyBoundScopeKey } = useSessionState(docHubKey);
   const replacementVersion = useDocHubReplacementVersion(docHubKey);
   const mergeScope = `${docHubKey}:${replacementVersion}`;
   const legacyScopeReady = legacyBoundScopeKey === mergeScope;
-  const hasCurrentInitialSyncProof = (acpSessionId: string | null) => {
-    if (!initialSyncProof || initialSyncProof.docHubKey !== docHubKey || initialSyncProof.acpSessionId !== acpSessionId)
-      return false;
-    const generations = getDocHubGenerations(docHubKey, rcsSessionKey);
-    return [`chat:${rcsSessionKey}`, `session:${rcsSessionKey}`].every((docName) =>
-      generations.some((doc) => doc.docName === docName && doc.generation === initialSyncProof.generation),
-    );
-  };
   const syncSessionKey = useStableSyncSessionKey(docHubKey, legacyScopeReady ? legacySessionState.acpSessionId : null);
   const syncChatSearch = typeof window === "undefined" ? "" : window.location.search;
   const syncEnabled = readSyncChatSwitch(syncChatSearch);
@@ -201,36 +194,27 @@ export function useChatPanelRuntime({
     noReplaySession,
     localCreate,
   });
-  const sessionState = useMemo(
-    () =>
-      applyChatHydration(legacySessionState, hydration, {
-        syncEnabled,
-        legacyFallback: syncChat.legacyFallback,
-        noReplaySession,
-        syncTerminalError,
-      }),
-    [legacySessionState, hydration, syncEnabled, syncChat.legacyFallback, noReplaySession, syncTerminalError],
-  );
-  const legacyBaselineUsable = isLegacyFallbackUsable({
-    legacyFallback: true,
-    connected: connectionState === "connected",
-    scope: JSON.stringify([organizationId, docHubKey, replacementVersion]),
-    sessionId: sessionState.acpSessionId ?? "",
-    sessionReady: sessionState.sessionStatus === "ready",
-    scopeReady: legacyScopeReady,
-    hydrating: hydration.hydrating,
-    replaying: sessionState.status === "replaying" || sessionState.replayState === "active",
+  const { sessionState, legacyFallbackUsable } = useChatPanelSessionProjection({
+    legacySessionState,
+    hydration,
+    syncEnabled,
+    syncLegacyFallback: syncChat.legacyFallback,
+    noReplaySession,
+    syncTerminalError,
+    connectionConnected: connectionState === "connected",
+    organizationId,
+    docHubKey,
+    replacementVersion,
+    legacyScopeReady,
     historyIncomplete: historyRecovery !== null,
     sendBlocked: syncDegradedBlocked,
     proof,
-    generations: getDocHubGenerations(docHubKey, rcsSessionKey),
+    rcsSessionKey,
+    syncConnectionStatus: syncChat.connection.status,
+    syncHydrating: syncChat.connection.hydrating,
+    classifiedError,
+    clearRecoveredConnectionError,
   });
-  const legacyFallbackUsable = syncChat.legacyFallback && legacyBaselineUsable;
-  const syncRecovered =
-    legacyBaselineUsable && syncChat.connection.status === "ready" && !syncChat.connection.hydrating;
-  useEffect(() => {
-    if (classifiedError && syncRecovered) clearRecoveredConnectionError(true);
-  }, [classifiedError, syncRecovered, clearRecoveredConnectionError]);
   // ACP session 是连接建立后的可变会话元数据，不属于 YJS transport identity。
   // 仅在真正重建连接时读取最新值用于刷新恢复；后续 session/load 更新不得触发断连。
   const acpSessionIdRef = useRef(sessionState.acpSessionId);
@@ -263,20 +247,7 @@ export function useChatPanelRuntime({
     noticeScope,
   });
 
-  // 重连会替换 socket；connected 必须驱动 effect 重绑心跳，旧 interval 自行停止。
-  useEffect(() => {
-    if (!pageVisible || connectionState !== "connected") return;
-    const ws = yjsWsRef.current;
-    if (!ws?.isConnected()) return;
-    const interval = setInterval(() => {
-      if (!ws.isConnected()) {
-        clearInterval(interval);
-        return;
-      }
-      ws.send({ type: "keep_alive" });
-    }, 30_000);
-    return () => clearInterval(interval);
-  }, [pageVisible, connectionState]);
+  useYjsKeepAlive(yjsWsRef, pageVisible, connectionState);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: 两种重试计数分别由 enter 和历史同步重试驱动，强制重建失效连接。
   useLayoutEffect(() => {
@@ -312,6 +283,9 @@ export function useChatPanelRuntime({
     // 握手携带的 ACP scope 只用于校验本次连接的初始快照；一旦该会话在本连接内绑定过，
     // 后续 A→B 换代的同代双文档证明必须能为 B 签发，不能被握手时的旧 id 永久锁死。
     let handshakeSessionObserved = false;
+    // 初始证明只由服务端 sync-complete 签发；签发后，换代 replace 帧本身就是全量快照，
+    // 生产端不会再补 sync-complete，须在提交时为新会话续签证明。
+    let initialProofSatisfied = false;
     const observeHandshakeSession = () => {
       if (requestedAcpSessionId && getDocHubSessionId(docHubKey) === requestedAcpSessionId)
         handshakeSessionObserved = true;
@@ -335,9 +309,13 @@ export function useChatPanelRuntime({
         if (disposed || !recovery.isCurrentConnection(connectionEpoch)) return;
         if (docName !== `chat:${rcsSessionKey}` && docName !== `session:${rcsSessionKey}`) return;
         if (replaceDocHubUpdate(docHubKey, docName, generation, data)) {
-          recovery.bindSession(getDocHubSessionId(docHubKey), generation, true);
+          const currentSessionId = getDocHubSessionId(docHubKey);
+          recovery.bindSession(currentSessionId, generation, true);
           // 换代由两文档同代到齐才提交，触发提交的可能是 chat 帧；观察已提交的会话绑定。
           observeHandshakeSession();
+          // 只有本 socket 已通过初始门禁且当前无历史缺口时，替换快照才能为新会话续签证明。
+          if (initialProofSatisfied && recovery.read().historyRecovery === null)
+            setInitialSyncProof({ docHubKey, acpSessionId: currentSessionId, generation });
         }
       },
       getYjsStateVectors: () => getDocHubStateVectors(docHubKey, rcsSessionKey),
@@ -369,6 +347,7 @@ export function useChatPanelRuntime({
           ) &&
           (recovered || recovery.read().historyRecovery === null)
         ) {
+          initialProofSatisfied = true;
           setInitialSyncKey(docHubKey);
           setInitialSyncProof({ docHubKey, acpSessionId: currentSessionId, generation: info.generation });
         }
@@ -402,6 +381,8 @@ export function useChatPanelRuntime({
         if (state === "connecting") {
           resetBaseline();
           setInitialSyncProof(null);
+          // 传输层自动重连复用同一 effect 闭包；初始门禁必须按 socket 重新建立。
+          initialProofSatisfied = false;
           setAutoReconnecting(false);
           // 重试/自动重连开始：历史缺失保持到缺失文档真正重新交付，连接事件不构成恢复证明。
           // 新连接开始即作废旧终止语义：先前「实例已停止」的空态不得跨过一次成功重连留存。
@@ -474,44 +455,15 @@ export function useChatPanelRuntime({
     reconnectAttempt,
   ]);
 
-  const derivedState = useMemo((): ChatPanelDerivedState => {
-    const caps = chatState.capabilities;
-    const ms = chatState.modelState;
-    const mds = chatState.modeState;
-
-    const promptCaps = caps?.promptCapabilities as { image?: boolean } | undefined;
-    const supportsImages = promptCaps?.image === true;
-
-    const modelName = ms
-      ? ms.availableModels.find((m: { modelId: string; name: string }) => m.modelId === ms.currentModelId)?.name
-      : undefined;
-
-    return {
-      supportsImages,
-      modelName,
-      supportsLoadSession: !!(caps?.loadSession || caps?.sessionCapabilities),
-      availableCommands: chatState.availableCommands,
-      availableModes: mds?.availableModes ?? [],
-      currentModeId: mds?.currentModeId ?? null,
-      supportsModeSelection: mds != null && (mds.availableModes?.length ?? 0) > 0,
-      // 待发送队列能力位：peri steer 契约键 `peri.userInputQueue`，缺省（旧 agent）为假——
-      // 未声明的 agent 上队列交互整体不启用，提交维持直发。
-      supportsUserInputQueue: caps?.[PERI_USER_INPUT_QUEUE_CAPABILITY] === true,
-      tokenUsage: chatState.tokenUsage,
-    };
-  }, [
-    chatState.capabilities,
-    chatState.modelState,
-    chatState.modeState,
-    chatState.availableCommands,
-    chatState.tokenUsage,
-  ]);
+  const derivedState = useMemo(() => deriveChatPanelState(chatState), [chatState]);
 
   const currentSessionId = sessionState.acpSessionId ?? null;
-  const timelineProofCurrent = hasCurrentInitialSyncProof(currentSessionId);
-  const timelineSnapshotBound =
-    legacyScopeReady &&
-    (timelineRendererEnabled ? timelineProofCurrent : timelineAccessScope === undefined || timelineProofCurrent);
+  const timelineSnapshotBound = resolveTimelineSnapshotBound({
+    legacyScopeReady,
+    timelineRendererEnabled,
+    timelineAccessScope,
+    proofCurrent: hasCurrentInitialSyncProof(currentSessionId),
+  });
 
   return {
     authState,

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import type { ThreadEntry } from "../chat/types";
 import { projectTimeline } from "../chat/view/internal/timeline-projection";
+import { visibleFragment } from "../chat/view/internal/timeline-visible-text";
 
 const turnId = "fixture-turn";
 const path = "user/notes/Synthetic quarterly review (v2).md";
@@ -257,4 +258,29 @@ test("preserves custom hyphenated tag contents and handles greater-than signs in
     expect(content).toContain('<span title="x > label">inline literal</span>');
     expect(content).toContain('<span title="x > label">fenced literal</span>');
   }
+});
+
+// 路径清理可能改变围栏语法，因此发布前要按最终 Markdown 重新清理 HTML。
+test("strips comments exposed by path rewriting but preserves genuine code literals", () => {
+  const exposed = [
+    "~~~ts",
+    'const value = "<tag>";',
+    "~~~ user/private.ts",
+    "<!-- synthetic hidden comment -->",
+    "~~~",
+    "After the example.",
+  ].join("\n");
+  const result = visibleFragment(exposed);
+  for (const displayed of [result.markdown, result.plain]) {
+    expect(displayed).toContain('const value = "<tag>";');
+    expect(displayed).toContain("After the example.");
+    expect(displayed).not.toContain("synthetic hidden comment");
+  }
+
+  const literal = visibleFragment(
+    ["~~~~ts", 'const value = "<tag>";', "<!-- literal code comment -->", "~~~~", "After the example."].join("\n"),
+  );
+  expect(literal.markdown).toContain('const value = "<tag>";');
+  expect(literal.markdown).toContain("<!-- literal code comment -->");
+  expect(literal.plain).toContain("<!-- literal code comment -->");
 });

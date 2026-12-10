@@ -485,27 +485,14 @@ test("preserves standalone slash prose while removing rooted file paths", () => 
   }
 });
 
-// 路径清理可能改变围栏语法，因此发布前要按最终 Markdown 重新清理 HTML。
-test("strips comments exposed by path rewriting but preserves genuine code literals", () => {
-  const exposed = [
-    "~~~ts",
-    'const value = "<tag>";',
-    "~~~ user/private.ts",
-    "<!-- synthetic hidden comment -->",
-    "~~~",
-    "After the example.",
-  ].join("\n");
-  const result = visibleFragment(exposed);
-  for (const displayed of [result.markdown, result.plain]) {
-    expect(displayed).toContain('const value = "<tag>";');
-    expect(displayed).toContain("After the example.");
-    expect(displayed).not.toContain("synthetic hidden comment");
-  }
-
-  const literal = visibleFragment(
-    ["~~~~ts", 'const value = "<tag>";', "<!-- literal code comment -->", "~~~~", "After the example."].join("\n"),
-  );
-  expect(literal.markdown).toContain('const value = "<tag>";');
-  expect(literal.markdown).toContain("<!-- literal code comment -->");
-  expect(literal.plain).toContain("<!-- literal code comment -->");
+// Markdown 转义与文件根路径同用反斜杠，过滤时不能把转义标记当成路径。
+test("preserves Markdown backslash escapes while still removing rooted paths", () => {
+  const enter = visibleFragment("Press \\[Enter\\] to continue.");
+  expect(enter.markdown).toBe("Press \\[Enter\\] to continue.");
+  expect(enter.plain).toBe("Press \\[Enter\\] to continue.");
+  // plainText 仍按 Markdown 语义折叠强调标记，但不能再吞掉被转义的正文。
+  expect(visibleFragment("Keep \\*literal\\* markers.").markdown).toBe("Keep \\*literal\\* markers.");
+  expect(visibleFragment("Keep \\*literal\\* markers.").plain).toContain("literal");
+  expect(visibleFragment("See C:\\Users\\me\\report.txt").plain).not.toContain("report.txt");
+  expect(visibleFragment("See \\\\server\\share\\report.txt").plain).not.toContain("report.txt");
 });

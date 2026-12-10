@@ -327,7 +327,8 @@ function safeMarkdown(text: string, knownPaths?: ReadonlySet<string>): string {
   const exact = redactKnownInlineFiles(published, knownPaths);
   const rewritten = withoutFileLocators(exact, knownPaths)
     .replace(/\b(?:data|file|blob):(?!(?:[\x60*_~]+)(?=$|[\s.,;:!?，。；：！？、]))[^\s<>]+/gi, "")
-    .replace(/(^|[\s`(["'=])(?:[\\/]{1,2}|[A-Za-z]:[\\/])[^\s`<>\])"']+/gi, "$1")
+    // 单反斜杠与 Markdown 转义（`\[`、`\*`）不可区分，只按盘符、UNC 双反斜杠和 POSIX 斜杠过滤。
+    .replace(/(^|[\s`(["'=])(?:\/{1,2}|[A-Za-z]:[\\/]|\\\\)[^\s`<>\])"']+/gi, "$1")
     .trim();
   const exactAfterRewrite = redactKnownInlineFiles(rewritten, knownPaths).trim();
   return stripPublicationHtml(exactAfterRewrite);
