@@ -306,7 +306,9 @@ export interface ChatBodyRenderProps {
   readonly scrollAnchor: TimelineScrollAnchorHandle;
   readonly onQuote?: (text: string, sessionId?: string) => void;
   readonly onOpenWorkspaceFile?: (envId: string, path: string) => void;
-  /** 回退到原版正文；用于空态或 renderer 故障。 */
+  /** 空态建议提示词回调；与输入岛共用同一条写入通道。 */
+  readonly onApplySuggestedPrompt?: (prompt: string) => void;
+  /** 原版正文内容（空态或消息时间线）；提示词导航与选区动作属于外壳，不在其中。 */
   readonly renderDefault: () => ReactNode;
 }
 

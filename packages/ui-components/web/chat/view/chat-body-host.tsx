@@ -24,6 +24,7 @@ interface ChatBodyHostProps {
   onLoadEarlierHistory: () => void;
   onQuote?: (text: string, sessionId?: string) => void;
   onOpenWorkspaceFile?: (envId: string, path: string) => void;
+  onApplySuggestedPrompt?: (prompt: string) => void;
   hasUserMessages: boolean;
   userEntries: readonly Extract<ThreadEntry, { type: "user_message" }>[];
   historyScopeKey: string;
@@ -45,12 +46,15 @@ export function ChatBodyHost({
   onLoadEarlierHistory,
   onQuote,
   onOpenWorkspaceFile,
+  onApplySuggestedPrompt,
   hasUserMessages,
   userEntries,
   historyScopeKey,
   renderClassicBody,
 }: ChatBodyHostProps) {
   const { scrollRef, contentRef, isAtBottom, scrollToBottom } = useStickToBottomContext();
+  // 失败按 (renderer, scope) 记忆：该 scope 在当前 renderer 下保持原版回退，避免每次重渲染反复抛错；
+  // 更换 renderer 引用才会重试。
   const [failure, setFailure] = useState<{ renderer: ChatBodyRenderer; scope: string } | null>(null);
   const bodyFailed = Boolean(bodyRenderer && failure?.renderer === bodyRenderer && failure.scope === historyScopeKey);
   const scrollAnchor = useMemo<TimelineScrollAnchorHandle>(() => {
@@ -110,6 +114,7 @@ export function ChatBodyHost({
       scrollAnchor,
       onQuote,
       onOpenWorkspaceFile,
+      onApplySuggestedPrompt,
       renderDefault,
     }),
     [
@@ -126,6 +131,7 @@ export function ChatBodyHost({
       scrollAnchor,
       onQuote,
       onOpenWorkspaceFile,
+      onApplySuggestedPrompt,
       renderDefault,
     ],
   );
@@ -142,7 +148,6 @@ export function ChatBodyHost({
         {bodyRenderer && !bodyFailed ? (
           <ChatBodyErrorBoundary
             key={historyScopeKey}
-            renderer={bodyRenderer}
             fallback={<ChatClassicFallback render={renderClassicBody} />}
             onError={() => setFailure({ renderer: bodyRenderer, scope: historyScopeKey })}
           >
@@ -158,8 +163,9 @@ export function ChatBodyHost({
   );
 }
 
+/** 把渲染器当作组件元素渲染：更换 renderer 引用时由 React 重挂载，避免混用不同 hook 顺序。 */
 function ChatBodyRendererCall({ renderer, props }: { renderer: ChatBodyRenderer; props: ChatBodyRenderProps }) {
-  return renderer(props);
+  return React.createElement(renderer, props);
 }
 
 /** 故障回退时再构造原版正文，避免自定义正文路径提前生成元素树。 */
@@ -170,24 +176,16 @@ function ChatClassicFallback({ render }: { render: () => React.ReactNode }) {
 /** 自定义正文的局部故障边界：失败时只回退原版正文，不暴露宿主动作。 */
 class ChatBodyErrorBoundary extends React.Component<
   {
-    renderer: ChatBodyRenderer;
     fallback: React.ReactNode;
     children: React.ReactNode;
     onError: () => void;
   },
-  { failed: boolean; renderer: ChatBodyRenderer }
+  { failed: boolean }
 > {
-  state = { failed: false, renderer: this.props.renderer };
+  state = { failed: false };
 
   static getDerivedStateFromError() {
     return { failed: true };
-  }
-
-  static getDerivedStateFromProps(
-    props: { renderer: ChatBodyRenderer },
-    state: { failed: boolean; renderer: ChatBodyRenderer },
-  ) {
-    return props.renderer === state.renderer ? null : { renderer: props.renderer, failed: false };
   }
 
   componentDidCatch(error: unknown) {

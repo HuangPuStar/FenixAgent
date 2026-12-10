@@ -138,8 +138,36 @@ describe("ChatView 正文替换端口", () => {
     expect(mounts).toBe(2);
   });
 
-  // renderer 同步抛错时只回退原版正文，不把故障扩散到输入和权限面板。
+  // 空态建议回调必须进插槽契约，自绘空态才能复用输入岛同一条写入通道。
+  test("forwards the empty-state suggestion callback", async () => {
+    const applied: string[] = [];
+    const renderer: ChatBodyRenderer = (props) => (
+      <button data-testid="suggest" onClick={() => props.onApplySuggestedPrompt?.("suggested")}>
+        suggest
+      </button>
+    );
+
+    await act(async () =>
+      root.render(
+        <ChatView
+          entries={[]}
+          preWindowed
+          sessionState={SESSION}
+          bodyRenderer={renderer}
+          onApplySuggestedPrompt={(prompt) => applied.push(prompt)}
+        />,
+      ),
+    );
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="suggest"]')?.click());
+    expect(applied).toEqual(["suggested"]);
+  });
+
+  // renderer 同步抛错时回退完整原版正文（含提示词导航），不把故障扩散到输入和权限面板。
   test("falls back to the classic body when the renderer throws", async () => {
+    const entries: ThreadEntry[] = [
+      { type: "user_message", id: "u-1", content: "first prompt" },
+      { type: "user_message", id: "u-2", content: "second prompt" },
+    ];
     const renderer: ChatBodyRenderer = () => {
       throw new Error("fixture failure");
     };
@@ -147,9 +175,11 @@ describe("ChatView 正文替换端口", () => {
     console.error = () => {};
     try {
       await act(async () =>
-        root.render(<ChatView entries={ENTRIES} preWindowed sessionState={SESSION} bodyRenderer={renderer} />),
+        root.render(<ChatView entries={entries} preWindowed sessionState={SESSION} bodyRenderer={renderer} />),
       );
-      expect(host.textContent).toContain("classic hello");
+      expect(host.textContent).toContain("second prompt");
+      expect(host.querySelector(".chat-prompt-rail-anchor")).not.toBeNull();
+      expect(host.querySelector('[data-slot="chat-conversation-content"]')).not.toBeNull();
     } finally {
       console.error = originalError;
     }

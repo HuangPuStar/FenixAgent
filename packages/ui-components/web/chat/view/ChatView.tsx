@@ -254,6 +254,7 @@ export const ChatView = React.memo(
             onLoadEarlierHistory={handleLoadEarlier}
             onQuote={onQuote}
             onOpenWorkspaceFile={onOpenWorkspaceFile}
+            onApplySuggestedPrompt={onApplySuggestedPrompt}
             hasUserMessages={hasUserMessages}
             userEntries={userEntries}
             historyScopeKey={historyScopeKey ?? sessionId ?? ""}
