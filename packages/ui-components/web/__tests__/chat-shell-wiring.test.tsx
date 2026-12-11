@@ -10,7 +10,7 @@ import { type MockChatSession, useMockChatSession } from "../chat/mocks/mock-cha
 import { MOCK_AGENT_ID, MOCK_RCS_SESSION_ID } from "../chat/mocks/mock-fixtures";
 import { ACPMain } from "../chat/shell/ACPMain";
 import { ChatInterface } from "../chat/shell/ChatInterface";
-import type { ChatBodyRenderer } from "../chat/types";
+import type { ChatBodyRenderer, ChatBodyRenderProps } from "../chat/types";
 import en from "../i18n/locales/en/uiComponents.json";
 import { UI_COMPONENTS_NS } from "../i18n/namespace";
 
@@ -70,7 +70,9 @@ let root: Root;
 function ChatHarness({
   subscribeExternal,
   renderBody,
+  historyScopeKey,
 }: {
+  historyScopeKey?: string;
   subscribeExternal?: ComposerExternalSubscribe;
   renderBody?: ChatBodyRenderer;
 }) {
@@ -79,6 +81,7 @@ function ChatHarness({
   return (
     <ChatInterface
       renderBody={renderBody}
+      historyScopeKey={historyScopeKey}
       agentId={MOCK_AGENT_ID}
       rcsSessionId={MOCK_RCS_SESSION_ID}
       sessionState={mock.sessionState}
@@ -183,6 +186,37 @@ describe("Chat 外壳接线", () => {
     const suggestion = firstSuggestion();
     act(() => suggestion.click());
     expect(container.querySelector("textarea")?.value).toBe(suggestion.textContent?.trim());
+  });
+
+  test("旧正文回调在换代后不能修改新会话草稿或追加引用", async () => {
+    const slot = new Map<string, ChatBodyRenderProps>();
+    const renderer: ChatBodyRenderer = (props) => {
+      if (props.historyScopeKey) slot.set(props.historyScopeKey, props);
+      return null;
+    };
+    await act(async () => root.render(<ChatHarness renderBody={renderer} historyScopeKey="A" />));
+    const old = slot.get("A")!;
+    await enterEmptySession();
+    await act(async () => root.render(<ChatHarness renderBody={renderer} historyScopeKey="B" />));
+    const current = slot.get("B")!;
+    act(() => current.onApplySuggestedPrompt?.("B current draft"));
+    act(() => {
+      old.onApplySuggestedPrompt?.("A stale draft");
+      old.onQuote?.("A stale quote");
+    });
+    expect(container.querySelector("textarea")?.value).toBe("B current draft");
+    expect(container.textContent).not.toContain("A stale quote");
+    act(() => current.onQuote?.("B current quote"));
+    expect(container.textContent).toContain("B current quote");
+
+    await act(async () => root.render(<ChatHarness renderBody={renderer} historyScopeKey="A" />));
+    act(() => slot.get("A")?.onApplySuggestedPrompt?.("A fresh draft"));
+    act(() => {
+      old.onApplySuggestedPrompt?.("A stale draft");
+      old.onQuote?.("A stale quote");
+    });
+    expect(container.querySelector("textarea")?.value).toBe("A fresh draft");
+    expect(container.textContent).not.toContain("A stale quote");
   });
 
   // 合并订阅：宿主注入的来源与包内事件共用一条通道，两者都要到达输入岛。

@@ -258,6 +258,32 @@ describe("ChatView 正文替换端口", () => {
   });
 
   // 消息/回合根节点都带锚点：停在长助手回复中间时可用回复根节点恢复位置。
+  test("restores the position at commit even before a scroll event or its animation frame", async () => {
+    const First: ChatBodyRenderer = () => <div data-chat-anchor="shared">old body</div>;
+    let scroller: HTMLElement;
+    const rectAt = (top: number) => new window.DOMRect(0, top - scroller.scrollTop, 1, 100) as DOMRect;
+    const Second: ChatBodyRenderer = () => (
+      <div
+        data-chat-anchor="shared"
+        ref={(node) => {
+          if (node) node.getBoundingClientRect = () => rectAt(1200);
+        }}
+      >
+        new body
+      </div>
+    );
+    await act(async () => root.render(<ChatView entries={ENTRIES} renderBody={First} historyScopeKey="scope" />));
+    const content = host.querySelector<HTMLElement>("[data-slot=chat-conversation-content]")!;
+    scroller = content.parentElement!;
+    const oldAnchor = content.querySelector<HTMLElement>("[data-chat-anchor=shared]")!;
+    Object.defineProperties(scroller, { scrollHeight: { value: 3000 }, clientHeight: { value: 240 } });
+    oldAnchor.getBoundingClientRect = () => rectAt(1000);
+    scroller.scrollTop = 1000;
+    act(() => root.render(<ChatView entries={ENTRIES} renderBody={Second} historyScopeKey="scope" />));
+    expect(content.textContent).toContain("new body");
+    expect(scroller.scrollTop).toBe(1200);
+  });
+
   test("marks message roots as scroll anchors", async () => {
     const entries: ThreadEntry[] = [
       { type: "user_message", id: "u-1", content: "question" },

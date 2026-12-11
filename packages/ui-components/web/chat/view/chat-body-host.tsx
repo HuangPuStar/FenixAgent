@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useStickToBottomContext } from "use-stick-to-bottom";
 import { ConversationContent, ConversationScrollButtons } from "../primitives/conversation";
 import type { SessionStateSnapshot, ThreadEntry } from "../types";
@@ -68,14 +68,16 @@ export function ChatBodyHost({
   userEntries,
   renderDefault,
 }: ChatBodyHostProps) {
-  const { scrollRef, contentRef, isAtBottom, scrollToBottom } = useStickToBottomContext();
+  const { scrollRef, contentRef, isAtBottom, scrollToBottom, stopScroll, state } = useStickToBottomContext();
   // 失败只记忆最近一次失败的 (renderer, renderBodyKey, scope)：命中时保持原版回退，避免每次重渲染
   // 反复抛错；更换 renderer 引用或视图键后重新尝试。
   const [failure, setFailure] = useState<{
     renderer: ChatBodyRenderer;
     renderBodyKey?: string;
     scope: string | null;
+    anchor: TimelineScrollAnchor | null;
   } | null>(null);
+  const switchingAnchor = useRef<TimelineScrollAnchor | null>(null);
   const bodyFailed = Boolean(
     renderBody &&
       failure &&
@@ -101,7 +103,8 @@ export function ChatBodyHost({
       const scroller = scrollRef.current;
       const content = contentRef.current;
       if (!scroller || !content) return null;
-      return captureChatScrollAnchor({ scroller, content, historyScopeKey, atBottom: isAtBottom });
+      // 滚动刚发生时 hook 的状态还可能是上一帧的；贴底由此刻的视口位置确认。
+      return captureChatScrollAnchor({ scroller, content, historyScopeKey, atBottom: state.isNearBottom });
     };
     const restoreAnchor = (anchor: TimelineScrollAnchor | null) => {
       if (!anchor || anchor.historyScopeKey !== historyScopeKey) return;
@@ -114,9 +117,11 @@ export function ChatBodyHost({
           void scrollToBottom("instant");
           break;
         case "offset":
+          stopScroll();
           scroller.scrollTop += target.delta;
           break;
         case "scroll-top":
+          stopScroll();
           scroller.scrollTop = target.top;
           break;
         default:
@@ -131,63 +136,7 @@ export function ChatBodyHost({
       captureAnchor,
       restoreAnchor,
     };
-  }, [contentRef, historyScopeKey, isAtBottom, scrollRef, scrollToBottom]);
-
-  // 最近一次滚动锚点由滚动监听维护：render 阶段不读 DOM、不写 Ref，
-  // 避免并发渲染被丢弃时污染锚点状态；被动监听按帧节流，开销限定在滚动期间。
-  const lastAnchorRef = useRef<TimelineScrollAnchor | null>(null);
-  useEffect(() => {
-    const scroller = scrollRef.current;
-    if (!scroller) return;
-    let frame = 0;
-    const capture = () => {
-      frame = 0;
-      const content = contentRef.current;
-      if (!content) return;
-      lastAnchorRef.current = captureChatScrollAnchor({
-        scroller,
-        content,
-        historyScopeKey,
-        atBottom: isAtBottom,
-      });
-    };
-    const schedule = () => {
-      if (frame !== 0) return;
-      frame = window.requestAnimationFrame(capture);
-    };
-    capture();
-    scroller.addEventListener("scroll", schedule, { passive: true });
-    return () => {
-      if (frame !== 0) window.cancelAnimationFrame(frame);
-      scroller.removeEventListener("scroll", schedule);
-    };
-  }, [contentRef, historyScopeKey, isAtBottom, scrollRef]);
-
-  // 切换视图（renderer 引用、renderBodyKey 或自定义/默认正文切换）提交后恢复最近锚点；
-  // 会话换代不跨 scope 恢复。renderer 与 key 分别比较：相同 key 不能掩盖 renderer 替换。
-  const previousBodyStateRef = useRef<{
-    renderer: ChatBodyRenderer | null;
-    renderBodyKey?: string;
-    customActive: boolean;
-    scope: string | null;
-  } | null>(null);
-  useLayoutEffect(() => {
-    const previous = previousBodyStateRef.current;
-    previousBodyStateRef.current = {
-      renderer: renderBody ?? null,
-      renderBodyKey,
-      customActive,
-      scope: historyScopeKey,
-    };
-    if (!previous || previous.scope !== historyScopeKey) return;
-    const bodyChanged =
-      previous.renderer !== (renderBody ?? null) ||
-      previous.renderBodyKey !== renderBodyKey ||
-      previous.customActive !== customActive;
-    if (!bodyChanged) return;
-    const anchor = lastAnchorRef.current;
-    if (anchor) scrollAnchor.restoreAnchor(anchor);
-  }, [customActive, historyScopeKey, renderBody, renderBodyKey, scrollAnchor]);
+  }, [contentRef, historyScopeKey, isAtBottom, scrollRef, scrollToBottom, state, stopScroll]);
 
   const renderProps = useMemo<ChatBodyRenderProps>(
     () => ({
@@ -237,7 +186,15 @@ export function ChatBodyHost({
   );
 
   return (
-    <>
+    <ChatBodyScrollTransition
+      renderer={renderBody}
+      viewKey={renderBodyKey}
+      customActive={customActive}
+      scope={historyScopeKey}
+      scrollAnchor={scrollAnchor}
+      fallbackAnchor={bodyFailed ? (failure?.anchor ?? null) : null}
+      switchingAnchor={switchingAnchor}
+    >
       {!customActive && <PromptJumpRail entries={userEntries} />}
       <ConversationContent
         // 源 `.chat-conversation-content` 的声明；`sm:` 级重复是为了压过 `ConversationContent`
@@ -256,7 +213,15 @@ export function ChatBodyHost({
             historyScopeKey={historyScopeKey}
             // 边界先渲染一帧原版正文承接故障，随后宿主 setFailure 接管并重挂载同一原版正文；视觉不闪。
             fallback={<ChatClassicFallback render={renderDefault} />}
-            onError={() => setFailure({ renderer: renderBody, renderBodyKey, scope: historyScopeKey })}
+            scrollAnchor={scrollAnchor}
+            onError={(anchor) =>
+              setFailure({
+                renderer: renderBody,
+                renderBodyKey,
+                scope: historyScopeKey,
+                anchor: anchor ?? switchingAnchor.current,
+              })
+            }
           >
             <CustomBodyHost renderBody={renderBody} props={renderProps} />
           </ChatBodyErrorBoundary>
@@ -266,8 +231,42 @@ export function ChatBodyHost({
         <ConversationScrollButtons hasUserMessages={hasUserMessages} />
       </ConversationContent>
       {!customActive && <ChatSelectionAction contextScope={sessionId} onQuote={onQuote} />}
-    </>
+    </ChatBodyScrollTransition>
   );
+}
+
+interface ChatBodyScrollTransitionProps {
+  renderer?: ChatBodyRenderer;
+  viewKey?: string;
+  customActive: boolean;
+  scope: string | null;
+  scrollAnchor: TimelineScrollAnchorHandle;
+  fallbackAnchor: TimelineScrollAnchor | null;
+  switchingAnchor: React.RefObject<TimelineScrollAnchor | null>;
+  children: React.ReactNode;
+}
+
+/** 在旧正文 DOM 被替换前读位置，不依赖滚动事件，也不在 React 渲染阶段读 DOM。 */
+class ChatBodyScrollTransition extends React.Component<ChatBodyScrollTransitionProps> {
+  getSnapshotBeforeUpdate(previous: ChatBodyScrollTransitionProps): TimelineScrollAnchor | null {
+    const { renderer, viewKey, customActive, scope } = this.props;
+    if (previous.scope !== scope) return null;
+    if (previous.renderer === renderer && previous.viewKey === viewKey && previous.customActive === customActive) {
+      return null;
+    }
+    const anchor = this.props.fallbackAnchor ?? previous.scrollAnchor.captureAnchor();
+    this.props.switchingAnchor.current = anchor;
+    return anchor;
+  }
+
+  componentDidUpdate(_previous: ChatBodyScrollTransitionProps, _state: unknown, anchor: TimelineScrollAnchor | null) {
+    this.props.switchingAnchor.current = null;
+    if (anchor) this.props.scrollAnchor.restoreAnchor(anchor);
+  }
+
+  render() {
+    return this.props.children;
+  }
 }
 
 /** 把渲染器当作组件元素渲染：更换 renderer 引用时由 React 重挂载，避免混用不同 hook 顺序。 */
@@ -286,7 +285,8 @@ class ChatBodyErrorBoundary extends React.Component<
     historyScopeKey: string | null;
     fallback: React.ReactNode;
     children: React.ReactNode;
-    onError: () => void;
+    scrollAnchor: TimelineScrollAnchorHandle;
+    onError: (anchor: TimelineScrollAnchor | null) => void;
   },
   { failed: boolean }
 > {
@@ -296,11 +296,27 @@ class ChatBodyErrorBoundary extends React.Component<
     return { failed: true };
   }
 
+  private failureAnchor: TimelineScrollAnchor | null = null;
+
+  getSnapshotBeforeUpdate(previous: Readonly<typeof this.props>, previousState: Readonly<typeof this.state>) {
+    // 内部状态抛错时，外层正文宿主尚未更新，必须在本边界移除原 DOM 前取锚点。
+    return !previousState.failed && this.state.failed ? previous.scrollAnchor.captureAnchor() : null;
+  }
+
+  componentDidUpdate(
+    _previous: Readonly<typeof this.props>,
+    _previousState: Readonly<typeof this.state>,
+    anchor: TimelineScrollAnchor | null,
+  ) {
+    this.failureAnchor = anchor;
+  }
+
   componentDidCatch() {
     // 只记录非敏感诊断码与换代键；React 19 默认仍会把被边界捕获的错误输出到控制台，
     // 其 message 可能包含渲染入参片段，这里不重复输出原始错误。
     console.error("chat_body_renderer_error", { historyScopeKey: this.props.historyScopeKey });
-    this.props.onError();
+    this.props.onError(this.failureAnchor);
+    this.failureAnchor = null;
   }
 
   render() {

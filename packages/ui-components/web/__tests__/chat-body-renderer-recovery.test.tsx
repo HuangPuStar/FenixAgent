@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { initializeHappyDomWindow } from "@fenix/ui-components/testing";
 import { Window } from "happy-dom";
 import { createInstance } from "i18next";
-import { act } from "react";
+import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { initReactI18next } from "react-i18next/initReactI18next";
 import type { ChatBodyRenderer, SessionStateSnapshot, ThreadEntry } from "../chat/types";
@@ -114,6 +114,39 @@ describe("ChatView 正文替换端口故障恢复", () => {
         root.render(<ChatView entries={ENTRIES} preWindowed sessionState={SESSION} renderBody={working} />),
       );
       expect(host.querySelector('[data-testid="recovered-body"]')).not.toBeNull();
+    } finally {
+      console.error = originalError;
+    }
+  });
+
+  test("keeps the original anchor when a mounted renderer fails internally", async () => {
+    let fail: () => void = () => {};
+    let scroller: HTMLElement;
+    const rectAt = (top: number) => new window.DOMRect(0, top - scroller.scrollTop, 1, 100) as DOMRect;
+    const renderer: ChatBodyRenderer = () => {
+      const [broken, setBroken] = useState(false);
+      fail = () => setBroken(true);
+      if (broken) throw new Error("internal renderer failure");
+      return <div data-chat-anchor="u-1">custom body</div>;
+    };
+    const originalError = console.error;
+    console.error = () => {};
+    try {
+      await act(async () => root.render(<ChatView entries={ENTRIES} renderBody={renderer} historyScopeKey="scope" />));
+      const content = host.querySelector<HTMLElement>("[data-slot=chat-conversation-content]")!;
+      scroller = content.parentElement!;
+      Object.defineProperties(scroller, { scrollHeight: { value: 3000 }, clientHeight: { value: 240 } });
+      content.querySelector<HTMLElement>("[data-chat-anchor=u-1]")!.getBoundingClientRect = () => rectAt(1000);
+      scroller.scrollTop = 1000;
+      const query = content.querySelector.bind(content);
+      content.querySelector = (selector: string) => {
+        const node = query<HTMLElement>(selector);
+        if (node?.textContent?.includes("classic hello")) node.getBoundingClientRect = () => rectAt(1100);
+        return node;
+      };
+      await act(async () => fail());
+      expect(content.textContent).toContain("classic hello");
+      expect(scroller.scrollTop).toBe(1100);
     } finally {
       console.error = originalError;
     }

@@ -1,6 +1,6 @@
 import "./ChatView.css";
 
-import React, { useCallback, useMemo } from "react";
+import React, { useCallback, useInsertionEffect, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { UI_COMPONENTS_NS } from "../../i18n/namespace";
 import { Conversation } from "../primitives/conversation";
@@ -139,6 +139,29 @@ export const ChatView = React.memo(
         ),
       [visibleEntries],
     );
+    // 用已提交的换代身份撤销旧回调，避免 A→B→A 时第一次 A 的回调复活。
+    const draftScope = useMemo(() => ({ key: historyScopeKey, active: false }), [historyScopeKey]);
+    useInsertionEffect(() => {
+      draftScope.active = true;
+      return () => {
+        draftScope.active = false;
+      };
+    }, [draftScope]);
+    const draftActions = useMemo(
+      () => ({
+        quote: onQuote
+          ? (text: string, id?: string) => {
+              if (draftScope.active) onQuote(text, id);
+            }
+          : undefined,
+        suggest: onApplySuggestedPrompt
+          ? (prompt: string) => {
+              if (draftScope.active) onApplySuggestedPrompt(prompt);
+            }
+          : undefined,
+      }),
+      [draftScope, onQuote, onApplySuggestedPrompt],
+    );
     // 原版正文 props 对象保持引用稳定，renderDefault 只创建元素、不执行 Hooks。
     const defaultBodyProps = useMemo<DefaultChatBodyProps>(
       () => ({
@@ -148,7 +171,7 @@ export const ChatView = React.memo(
         emptyDescription: finalEmptyDescription,
         agentName,
         emptyLogoSrc,
-        onApplySuggestedPrompt,
+        onApplySuggestedPrompt: draftActions.suggest,
         hasEarlierHistory: showEarlier,
         earlierMessageCount: earlierCount,
         historyLoading,
@@ -157,7 +180,7 @@ export const ChatView = React.memo(
         sessionId,
         envId,
         cardEmitter,
-        onQuote,
+        onQuote: draftActions.quote,
         onOpenWorkspaceFile,
       }),
       [
@@ -167,7 +190,7 @@ export const ChatView = React.memo(
         finalEmptyDescription,
         agentName,
         emptyLogoSrc,
-        onApplySuggestedPrompt,
+        draftActions,
         showEarlier,
         earlierCount,
         historyLoading,
@@ -176,7 +199,6 @@ export const ChatView = React.memo(
         sessionId,
         envId,
         cardEmitter,
-        onQuote,
         onOpenWorkspaceFile,
       ],
     );
@@ -208,8 +230,8 @@ export const ChatView = React.memo(
             earlierMessageCount={earlierCount}
             historyLoading={historyLoading}
             onLoadEarlierHistory={handleLoadEarlier}
-            onQuote={onQuote}
-            onApplySuggestedPrompt={onApplySuggestedPrompt}
+            onQuote={draftActions.quote}
+            onApplySuggestedPrompt={draftActions.suggest}
             onOpenWorkspaceFile={onOpenWorkspaceFile}
             onSubmitText={guardedSubmitText}
             hasUserMessages={hasUserMessages}
