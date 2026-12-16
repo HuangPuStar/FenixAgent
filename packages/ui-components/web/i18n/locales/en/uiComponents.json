@@ -1,5 +1,7 @@
 {
   "agentTree": {
+    "pin": "Pin {{name}}",
+    "unpin": "Unpin {{name}}",
     "sectionTitle": "Agents",
     "noAgents": "No agents yet",
     "createAgent": "New Agent",

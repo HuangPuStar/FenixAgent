@@ -154,7 +154,7 @@ i18n（`initReactI18next` 单例）与主题（`@fenix/ui-components/lib/theme`�
 - **组织身份只有两种合法读法**：资源包只能用 `useOrgSession()`（契约投影的 4 个字段）；`useOrg()`（身份包富上下文）仅限宿主 shell 与身份包自身。
 - **禁止绕过上下文读取组织身份**（`localStorage.getItem("active_org_id")`），也禁止自行拼 `?active_org_id=`——这类写法会制造「UI 显示 A、请求操作 B」的 split-brain。
 - **唯一例外是拿不到上下文的三处非 React 执行点**（身份包的 fetch 拦截器、两条实时通道的 URL 拼装：`agent-runtime/web/yjs/yjs-ws.ts` 与宿主 `api/file-events.ts`），统一经 `@fenix/web-runtime/lib/active-org` 的 `readActiveOrgId()` 取值。该模块是**全仓唯一读该键的地方**；代价是读到「最近一次本地写入」，HTTP 域模块与组件**不得**调用它（移除条件见 §3.6）。
-- **请求头注入由身份域持有**：`OrgContext.tsx` 通过 `installFetchInterceptor()` monkey-patch `window.fetch`，现场注入 `X-Active-Org-Id`；域模块**不得**自己读组织 id 拼 URL 或头。
+- **请求头注入由身份域持有**：`OrgContext.tsx` 通过 `installFetchInterceptor()` monkey-patch `window.fetch`，通过 `@fenix/web-runtime/contexts/org-session` 的 `orgSessionHeaders()` 补齐 `X-Active-Org-Id`。智能体侧栏的列表与置顶请求使用同一函数绑定 `useOrgSession()` 提供的当前组织，避免其他标签页切换组织导致偏好错写。域模块不得自行拼接组织头或 URL 参数。
 - **切换组织的唯一入口**是身份包 `OrgContext.tsx` 的 `switchOrg`（宿主 `AgentSidebar` 只是调用方）：快照当前值 → 乐观更新 state → 写 `localStorage` → `await orgApi.setActive()` → `navigate({ to: "/agent/home", replace: true })`；失败回滚 `localStorage` 与 state 并 `toast.error`。
 
 ### 3.4 数据获取

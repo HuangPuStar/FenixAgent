@@ -20,8 +20,8 @@ import {
 /**
  * Agent 配置聚合的 schema 唯一真相来源（任务 1.7 B7）。
  *
- * 覆盖受控资源主表 `agent_config`、它下面的三张关联表（`agent_config_skill` / `agent_config_mcp` /
- * `agent_config_site_app`）与 Agent Sites 代理表 `agent_site_app`。五张表的迁移链历史 DDL 原样保留，
+ * 覆盖受控资源主表 `agent_config`、个人偏好、三张绑定表（`agent_config_skill` / `agent_config_mcp` /
+ * `agent_config_site_app`）与 Agent Sites 代理表 `agent_site_app`。既有表的迁移链历史 DDL 原样保留，
  * 只搬定义位置：表名、列名、默认值、索引名都不得顺手改动，否则 `bun run db:generate` 会产出非空迁移
  * （由 `bun run check:schema-ddl-drift` 门禁强制）。
  *
@@ -71,6 +71,31 @@ export const agentConfig = pgTable(
   (table) => ({
     orgNameIdx: uniqueIndex("idx_agent_config_org_name").on(table.organizationId, table.name),
     orgVisibilityIdx: index("idx_agent_config_org_visibility").on(table.organizationId, table.visibility),
+  }),
+);
+
+/** 共享智能体的偏好归访问者当前组织，独立于配置归属和实例生命周期。 */
+export const agentConfigUserPreference = pgTable(
+  "agent_config_user_preference",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: text("organization_id").notNull(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    agentConfigId: uuid("agent_config_id")
+      .notNull()
+      .references(() => agentConfig.id, { onDelete: "cascade" }),
+    pinnedAt: timestamp("pinned_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    subjectIdx: uniqueIndex("idx_agent_config_user_preference_subject").on(
+      table.organizationId,
+      table.userId,
+      table.agentConfigId,
+    ),
   }),
 );
 

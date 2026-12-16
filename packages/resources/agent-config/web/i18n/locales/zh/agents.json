@@ -325,6 +325,7 @@
   "restartTitle": "重启智能体实例",
   "restartDescription": "选择需要重启的实例。配置更改需要重启才能生效。",
   "selectAll": "全选",
+  "pinFailed": "无法更新置顶状态",
   "restartFailed": "重启失败: {{message}}",
   "stopSuccess": "实例已停止",
   "stopInstanceFailed": "停止实例失败: {{message}}",

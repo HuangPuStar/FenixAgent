@@ -1,5 +1,7 @@
 {
   "agentTree": {
+    "pin": "置顶 {{name}}",
+    "unpin": "取消置顶 {{name}}",
     "sectionTitle": "智能体",
     "noAgents": "暂无智能体",
     "createAgent": "新建智能体",

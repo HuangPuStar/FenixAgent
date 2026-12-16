@@ -48,3 +48,16 @@ export function useOrgSession(): OrgSession {
   }
   return ctx;
 }
+
+/** 需要绑定页面组织的关联请求共用同一组请求头和取消信号。 */
+export interface OrgRequestOptions {
+  readonly headers: Headers;
+  readonly signal: AbortSignal;
+}
+
+/** 默认由身份拦截器补齐组织头。页面绑定的请求可先传入会话快照，避免其他标签页切换组织后错写。 */
+export function orgSessionHeaders(organizationId: string, source?: HeadersInit): Headers {
+  const headers = new Headers(source);
+  if (!headers.has("X-Active-Org-Id")) headers.set("X-Active-Org-Id", organizationId);
+  return headers;
+}

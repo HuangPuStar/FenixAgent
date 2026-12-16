@@ -47,7 +47,7 @@ export interface AgentConfigReadInput {
   readonly offset?: number;
 }
 
-export interface AgentConfigService {
+export interface AgentConfigService extends Pick<AgentConfigRepository, "listPins" | "pin" | "unpin"> {
   list(input: AgentConfigReadInput): Promise<{ items: readonly ScopedAgentConfigRow[]; total: number }>;
   findById(input: { access: ResourceQueryConstraint; resourceId: string }): Promise<ScopedAgentConfigRow | undefined>;
   findByName(input: {
@@ -95,6 +95,10 @@ export interface AgentConfigService {
 
 export function createAgentConfigService(repository: AgentConfigRepository): AgentConfigService {
   return {
+    listPins: repository.listPins,
+    pin: repository.pin,
+    unpin: repository.unpin,
+
     async list(input) {
       const page = await repository.listReadable({
         access: input.access,

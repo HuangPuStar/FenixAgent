@@ -142,6 +142,27 @@ export const SetDefaultAgentRequestSchema = z
   })
   .describe("设置默认 Agent 请求体。");
 
+const pinnedAt = z.iso.datetime().describe("当前用户在当前组织置顶此智能体的 UTC 时间。");
+
+/** 控制台保留授权视图的扩展字段，置顶状态必须显式给出。 */
+export const WebAgentListResponseSchema = WebOkSchema(
+  z.object({
+    default_agent: z.string().nullable(),
+    agents: z.array(z.looseObject({ pinnedAt: pinnedAt.nullable() })),
+  }),
+);
+
+/** 置顶请求的主体只由认证上下文提供。 */
+export const AgentPinRequest = {
+  params: z.object({ id: z.uuid().describe("Agent 数据库资源 ID。") }),
+  query: z.strictObject({}),
+  headers: z.looseObject({}),
+  body: undefined,
+};
+
+export const PinAgentResponseSchema = WebOkSchema(z.object({ pinnedAt }));
+export const UnpinAgentResponseSchema = WebOkSchema(z.object({ pinnedAt: z.null() }));
+
 export const AgentTemplatesResponseSchema = WebOkSchema(
   z.object({
     templates: z.array(AgentTemplateSchema).describe("可用 Agent 模板列表。"),

@@ -457,6 +457,8 @@ test("真实 profile 装配后各包的路由进入对应槽", async () => {
     "GET /config/agents/:id",
     "PATCH /config/agents/:id",
     "DELETE /config/agents/:id",
+    "PUT /config/agents/:id/pin",
+    "DELETE /config/agents/:id/pin",
     "POST /config/agents/:id/restart",
     // model-management
     "GET /config/models",
