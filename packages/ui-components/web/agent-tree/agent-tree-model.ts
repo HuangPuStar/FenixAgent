@@ -28,6 +28,9 @@ export interface AgentTreeAgentItem {
   accessBadgeKey: string;
   /** 只读资源：配置按钮显示「查看」而不是「配置」（图标由齿轮换成眼睛）。 */
   readOnly: boolean;
+  /** 个人偏好与资源编辑权限独立。 */
+  pinned: boolean;
+  pinPending: boolean;
   /** 是否展示删除按钮（不可写与内置 agent 由领域侧判掉）。 */
   deletable: boolean;
   /** 远程执行节点标记（卡片右下角）。 */
@@ -56,6 +59,8 @@ export interface AgentTreeProps {
   /** 正在重启 / 停止的实例：对应按钮转圈并禁用。 */
   pendingInstance?: AgentTreePendingInstance | null;
   onCreateAgent?: () => void;
+  /** 一次只改变一个智能体的个人偏好。 */
+  onSetPinned: (agentId: string, pinned: boolean) => void;
   /** 进入 agent（点卡片）：落默认实例还是最近实例由领域侧决定。 */
   onEnterAgent: (agentId: string) => void;
   /** 进入指定实例（点实例行）。 */

@@ -13,7 +13,7 @@
  *
  * i18n 走本包命名空间（`agentTree.*`）；访问角标的 `resource.*` 文案也取自本包字典。
  */
-import { Bot, ChevronDown, ChevronRight, Eye, Plus, RotateCw, Settings, Square, Trash2 } from "lucide-react";
+import { Bot, ChevronDown, ChevronRight, Eye, Pin, Plus, RotateCw, Settings, Square, Trash2 } from "lucide-react";
 import { memo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { StatusBadge, type StatusTone } from "../config/StatusBadge";
@@ -35,23 +35,16 @@ import "./agent-tree.css";
  */
 const AGENT_ITEM_TITLE_CLASS = "text-13 font-semibold text-white/94 truncate min-w-0";
 
-/**
- * agent 卡片悬浮操作栏的图标按钮刻度（展开 / 重启 / 配置三个按钮同名同级）。
- *
- * 三个按钮此后各写一遍同一串类名，调其中一处（比如把 `w-6` 改成 `w-7`）会让另外两个静默停在旧刻度上。
- * 配置按钮永不进入禁用态，仍带上 `disabled:opacity-50`——该变体只在 `:disabled` 命中时生效，写成同一份
- * 刻度比让它少一条更像「另一类按钮」。删除按钮是红色调的危险动作，单列一处刻度。
- *
- * 按钮本身的 24×24 与 6px 圆角自视图诞生（4027fd0d）起就是刻度类，宿主样式表从未给过它们 px 原值，
- * 故按本批判据留在 `className`；按钮**里的图标** 15×15 有原值（`.agent-sidebar-icon-btn svg` /
- * `.agent-sidebar-actions button svg`），落在 `size-3.75` 上（`--spacing` = 4px，3.75 档即 15px）。
- */
+/** 五个操作只占卡片右半边，保留中央点击进入智能体的区域。 */
 const AGENT_ACTION_BUTTON_CLASS =
-  "flex items-center justify-center w-6 h-6 border-none rounded-md bg-white/10 text-white/62 cursor-pointer hover:bg-white/18 hover:text-white transition-colors disabled:opacity-50";
+  "flex items-center justify-center w-5 h-6 border-none rounded-md bg-white/10 text-white/62 cursor-pointer hover:bg-white/18 hover:text-white transition-colors disabled:opacity-50";
 
-/** 删除按钮：同一刻度，危险动作用红色反馈（hover 才上色，静止时不与其它三个按钮抢注意力）。 */
+const REVEAL_ACTIONS_CLASS =
+  "opacity-0 group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto";
+
+/** 删除按钮只在悬停时用红色提示风险。 */
 const AGENT_DELETE_BUTTON_CLASS =
-  "flex items-center justify-center w-6 h-6 border-none rounded-md bg-white/10 text-white/62 cursor-pointer hover:bg-red-500/20 hover:text-red-300 transition-colors disabled:opacity-50";
+  "flex items-center justify-center w-5 h-6 border-none rounded-md bg-white/10 text-white/62 cursor-pointer hover:bg-red-500/20 hover:text-red-300 transition-colors disabled:opacity-50";
 
 /**
  * 实例行悬浮操作栏的图标按钮刻度（重启 / 停止两处同名同级）。
@@ -96,6 +89,7 @@ export const AgentTree = memo(function AgentTree({
   enteringAgentId = null,
   pendingInstance = null,
   onCreateAgent,
+  onSetPinned,
   onEnterAgent,
   onEnterInstance,
   onSpawnInstance,
@@ -162,7 +156,7 @@ export const AgentTree = memo(function AgentTree({
         const isEntering = enteringAgentId === agent.id;
         const runningInstances = getRunningInstances(instances);
         const isAgentSelected =
-          agent.environmentId === selectedEnvironmentId ||
+          (selectedEnvironmentId != null && agent.environmentId === selectedEnvironmentId) ||
           instances.some((inst) => inst.instanceUid === selectedInstanceId);
         // agent 级别的重启中状态：该 agent 下有实例正在重启
         const isRestarting =
@@ -172,115 +166,139 @@ export const AgentTree = memo(function AgentTree({
         const slashIdx = agent.displayName.indexOf("/");
         const agentLabel = slashIdx >= 0 ? agent.displayName.slice(slashIdx + 1) : agent.displayName;
         const agentKey = slashIdx >= 0 ? agent.displayName.slice(0, slashIdx) : "";
+        const pinLabel = agent.pinned
+          ? t("agentTree.unpin", { name: agent.displayName })
+          : t("agentTree.pin", { name: agent.displayName });
         const showAccessBadge = agent.accessBadgeKey !== HIDDEN_ACCESS_BADGE_KEY;
 
         return (
-          <div key={agent.id} className="mx-2 mb-2 group relative last:mb-0">
-            {/* 卡片主体 */}
-            <button
-              type="button"
-              disabled={isEntering}
-              onClick={() => onEnterAgent(agent.id)}
-              className={[
-                "agent-tree-card relative flex items-center justify-between gap-2.5 w-full min-h-10",
-                "px-3 py-2.25 text-left text-13 font-[inherit]",
-                "border border-white/10 rounded-md bg-white/8 text-white/94",
-                "cursor-pointer transition-all duration-150",
-                "hover:border-[var(--agent-tree-accent-soft)] hover:bg-white/13",
-                "disabled:opacity-60 disabled:cursor-not-allowed",
-                isAgentSelected ? AGENT_CARD_SELECTED_CLASS : "",
-              ].join(" ")}
-            >
-              {/* 一行左右布局：左侧显示名（过长截断，title 兜底），右侧标识键 / 远程标记 */}
-              <div className="flex items-center gap-1.5 min-w-0">
-                <div className={AGENT_ITEM_TITLE_CLASS} title={agentLabel}>
-                  {agentLabel}
+          <div key={agent.id} className="mx-2 mb-2 last:mb-0">
+            <div className="group relative">
+              {/* 卡片主体 */}
+              <button
+                type="button"
+                disabled={isEntering}
+                aria-current={isAgentSelected || undefined}
+                onClick={() => onEnterAgent(agent.id)}
+                className={[
+                  "agent-tree-card relative flex items-center justify-between gap-2.5 w-full min-h-10",
+                  "px-3 py-2.25 text-left text-13 font-[inherit]",
+                  "border border-white/10 rounded-md bg-white/8 text-white/94",
+                  "cursor-pointer transition-colors duration-150",
+                  agent.pinned || agent.pinPending ? "pr-9" : "pointer-coarse:pr-9",
+                  agent.deletable
+                    ? "group-hover:pr-31 group-focus-within:pr-31"
+                    : "group-hover:pr-26 group-focus-within:pr-26",
+                  "hover:border-[var(--agent-tree-accent-soft)] hover:bg-white/13",
+                  "disabled:opacity-60 disabled:cursor-not-allowed",
+                  isAgentSelected ? AGENT_CARD_SELECTED_CLASS : "",
+                ].join(" ")}
+              >
+                {/* 一行左右布局：左侧显示名（过长截断，title 兜底），右侧标识键 / 远程标记 */}
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <div className={AGENT_ITEM_TITLE_CLASS} title={agentLabel}>
+                    {agentLabel}
+                  </div>
+                  {/* 仅公有 / 外部显示标签；色调语义见 `ACCESS_BADGE_TONES` */}
+                  {showAccessBadge && (
+                    <StatusBadge
+                      className="group-hover:hidden group-focus-within:hidden"
+                      status={agent.accessBadgeKey}
+                      label={t(agent.accessBadgeKey)}
+                      toneMap={ACCESS_BADGE_TONES}
+                    />
+                  )}
                 </div>
-                {/* 仅公有 / 外部显示标签；色调语义见 `ACCESS_BADGE_TONES` */}
-                {showAccessBadge && (
-                  <StatusBadge
-                    status={agent.accessBadgeKey}
-                    label={t(agent.accessBadgeKey)}
-                    toneMap={ACCESS_BADGE_TONES}
-                  />
+                {/* 操作栏显示时副信息退出布局，给截断后的名称留出空间。 */}
+                {(agentKey || agent.remote) && (
+                  <div className="flex items-center gap-1.5 min-w-0 text-3xs text-white/58 group-hover:invisible group-hover:absolute group-focus-within:hidden">
+                    {agentKey && (
+                      <span className="font-mono truncate max-w-20" title={agentKey}>
+                        {agentKey}
+                      </span>
+                    )}
+                    {agent.remote && (
+                      <>
+                        <span className="w-1.5 h-1.5 rounded-full bg-blue-400 shrink-0" />
+                        <span className="shrink-0">{t("agentTree.remoteNode")}</span>
+                      </>
+                    )}
+                  </div>
                 )}
-              </div>
-              {/* 副信息：标识键 + 远程标记。字号 10px 走 px 档令牌 `text-3xs`（`text-xs` 是 12px，不是
-                  这一档）。`shrink-0` 让名称先让位；键自身再压一个上限，避免长组织名把同一行里的名称
-                  挤到只剩几个字。
-                  悬浮操作栏是 `absolute right-1.5`，不预留空间——它出现就压在同一行右端，而副信息恒在
-                  右端（`justify-between`），因此两者必须互斥。用 `group-hover:invisible` 让副信息在操作栏
-                  出现时让位：`visibility` 不参与布局计算（`display` 会让行内抖动），且它同时把内容移出
-                  无障碍树——`opacity-0` 会让读屏继续播报已经看不见的字。操作栏自身用 `opacity` 显示，
-                  `opacity` 不影响可聚焦性，键盘仍可 Tab 进四个按钮，故不给副信息加 `group-focus-within`：
-                  那会连「Tab 到卡片本身」也把副信息抹掉。 */}
-              {(agentKey || agent.remote) && (
-                <div className="flex items-center gap-1.5 shrink-0 text-3xs text-white/58 group-hover:invisible">
-                  {agentKey && (
-                    <span className="font-mono truncate max-w-20" title={agentKey}>
-                      {agentKey}
-                    </span>
-                  )}
-                  {agent.remote && (
-                    <>
-                      <span className="w-1.5 h-1.5 rounded-full bg-blue-400 shrink-0" />
-                      <span className="shrink-0">{t("agentTree.remoteNode")}</span>
-                    </>
-                  )}
-                </div>
-              )}
-            </button>
+              </button>
 
-            {/* 悬浮操作栏（四个图标各 15×15，走 `size-3.75`） */}
-            <div className="absolute top-1.5 right-1.5 flex gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
-              <button
-                type="button"
-                className={AGENT_ACTION_BUTTON_CLASS}
-                onClick={() =>
-                  setExpandedAgents((prev) => ({
-                    ...prev,
-                    [agent.id]: !prev[agent.id],
-                  }))
-                }
-                title={collapsed ? t("agentTree.expandInstances") : t("agentTree.collapseInstances")}
-              >
-                {collapsed ? (
-                  <ChevronRight className="size-3.75" strokeWidth={1.8} />
-                ) : (
-                  <ChevronDown className="size-3.75" strokeWidth={1.8} />
-                )}
-              </button>
-              <button
-                type="button"
-                className={AGENT_ACTION_BUTTON_CLASS}
-                disabled={isRestarting}
-                onClick={() => onRestartAgent(agent.id)}
-                title={t("agentTree.restartAgent")}
-              >
-                <RotateCw className={`size-3.75 ${isRestarting ? "animate-spin" : ""}`} strokeWidth={1.8} />
-              </button>
-              <button
-                type="button"
-                className={AGENT_ACTION_BUTTON_CLASS}
-                onClick={() => onConfigureAgent?.(agent.id)}
-                title={agent.readOnly ? t("agentTree.viewAgentConfig") : t("agentTree.agentConfig")}
-              >
-                {agent.readOnly ? (
-                  <Eye className="size-3.75" strokeWidth={1.8} />
-                ) : (
-                  <Settings className="size-3.75" strokeWidth={1.8} />
-                )}
-              </button>
-              {agent.deletable && (
+              <div className="absolute top-1.5 right-1.5 left-1/2 ml-px flex justify-end gap-px pointer-events-none">
+                <div className={`flex min-w-0 gap-px ${REVEAL_ACTIONS_CLASS}`}>
+                  <button
+                    type="button"
+                    className={AGENT_ACTION_BUTTON_CLASS}
+                    onClick={() =>
+                      setExpandedAgents((prev) => ({
+                        ...prev,
+                        [agent.id]: !prev[agent.id],
+                      }))
+                    }
+                    title={collapsed ? t("agentTree.expandInstances") : t("agentTree.collapseInstances")}
+                  >
+                    {collapsed ? (
+                      <ChevronRight className="size-3.75" strokeWidth={1.8} />
+                    ) : (
+                      <ChevronDown className="size-3.75" strokeWidth={1.8} />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    className={AGENT_ACTION_BUTTON_CLASS}
+                    disabled={isRestarting}
+                    onClick={() => onRestartAgent(agent.id)}
+                    title={t("agentTree.restartAgent")}
+                  >
+                    <RotateCw className={`size-3.75 ${isRestarting ? "animate-spin" : ""}`} strokeWidth={1.8} />
+                  </button>
+                  <button
+                    type="button"
+                    className={AGENT_ACTION_BUTTON_CLASS}
+                    onClick={() => onConfigureAgent?.(agent.id)}
+                    title={agent.readOnly ? t("agentTree.viewAgentConfig") : t("agentTree.agentConfig")}
+                  >
+                    {agent.readOnly ? (
+                      <Eye className="size-3.75" strokeWidth={1.8} />
+                    ) : (
+                      <Settings className="size-3.75" strokeWidth={1.8} />
+                    )}
+                  </button>
+                  {agent.deletable && (
+                    <button
+                      type="button"
+                      className={AGENT_DELETE_BUTTON_CLASS}
+                      onClick={() => onDeleteAgent?.(agent.id)}
+                      title={t("agentTree.deleteAgent")}
+                    >
+                      <Trash2 className="size-3.75" strokeWidth={1.8} />
+                    </button>
+                  )}
+                </div>
                 <button
                   type="button"
-                  className={AGENT_DELETE_BUTTON_CLASS}
-                  onClick={() => onDeleteAgent?.(agent.id)}
-                  title={t("agentTree.deleteAgent")}
+                  title={pinLabel}
+                  aria-label={pinLabel}
+                  aria-pressed={agent.pinned}
+                  aria-busy={agent.pinPending}
+                  disabled={agent.pinPending}
+                  className={[
+                    AGENT_ACTION_BUTTON_CLASS,
+                    "aria-pressed:text-white focus-visible:ring-2 focus-visible:ring-white pointer-coarse:opacity-100 pointer-coarse:pointer-events-auto",
+                    agent.pinned || agent.pinPending ? "pointer-events-auto" : REVEAL_ACTIONS_CLASS,
+                  ].join(" ")}
+                  onClick={() => onSetPinned(agent.id, !agent.pinned)}
                 >
-                  <Trash2 className="size-3.75" strokeWidth={1.8} />
+                  {agent.pinPending ? (
+                    <Spinner size="xs" className="text-current" />
+                  ) : (
+                    <Pin className="size-3.75" fill={agent.pinned ? "currentColor" : "none"} strokeWidth={1.8} />
+                  )}
                 </button>
-              )}
+              </div>
             </div>
 
             {/* 展开的实例列表 */}
@@ -295,6 +313,7 @@ export const AgentTree = memo(function AgentTree({
                   return (
                     <div
                       key={inst.instanceUid}
+                      aria-current={isInstSelected || undefined}
                       className={[
                         // 字号 13px 走 px 档令牌 `text-13`：实例行的原值就是 13px（早期 `text-[13px]`），
                         // `text-xs` 是 12px，不是同一档。

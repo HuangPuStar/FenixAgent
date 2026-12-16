@@ -1,4 +1,4 @@
-import { agentConfig } from "@fenix/agent-config/db";
+import { agentConfig, agentConfigUserPreference as preference } from "@fenix/agent-config/db";
 import {
   deleteEnvironmentsByAgentConfig,
   listEnvironmentIdsByAgentConfig,
@@ -10,8 +10,8 @@ import type {
   ResourceQueryConstraint,
   ScopedRow,
 } from "@fenix/platform-sdk";
-import { ConflictError } from "@fenix/platform-sdk";
-import { and, asc, desc, eq, type SQL } from "drizzle-orm";
+import { ConflictError, NotFoundError } from "@fenix/platform-sdk";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, type SQL, sql } from "drizzle-orm";
 import type { PgColumn, PgTable } from "drizzle-orm/pg-core";
 import { AGENT_CONFIG_RESOURCE_TYPE, agentConfigResource } from "../access/agent-config-resource";
 import { type AgentConfigDatabase, getAgentConfigDatabase } from "../db";
@@ -20,7 +20,7 @@ import { type AgentConfigDatabase, getAgentConfigDatabase } from "../db";
  * AgentConfig **资源行**的持久化访问层。
  *
  * 与同目录的 `agent-config.ts`（按 ID 批量取展示名一类的旁路只读查询）职责不同：这里只处理资源主表
- * 本身的受控读写，是 `route → Facade → Domain Service → Repository` 里的最内层。
+ * 本身的受控读写及用户偏好，是 `route → Facade → Domain Service → Repository` 里的最内层。
  *
  * 受控读取（列表 / 详情 / 按名 / 按资源键）一律经 {@link AuthorizedResourceQuery} 端口：本包只交出
  * 主表、归属列与业务条件，授权谓词、排序与分页由平台实现编译进同一条 SQL。仓储因此不持有任何组织、
@@ -82,7 +82,30 @@ export interface AgentConfigCreateResult {
   readonly created: boolean;
 }
 
+interface PinSubject {
+  readonly organizationId: string;
+  readonly userId: string;
+}
+
+interface PinTarget extends PinSubject {
+  readonly agentConfigId: string;
+}
+
+function matchesSubject(subject: PinSubject) {
+  return and(eq(preference.organizationId, subject.organizationId), eq(preference.userId, subject.userId));
+}
+
+function matchesTarget(target: PinTarget) {
+  return and(matchesSubject(target), eq(preference.agentConfigId, target.agentConfigId));
+}
+
 export interface AgentConfigRepository {
+  /** 仅取当前主体有权看到的智能体的非空置顶时间。 */
+  listPins(input: PinSubject & { readonly agentConfigIds: readonly string[] }): Promise<ReadonlyMap<string, Date>>;
+  /** 幂等置顶，返回生效的时间。 */
+  pin(input: PinTarget): Promise<Date>;
+  /** 仅在状态改变时更新偏好行，未置顶时无副作用。 */
+  unpin(input: PinTarget): Promise<void>;
   listReadable(input: AgentConfigReadInput): Promise<ResourcePage<ScopedAgentConfigRow>>;
   findReadableById(input: {
     resourceId: string;
@@ -149,12 +172,12 @@ export interface AgentConfigRepository {
 /** 主表归属列的唯一定义来自资源注册，仓储不再重复声明列名。 */
 const storage = agentConfigResource.storage;
 
-/** Drizzle 会把 PG 错误包在 cause 中；只转换本资源的组织内名称唯一约束。 */
-function isAgentNameConflict(error: unknown): boolean {
+/** Drizzle 会把 PG 错误包在 cause 中，仅转换明确识别的约束。 */
+function isConstraintViolation(error: unknown, code: string, constraint: string): boolean {
   if (typeof error !== "object" || error === null) return false;
   const candidate = error as { code?: unknown; constraint?: unknown; cause?: unknown };
-  if (candidate.code === "23505" && candidate.constraint === "idx_agent_config_org_name") return true;
-  return isAgentNameConflict(candidate.cause);
+  if (candidate.code === code && candidate.constraint === constraint) return true;
+  return isConstraintViolation(candidate.cause, code, constraint);
 }
 
 export function createAgentConfigRepository(
@@ -182,6 +205,63 @@ export function createAgentConfigRepository(
   }
 
   return {
+    async listPins(input) {
+      const pins = new Map<string, Date>();
+      if (input.agentConfigIds.length === 0) return pins;
+      const rows = await getAgentConfigDatabase()
+        .select({ agentConfigId: preference.agentConfigId, pinnedAt: preference.pinnedAt })
+        .from(preference)
+        .where(
+          and(
+            matchesSubject(input),
+            inArray(preference.agentConfigId, input.agentConfigIds),
+            isNotNull(preference.pinnedAt),
+          ),
+        );
+      for (const row of rows) {
+        if (row.pinnedAt !== null) pins.set(row.agentConfigId, row.pinnedAt);
+      }
+      return pins;
+    },
+
+    async pin(input) {
+      try {
+        return await getAgentConfigDatabase().transaction(async (tx) => {
+          const now = sql`now()`;
+          const [changed] = await tx
+            .insert(preference)
+            .values({ ...input, pinnedAt: now })
+            .onConflictDoUpdate({
+              target: [preference.organizationId, preference.userId, preference.agentConfigId],
+              set: { pinnedAt: now, updatedAt: now },
+              setWhere: isNull(preference.pinnedAt),
+            })
+            .returning({ pinnedAt: preference.pinnedAt });
+          if (changed?.pinnedAt) return changed.pinnedAt;
+
+          // 冲突但无需更新时 RETURNING 为空，事务内仍持有行锁，回读不会被并发取消穿插。
+          const [existing] = await tx
+            .select({ pinnedAt: preference.pinnedAt })
+            .from(preference)
+            .where(matchesTarget(input));
+          if (!existing?.pinnedAt) throw new Error("已置顶的偏好缺少置顶时间");
+          return existing.pinnedAt;
+        });
+      } catch (error) {
+        if (isConstraintViolation(error, "23503", "agent_config_user_preference_agent_config_id_agent_config_id_fk")) {
+          throw new NotFoundError(`Agent '${input.agentConfigId}' not found`);
+        }
+        throw error;
+      }
+    },
+
+    async unpin(input) {
+      await getAgentConfigDatabase()
+        .update(preference)
+        .set({ pinnedAt: null, updatedAt: sql`now()` })
+        .where(and(matchesTarget(input), isNotNull(preference.pinnedAt)));
+    },
+
     async listReadable(input) {
       const page = await query.list({
         ...target(input),
@@ -268,7 +348,7 @@ export function createAgentConfigRepository(
           .returning({ id: agentConfig.id });
         return rows.length > 0;
       } catch (error) {
-        if (input.data.name !== undefined && isAgentNameConflict(error)) {
+        if (input.data.name !== undefined && isConstraintViolation(error, "23505", "idx_agent_config_org_name")) {
           throw new ConflictError("Agent name already exists in this organization");
         }
         throw error;

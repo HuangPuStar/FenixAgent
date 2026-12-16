@@ -1,5 +1,6 @@
 import {
   type ActorContext,
+  AppError,
   type AuthorizedResource,
   AuthorizedResourceFacade,
   type AuthorizedResourceFacadeOptions,
@@ -33,6 +34,14 @@ import { isBuiltInAgent, isValidAgentName } from "../services/config/agent-confi
 
 /** 带当前主体有效动作的资源行；`access.actions` 是 `/web` 视图与 `/api` 视图的共同来源。 */
 export type AuthorizedAgentConfig = AuthorizedResource<ScopedAgentConfigRow>;
+
+/** 控制台列表在授权结果上附加当前访问者的个人偏好。 */
+export type AgentConfigWithPin = AuthorizedAgentConfig & { readonly pinnedAt: string | null };
+
+function pinSubject(actor: ActorContext) {
+  if (!actor.activeOrganizationId) throw new AppError("请求缺少组织上下文", "UNAUTHORIZED", 401);
+  return { organizationId: actor.activeOrganizationId, userId: actor.userId };
+}
 
 /** 创建输入；`publicReadable` 在创建期即写入 `visibility`（成员无权创建，因此没有放权风险）。 */
 export interface AgentConfigCreateInput {
@@ -68,6 +77,12 @@ export interface AgentConfigFacadeApi {
     actor: ActorContext,
     options?: { limit?: number; offset?: number },
   ): Promise<{ items: AuthorizedAgentConfig[]; total: number }>;
+  /** 仅控制台需要置顶时间，外部 API 仍走 list。 */
+  listWithPins(actor: ActorContext): Promise<AgentConfigWithPin[]>;
+  /** 用户只需读取权限即可更新自己的置顶状态。 */
+  pinById(actor: ActorContext, resourceId: string): Promise<string>;
+  /** 清除当前用户的置顶时间，保留偏好。 */
+  unpinById(actor: ActorContext, resourceId: string): Promise<void>;
   get(actor: ActorContext, nameOrKey: string): Promise<AuthorizedAgentConfig | undefined>;
   getById(actor: ActorContext, resourceId: string): Promise<AuthorizedAgentConfig | undefined>;
   /**
@@ -128,6 +143,33 @@ export class AgentConfigFacade extends AuthorizedResourceFacade implements Agent
     const access = await this.listConstraint(actor, "read");
     const { items, total } = await this.service.list({ access, order: AGENT_CONFIG_LIST_ORDER, ...options });
     return { items: await this.withAccessMany(actor, items), total };
+  }
+
+  /** 先授权再批量查偏好，保留列表顺序且不因共享配置改变偏好归属。 */
+  async listWithPins(actor: ActorContext): Promise<AgentConfigWithPin[]> {
+    const subject = pinSubject(actor);
+    const { items } = await this.list(actor);
+    if (items.length === 0) return [];
+    const pins = await this.service.listPins({ ...subject, agentConfigIds: items.map(({ id }) => id) });
+    return items.map((item) => ({ ...item, pinnedAt: pins.get(item.id)?.toISOString() ?? null }));
+  }
+
+  /** 操作的是个人偏好，无需配置编辑权限或已创建的实例。 */
+  private async visiblePinTarget(actor: ActorContext, resourceId: string) {
+    const subject = pinSubject(actor);
+    const row = await this.requireVisibleById(actor, resourceId);
+    return { ...subject, agentConfigId: row.id };
+  }
+
+  /** 返回数据库实际生效的置顶时间，重试时不改变排序。 */
+  async pinById(actor: ActorContext, resourceId: string): Promise<string> {
+    const target = await this.visiblePinTarget(actor, resourceId);
+    return (await this.service.pin(target)).toISOString();
+  }
+
+  /** 取消置顶与置顶共用读取权限。 */
+  async unpinById(actor: ActorContext, resourceId: string): Promise<void> {
+    await this.service.unpin(await this.visiblePinTarget(actor, resourceId));
   }
 
   /**

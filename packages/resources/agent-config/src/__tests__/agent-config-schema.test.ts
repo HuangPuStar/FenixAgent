@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 /**
- * 本包聚合根五张表的**列存在性**契约。
+ * 本包聚合根各表的**列存在性**契约。
  *
  * 为什么需要它：`agent_config.machine_id` 这条断言原先在 machine 包的 `registry-schema.test.ts`（该包当时
  * 直接读这张表）；§1.7 B7 把表迁给本包后，那一处按「资源包不该断言别包表结构」删除——按 B1 对
@@ -37,6 +37,22 @@ describe("agent_config 聚合根表列契约", () => {
     ]) {
       expect(columns).toContain(col);
     }
+  });
+
+  // 同一用户在同一组织下只能为一个智能体保留一行偏好，用户或智能体删除时自动清理。
+  test("个人偏好按组织、用户和智能体唯一，允许单独取消置顶", async () => {
+    const { agentConfigUserPreference } = await import("@fenix/agent-config/db");
+    const { getTableConfig } = await import("drizzle-orm/pg-core");
+    const { indexes, foreignKeys } = getTableConfig(agentConfigUserPreference);
+    expect(
+      indexes
+        .filter(({ config }) => config.unique)
+        .map(({ config }) => config.columns.map((column) => ("name" in column ? column.name : undefined))),
+    ).toContainEqual(["organization_id", "user_id", "agent_config_id"]);
+    expect(
+      foreignKeys.filter((key) => key.onDelete === "cascade").map((key) => key.reference().columns[0]?.name),
+    ).toEqual(expect.arrayContaining(["user_id", "agent_config_id"]));
+    expect(agentConfigUserPreference.pinnedAt.notNull).toBe(false);
   });
 
   // 三张关联表：`agentConfigId` 是指向聚合根的外键，另一列指向各自的资源表，两列缺一即绑定关系断裂。
