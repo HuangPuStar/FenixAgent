@@ -6,6 +6,7 @@ import { act, useLayoutEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { initReactI18next } from "react-i18next/initReactI18next";
 import { useMockChatSession } from "../chat/mocks/mock-chat-store";
+import { useOpenUIAction } from "../chat/openui/action-context";
 import { ChatInterface } from "../chat/shell/ChatInterface";
 import type { ChatBodyRenderer, ChatBodyRenderProps } from "../chat/types";
 import en from "../i18n/locales/en/uiComponents.json";
@@ -38,9 +39,13 @@ let body: ChatBodyRenderProps;
 let receipt: ReturnType<typeof Promise.withResolvers<string | null>>;
 let previous: ReturnType<typeof Promise.withResolvers<void>>;
 const sent: string[] = [];
+const payloads: string[][] = [];
+const contexts: string[] = [];
 const notices: string[] = [];
 const copy = en.chat.components.chatInterface;
-const renderer: ChatBodyRenderer = (props) => {
+let openUI: ReturnType<typeof useOpenUIAction>;
+const renderer: ChatBodyRenderer = function Renderer(props) {
+  openUI = useOpenUIAction();
   body = props;
   return null;
 };
@@ -52,10 +57,11 @@ interface Frame {
   settle?: boolean;
   restore?: boolean;
   initializing?: boolean;
+  classic?: boolean;
 }
 
 /** 在权限切换的提交阶段结束前一次发送，覆盖旧重试回调可能先于被动清理运行的窗口。 */
-function Harness({ id = "", readonly, scope = "original", settle, restore, initializing }: Frame) {
+function Harness({ id = "", readonly, scope = "original", settle, restore, initializing, classic }: Frame) {
   const mock = useMockChatSession();
   useLayoutEffect(() => {
     if (settle) previous.resolve();
@@ -66,19 +72,24 @@ function Harness({ id = "", readonly, scope = "original", settle, restore, initi
       {...mock}
       rcsSessionId={scope}
       readonly={readonly}
-      renderBody={renderer}
+      renderBody={classic ? undefined : renderer}
       chatState={{ ...mock.chatState, activeSessionId: id, permissions: [] }}
-      sessionState={{
-        ...mock.sessionState,
-        acpSessionId: id,
-        sessionStatus: initializing ? "initializing" : "ready",
-        structuredMessages: [],
-        pendingQuestions: new Map(),
-      }}
+      sessionState={
+        classic
+          ? undefined
+          : {
+              ...mock.sessionState,
+              acpSessionId: id,
+              sessionStatus: initializing ? "initializing" : "ready",
+              structuredMessages: [],
+              pendingQuestions: new Map(),
+            }
+      }
       scenePrompt="private scene"
-      flushContext={() => "private context"}
+      flushContext={() => contexts.shift() ?? null}
       onCreateSession={() => receipt.promise}
       onSendPrompt={async (blocks) => {
+        payloads.push(blocks.map((block) => (block.type === "text" ? (block.text ?? "") : block.type)));
         const last = blocks.at(-1);
         sent.push(`${scope}/${id}/${last?.type === "text" ? last.text : ""}`);
         if (id === "A") await previous.promise;
@@ -111,6 +122,7 @@ function button(label: string) {
 
 beforeEach(() => {
   jest.useFakeTimers();
+  contexts.push("private context");
   receipt = Promise.withResolvers<string | null>();
   previous = Promise.withResolvers<void>();
   host = document.createElement("div");
@@ -123,6 +135,8 @@ afterEach(() => {
   host.remove();
   jest.useRealTimers();
   sent.length = 0;
+  payloads.length = 0;
+  contexts.length = 0;
   notices.length = 0;
 });
 
@@ -214,4 +228,140 @@ test("丢弃时只移除当前提示对应的草稿", async () => {
   expect(host.querySelector("textarea")?.value).toBe("second");
   expect(host.textContent).not.toContain(copy.restoreDraft);
   expect(sent).toEqual([]);
+});
+
+function sendComposer() {
+  act(() => {
+    const box = host.querySelector("textarea")!;
+    box.focus();
+    box.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Enter", bubbles: true }) as unknown as KeyboardEvent);
+  });
+}
+
+// 会话在 10 秒内已就绪，上一条直发慢不能导致普通输入丢失或在途换会话时误发。
+test.each(["B", "C"])("普通输入等慢直发落定后仅向首次就绪的会话补发，当前为 %s", async (id) => {
+  show({ id: "A" });
+  act(() => {
+    void body.onSubmitText?.("previous");
+  });
+  show();
+  act(() => body.onApplySuggestedPrompt?.("normal"));
+  sendComposer();
+  show({ id: "B" });
+  act(() => jest.advanceTimersByTime(11_000));
+  show({ id });
+  await act(async () => previous.resolve());
+  if (id === "C") expect(sent).toEqual(["original/A/previous"]);
+  show({ id: "B" });
+  show({ id: "B" });
+  expect(sent).toEqual(["original/A/previous", "original/B/normal"]);
+  expect(notices).toEqual([]);
+});
+
+// 超时不能解除回执归属；已取回后再离开，正文也不能跟随复用的输入框进入其他会话。
+test("已确认的草稿只在目标 ACP 会话取回和重提", async () => {
+  start();
+  await act(async () => receipt.resolve("B"));
+  act(() => jest.advanceTimersByTime(20_000));
+  expect(button(copy.restoreDraft).disabled).toBe(true);
+  show({ id: "C" });
+  expect(host.textContent).not.toContain(copy.restoreDraft);
+  show({ id: "B" });
+  act(() => button(copy.restoreDraft).click());
+  expect(host.querySelector("textarea")?.value).toBe("first");
+  show({ id: "C" });
+  expect(host.querySelector("textarea")?.value).toBe("");
+  sendComposer();
+  expect(sent).toEqual([]);
+  show({ id: "B" });
+  act(() => button(copy.restoreDraft).click());
+  sendComposer();
+  expect(sent).toEqual(["original/B/first"]);
+  expect(payloads).toEqual([["private context", "private scene", "first"]]);
+});
+
+// 另一会话的恢复项不应挡住当前会话可取回的内容。
+test("多条超时草稿按会话筛选，逐条恢复对应上下文", async () => {
+  start();
+  await act(async () => receipt.resolve("B"));
+  act(() => jest.advanceTimersByTime(20_000));
+  receipt = Promise.withResolvers<string | null>();
+  contexts.push("next context");
+  act(() => {
+    void body.onSubmitText?.("second");
+  });
+  await act(async () => receipt.resolve("C"));
+  act(() => jest.advanceTimersByTime(20_000));
+  for (const id of ["C", "B"]) {
+    show({ id });
+    act(() => button(copy.restoreDraft).click());
+    await act(async () => sendComposer());
+  }
+  expect(payloads).toEqual([
+    ["next context", "second"],
+    ["private context", "private scene", "first"],
+  ]);
+});
+
+// 重试再次失败时仍保留隐藏块，期间其他提交不能取走它们，也不能把它们暴露在输入框。
+test("取回后重复创建失败，直到输入框重提才注入一次隐藏上下文", async () => {
+  start();
+  await act(async () => receipt.resolve(null));
+  expect(contexts).toEqual([]);
+  act(() => button(copy.restoreDraft).click());
+  await act(async () => sendComposer());
+  act(() => button(copy.restoreDraft).click());
+  show({ id: "B" });
+  await act(async () => body.onSubmitText?.("unrelated"));
+  expect(host.querySelector("textarea")?.value).toBe("first");
+  contexts.push("fresh context");
+  await act(async () => sendComposer());
+  await act(async () => body.onSubmitText?.("after"));
+  expect(payloads).toEqual([["unrelated"], ["fresh context", "private context", "private scene", "first"], ["after"]]);
+});
+
+// 用户主动丢弃后，后续输入不得携带该草稿消耗的私有上下文。
+test("丢弃草稿同时释放已保留的隐藏块", async () => {
+  start();
+  await act(async () => receipt.resolve(null));
+  act(() => button(copy.discardDraft).click());
+  show({ id: "B" });
+  act(() => body.onApplySuggestedPrompt?.("new"));
+  sendComposer();
+  expect(payloads).toEqual([["new"]]);
+});
+
+// 建议提示词替换正文时，要退回原草稿，不能让替换内容继承私有数据。
+test("外部替换输入不会消费取回草稿的隐藏上下文", async () => {
+  start();
+  await act(async () => receipt.resolve(null));
+  show({ id: "B" });
+  act(() => button(copy.restoreDraft).click());
+  act(() => body.onApplySuggestedPrompt?.("another"));
+  await act(async () => sendComposer());
+  act(() => button(copy.restoreDraft).click());
+  sendComposer();
+  expect(payloads).toEqual([["another"], ["private context", "private scene", "first"]]);
+});
+
+// 已就绪的 OpenUI 动作不能占住下一次懒创建的机会，原版宿主也允许仅提供活跃会话。
+test("慢直发期间两次懒创建的消息分别等自己的目标就绪", async () => {
+  show({ id: "A" });
+  act(() => {
+    void body.onSubmitText?.("previous");
+  });
+  show();
+  act(() => openUI?.send({ type: "continue_conversation", params: {}, humanFriendlyMessage: "openui" }));
+  show({ id: "B" });
+  show();
+  act(() => body.onApplySuggestedPrompt?.("normal"));
+  sendComposer();
+  show({ id: "C", classic: true });
+  act(() => jest.advanceTimersByTime(11_000));
+  await act(async () => previous.resolve());
+  expect(sent).toEqual(["original/A/previous", "original/C/normal"]);
+  show({ id: "B", readonly: true });
+  expect(sent).toHaveLength(2);
+  show({ id: "B" });
+  expect(sent).toEqual(["original/A/previous", "original/C/normal", "original/B/openui"]);
 });

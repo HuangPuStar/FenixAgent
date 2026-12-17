@@ -1,6 +1,6 @@
 import "./ChatView.css";
 
-import React, { useCallback, useInsertionEffect, useMemo } from "react";
+import React, { useCallback, useEffect, useInsertionEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { UI_COMPONENTS_NS } from "../../i18n/namespace";
 import { Conversation } from "../primitives/conversation";
@@ -9,7 +9,7 @@ import { SubAgentToolCallGroupContext } from "../timeline/sub-agent-tool-call-co
 import { ToolCallGroup } from "../timeline/ToolCallGroup";
 import type { SessionStateSnapshot, ThreadEntry, ToolCallEntry } from "../types";
 import { ChatBodyHost } from "./chat-body-host";
-import type { ChatBodyRenderer } from "./chat-body-slot";
+import type { ChatBodyRenderer, TimelineScrollAnchor } from "./chat-body-slot";
 import { useChatRenderWindow } from "./chat-render-window";
 import { DefaultChatBody, type DefaultChatBodyProps } from "./default-chat-body";
 import type { CardEmitter } from "./internal/card-emitter";
@@ -133,12 +133,21 @@ export const ChatView = React.memo(
         ),
       [visibleEntries],
     );
-    // 用已提交的换代身份撤销旧回调，避免 A→B→A 时第一次 A 的回调复活。
-    const actionScope = useMemo(
-      () => ({ key: effectiveHistoryScopeKey, active: false, submit: undefined as ChatViewProps["onSubmitText"] }),
-      [effectiveHistoryScopeKey],
+    // 回退原版也会卸载正文。每次挂载都分配独立身份，切回相同视图时旧操作不能复活。
+    const body = useMemo(
+      () => ({ scope: effectiveHistoryScopeKey, renderBody, renderBodyKey }),
+      [effectiveHistoryScopeKey, renderBody, renderBodyKey],
     );
-    const enabledSubmit = renderBody && !readonly && sessionReady ? onSubmitText : undefined;
+    const [failure, setFailure] = useState<{ body: typeof body; anchor: TimelineScrollAnchor | null } | null>(null);
+    const failed = failure?.body === body;
+    useEffect(() => {
+      setFailure((current) => (current?.body === body ? current : null));
+    }, [body]);
+    const actionScope = useMemo(
+      () => ({ body, failed, active: false, submit: undefined as ChatViewProps["onSubmitText"] }),
+      [body, failed],
+    );
+    const enabledSubmit = renderBody && !failed && !readonly && sessionReady ? onSubmitText : undefined;
     // 同代异步操作沿用作用域，提交入口变化时先撤销旧绑定，待本次提交生效后再启用。
     const binding = useMemo(
       () => ({
@@ -168,6 +177,11 @@ export const ChatView = React.memo(
     }, [actionScope, hiddenCount, loadEarlier, onLoadEarlierHistory]);
     const draftActions = useMemo(
       () => ({
+        openFile: onOpenWorkspaceFile
+          ? (id: string, path: string) => {
+              if (actionScope.active) onOpenWorkspaceFile(id, path);
+            }
+          : undefined,
         quote: onQuote
           ? (text: string, id?: string) => {
               if (actionScope.active) onQuote(text, id);
@@ -179,7 +193,7 @@ export const ChatView = React.memo(
             }
           : undefined,
       }),
-      [actionScope, onQuote, onApplySuggestedPrompt],
+      [actionScope, onQuote, onApplySuggestedPrompt, onOpenWorkspaceFile],
     );
     // 原版正文 props 对象保持引用稳定，renderDefault 只创建元素、不执行 Hooks。
     const defaultBodyProps = useMemo<DefaultChatBodyProps>(
@@ -200,7 +214,7 @@ export const ChatView = React.memo(
         envId,
         cardEmitter,
         onQuote: draftActions.quote,
-        onOpenWorkspaceFile,
+        onOpenWorkspaceFile: draftActions.openFile,
       }),
       [
         visibleEntries,
@@ -218,7 +232,6 @@ export const ChatView = React.memo(
         sessionId,
         envId,
         cardEmitter,
-        onOpenWorkspaceFile,
       ],
     );
     const renderDefault = useCallback(() => <DefaultChatBody {...defaultBodyProps} />, [defaultBodyProps]);
@@ -228,7 +241,9 @@ export const ChatView = React.memo(
       <SubAgentToolCallGroupContext.Provider value={renderSubAgentToolGroup}>
         <Conversation className="min-h-0 flex-1">
           <ChatBodyHost
-            renderBody={renderBody}
+            renderBody={failed ? undefined : renderBody}
+            fallbackAnchor={failed ? failure.anchor : null}
+            onFailure={(anchor) => setFailure({ body, anchor })}
             renderBodyKey={renderBodyKey}
             entries={visibleEntries}
             sessionState={sessionState ?? null}
@@ -248,7 +263,7 @@ export const ChatView = React.memo(
             onLoadEarlierHistory={handleLoadEarlier}
             onQuote={draftActions.quote}
             onApplySuggestedPrompt={draftActions.suggest}
-            onOpenWorkspaceFile={onOpenWorkspaceFile}
+            onOpenWorkspaceFile={draftActions.openFile}
             onSubmitText={onSubmitText ? submitText : undefined}
             hasUserMessages={hasUserMessages}
             userEntries={userEntries}

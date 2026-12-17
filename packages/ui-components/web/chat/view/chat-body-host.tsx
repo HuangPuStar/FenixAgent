@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useMemo, useRef } from "react";
 import { useStickToBottomContext } from "use-stick-to-bottom";
 import { ConversationContent, ConversationScrollButtons } from "../primitives/conversation";
 import type { SessionStateSnapshot, ThreadEntry } from "../types";
@@ -13,6 +13,8 @@ import { captureChatScrollAnchor, resolveChatScrollRestore } from "./chat-scroll
 
 interface ChatBodyHostProps {
   renderBody?: ChatBodyRenderer;
+  fallbackAnchor: TimelineScrollAnchor | null;
+  onFailure: (anchor: TimelineScrollAnchor | null) => void;
   renderBodyKey?: string;
   entries: readonly ThreadEntry[];
   sessionState: SessionStateSnapshot | null;
@@ -47,6 +49,8 @@ interface ChatBodyHostProps {
  */
 export function ChatBodyHost({
   renderBody,
+  fallbackAnchor,
+  onFailure,
   renderBodyKey,
   entries,
   sessionState,
@@ -73,34 +77,8 @@ export function ChatBodyHost({
   renderDefault,
 }: ChatBodyHostProps) {
   const { scrollRef, contentRef, isAtBottom, scrollToBottom, stopScroll, state } = useStickToBottomContext();
-  // 失败只记忆最近一次失败的 (renderer, renderBodyKey, scope)：命中时保持原版回退，避免每次重渲染
-  // 反复抛错；更换 renderer 引用或视图键后重新尝试。
-  const [failure, setFailure] = useState<{
-    renderer: ChatBodyRenderer;
-    renderBodyKey?: string;
-    scope: string | null;
-    anchor: TimelineScrollAnchor | null;
-  } | null>(null);
   const switchingAnchor = useRef<TimelineScrollAnchor | null>(null);
-  const bodyFailed = Boolean(
-    renderBody &&
-      failure &&
-      failure.renderer === renderBody &&
-      failure.renderBodyKey === renderBodyKey &&
-      failure.scope === historyScopeKey,
-  );
-  const customActive = Boolean(renderBody && !bodyFailed);
-
-  // 切到其他渲染器、原版正文或换代后清除旧故障记录，确保切回原渲染器时可以重新尝试。
-  // 用函数式更新读取最新 failure：同一提交内新渲染器也抛错时，不能把它的记录当成旧记录清掉。
-  useEffect(() => {
-    setFailure((current) => {
-      if (!current) return current;
-      const stale =
-        current.renderer !== renderBody || current.renderBodyKey !== renderBodyKey || current.scope !== historyScopeKey;
-      return stale ? null : current;
-    });
-  }, [historyScopeKey, renderBody, renderBodyKey]);
+  const customActive = Boolean(renderBody);
 
   const scrollAnchor = useMemo<TimelineScrollAnchorHandle>(() => {
     const captureAnchor = (): TimelineScrollAnchor | null => {
@@ -199,7 +177,7 @@ export function ChatBodyHost({
       scope={historyScopeKey}
       revokeBinding={revokeBinding}
       scrollAnchor={scrollAnchor}
-      fallbackAnchor={bodyFailed ? (failure?.anchor ?? null) : null}
+      fallbackAnchor={fallbackAnchor}
       switchingAnchor={switchingAnchor}
     >
       {!customActive && <PromptJumpRail entries={userEntries} />}
@@ -214,21 +192,15 @@ export function ChatBodyHost({
         }
         data-slot="chat-conversation-content"
       >
-        {renderBody && customActive ? (
+        {renderBody ? (
           <ChatBodyErrorBoundary
             key={JSON.stringify([historyScopeKey, renderBodyKey])}
             historyScopeKey={historyScopeKey}
             // 边界先渲染一帧原版正文承接故障，随后宿主 setFailure 接管并重挂载同一原版正文；视觉不闪。
             fallback={<ChatClassicFallback render={renderDefault} />}
             scrollAnchor={scrollAnchor}
-            onError={(anchor) =>
-              setFailure({
-                renderer: renderBody,
-                renderBodyKey,
-                scope: historyScopeKey,
-                anchor: anchor ?? switchingAnchor.current,
-              })
-            }
+            revokeBinding={revokeBinding}
+            onError={(anchor) => onFailure(anchor ?? switchingAnchor.current)}
           >
             <CustomBodyHost renderBody={renderBody} props={renderProps} />
           </ChatBodyErrorBoundary>
@@ -298,6 +270,7 @@ class ChatBodyErrorBoundary extends React.Component<
     fallback: React.ReactNode;
     children: React.ReactNode;
     scrollAnchor: TimelineScrollAnchorHandle;
+    revokeBinding: () => void;
     onError: (anchor: TimelineScrollAnchor | null) => void;
   },
   { failed: boolean }
@@ -312,7 +285,10 @@ class ChatBodyErrorBoundary extends React.Component<
 
   getSnapshotBeforeUpdate(previous: Readonly<typeof this.props>, previousState: Readonly<typeof this.state>) {
     // 内部状态抛错时，外层正文宿主尚未更新，必须在本边界移除原 DOM 前取锚点。
-    return !previousState.failed && this.state.failed ? previous.scrollAnchor.captureAnchor() : null;
+    if (previousState.failed || !this.state.failed) return null;
+    const anchor = previous.scrollAnchor.captureAnchor();
+    previous.revokeBinding();
+    return anchor;
   }
 
   componentDidUpdate(

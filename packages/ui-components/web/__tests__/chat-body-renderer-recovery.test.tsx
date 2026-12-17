@@ -129,6 +129,56 @@ describe("ChatView 正文替换端口故障恢复", () => {
     }
   });
 
+  // 同一会话内替换正文后，旧异步动作不能再操作新视图，即使切回相同的 renderer 和键。
+  test.each(["key", "renderer", "default"])("revokes all saved body actions after switching %s", async (change) => {
+    const slots: ChatBodyRenderProps[] = [];
+    const record: ChatBodyRenderer = (props) => {
+      slots.push(props);
+      return null;
+    };
+    const other: ChatBodyRenderer = (props) => record(props);
+    const calls: string[] = [];
+    const log = (text: string) => {
+      calls.push(text);
+    };
+    const show = async (renderer?: ChatBodyRenderer, key = "one") => {
+      await act(async () =>
+        root.render(
+          <ChatView
+            entries={ENTRIES}
+            sessionId="same"
+            renderBody={renderer}
+            renderBodyKey={key}
+            onSubmitText={log}
+            onQuote={log}
+            onApplySuggestedPrompt={log}
+            onOpenWorkspaceFile={log}
+            onLoadEarlierHistory={() => log("history")}
+          />,
+        ),
+      );
+    };
+    await show(record);
+    const first = slots.at(-1)!;
+    await show(
+      change === "default" ? undefined : change === "renderer" ? other : record,
+      change === "key" ? "two" : "one",
+    );
+    await show(record);
+    const invoke = (body: ChatBodyRenderProps) => {
+      void body.onSubmitText?.("submit");
+      body.onQuote?.("quote");
+      body.onApplySuggestedPrompt?.("suggest");
+      body.onOpenWorkspaceFile?.("file", "path");
+      body.onLoadEarlierHistory();
+    };
+    invoke(first);
+    expect(first.scrollAnchor.captureAnchor()).toBeNull();
+    expect(calls).toEqual([]);
+    invoke(slots.at(-1)!);
+    expect(calls).toEqual(["submit", "quote", "suggest", "file", "history"]);
+  });
+
   // renderer 同步抛错时回退完整原版正文（含提示词导航与滚动锚点），不把故障扩散到输入和权限面板。
   test("falls back to the classic body when the renderer throws", async () => {
     const renderer: ChatBodyRenderer = () => {
@@ -172,11 +222,15 @@ describe("ChatView 正文替换端口故障恢复", () => {
     }
   });
 
+  // 组件内部失败卸载时立即撤销操作，原版回退仍能恢复锚点。
   test("keeps the original anchor when a mounted renderer fails internally", async () => {
     let fail: () => void = () => {};
     let scroller: HTMLElement;
     const rectAt = (top: number) => new window.DOMRect(0, top - scroller.scrollTop, 1, 100) as DOMRect;
-    const renderer: ChatBodyRenderer = () => {
+    let saved: ChatBodyRenderProps | undefined;
+    const submissions: string[] = [];
+    const renderer: ChatBodyRenderer = (props) => {
+      saved = props;
       const [broken, setBroken] = useState(false);
       fail = () => setBroken(true);
       if (broken) throw new Error("internal renderer failure");
@@ -185,7 +239,18 @@ describe("ChatView 正文替换端口故障恢复", () => {
     const originalError = console.error;
     console.error = () => {};
     try {
-      await act(async () => root.render(<ChatView entries={ENTRIES} renderBody={renderer} historyScopeKey="scope" />));
+      await act(async () =>
+        root.render(
+          <ChatView
+            entries={ENTRIES}
+            renderBody={renderer}
+            historyScopeKey="scope"
+            onSubmitText={(text) => {
+              submissions.push(text);
+            }}
+          />,
+        ),
+      );
       const content = host.querySelector<HTMLElement>("[data-slot=chat-conversation-content]")!;
       scroller = content.parentElement!;
       Object.defineProperties(scroller, { scrollHeight: { value: 3000 }, clientHeight: { value: 240 } });
@@ -200,6 +265,9 @@ describe("ChatView 正文替换端口故障恢复", () => {
       await act(async () => fail());
       expect(content.textContent).toContain("classic hello");
       expect(scroller.scrollTop).toBe(1100);
+      await saved?.onSubmitText?.("stale");
+      expect(submissions).toEqual([]);
+      expect(saved?.scrollAnchor.captureAnchor()).toBeNull();
     } finally {
       console.error = originalError;
     }

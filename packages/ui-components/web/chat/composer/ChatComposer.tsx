@@ -1,6 +1,6 @@
 import "./ChatComposer.css";
 
-import { lazy, type ReactNode, Suspense, useRef } from "react";
+import { lazy, type ReactNode, type Ref, Suspense, useImperativeHandle, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { RemovableChip } from "../../components/RemovableChip";
 import { UI_COMPONENTS_NS } from "../../i18n/namespace";
@@ -79,6 +79,8 @@ export const CHAT_COMPOSER_TOP_CARD_INSET_CLASS = "px-5";
 
 /** ChatComposer 属性 — 新玻璃磨砂命令岛输入组件 */
 export interface ChatComposerProps extends ComposerStateOptions {
+  /** 外壳在取回草稿离开目标会话时仅撤回正文，保留输入岛其他状态。 */
+  clearDraftRef?: Ref<() => void>;
   onSubmit: (message: ChatInputMessage) => void;
   isLoading?: boolean;
   onInterrupt?: () => void;
@@ -140,6 +142,7 @@ import { useFileQuotes } from "./use-file-quotes";
 
 export function ChatComposer({
   onSubmit,
+  clearDraftRef,
   isLoading = false,
   onInterrupt,
   canCancel = false,
@@ -219,6 +222,7 @@ export function ChatComposer({
     removeAttachment,
     addAttachments,
   } = state;
+  useImperativeHandle(clearDraftRef, () => () => setText(""), [setText]);
 
   // ---------------------------------------------------------------------------
   // Refs — 从 ChatInput 原样迁移

@@ -182,11 +182,17 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
     submit: handleChatInputSubmit,
     draft,
     dismissDraft,
+    canRestore,
+    takeDraft,
+    onDraftChange,
+    onDraftReplace,
+    clearDraftRef,
   } = useChatInputSubmit({
     isLoading,
     activeSessionId,
     pendingScopeKey: JSON.stringify([agentId, rcsSessionId, detailSessionId, contextKey]),
     pendingEnabled,
+    composerEnabled: !readonly && sessionReady,
     queueSubmitActive,
     onEnqueuePrompt: queue.enqueue,
     scenePrompt,
@@ -201,6 +207,15 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
     sessionCreateFailedMessage: t("chat.components.chatInterface.sessionCreateFailed"),
     sendPromptFailedMessage: t("chat.components.chatInterface.sendPromptFailed"),
   });
+
+  const subscribeInput = useCallback<typeof composerSubscribe>(
+    (handler) =>
+      composerSubscribe((event) => {
+        if (event.type === "suggested-prompt" && event.prompt) onDraftReplace();
+        handler(event);
+      }),
+    [composerSubscribe, onDraftReplace],
+  );
 
   // 只读或会话未就绪时为空操作；其余交给完整提交链路（懒创建、入队、flushContext）。
   const handleSubmitText = useCallback(
@@ -374,22 +389,12 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
             {pendingPermissions.length > 0 ? (
               <PermissionPanel requests={pendingPermissions} onRespond={onRespondPermission} />
             ) : pendingQuestions.length > 0 ? (
-              // 提问卡片与输入岛同源、但不相等：先套输入岛的宽度容器，再按每侧一条台阶收进
-              // （两个常量都定义在 `../composer/ChatComposer`）；卡片自身不声明宽度。
-              // 2026-09-24：此前它沿用 `panels/chat-interaction-region.css` 的 px 台阶
-              // `min(756px, calc(100% - 64px))`——那条是写死的 px，与输入岛宽度不同源，宽屏下比输入岛宽、
-              // 中宽屏下 `calc(100% - 64px)` 近似拉满（用户反馈「卡片横跨整个聊天区」）。
-              // 权限卡片仍走那条旧台阶：本次范围只含提问卡片（同样是一层包装即可切换，未顺手改）。
               <div className={CHAT_COMPOSER_WIDTH_CLASS}>
                 <div className={CHAT_COMPOSER_TOP_CARD_INSET_CLASS}>
                   <QuestionPanel questions={pendingQuestions} onRespond={onRespondQuestion} />
                 </div>
               </div>
             ) : (
-              // 状态面板与下方的输入岛同源、但不相等：先套输入岛的宽度容器，再按每侧一条台阶收进
-              // （`CHAT_COMPOSER_WIDTH_CLASS` + `CHAT_COMPOSER_TOP_CARD_INSET_CLASS`，两个常量都定义在
-              // `../composer/ChatComposer`）。面板自身不声明宽度——差只来自这一条台阶，没有第二套口径
-              //（2026-09-23：此前面板自带一条与输入岛不同源的 px 台阶，先改成等宽，再改为每侧 5 刻度）。
               <div className={CHAT_COMPOSER_WIDTH_CLASS}>
                 <div className={CHAT_COMPOSER_TOP_CARD_INSET_CLASS}>
                   <ChatStatusPanel
@@ -429,18 +434,11 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
             {draft && (
               <div role="alert" className="mx-auto flex max-w-3xl flex-wrap items-center gap-2 px-4 pb-1 text-sm">
                 <span>
-                  {draft.confirmed
+                  {draft.targetSessionId
                     ? t("chat.components.chatInterface.createdNotSent")
                     : t("chat.components.chatInterface.creationUnconfirmed")}
                 </span>
-                <Button
-                  size="sm"
-                  disabled={!pendingEnabled}
-                  onClick={() => {
-                    restoreDraft(draft.text);
-                    dismissDraft();
-                  }}
-                >
+                <Button size="sm" disabled={!canRestore} onClick={() => takeDraft(restoreDraft)}>
                   {t("chat.components.chatInterface.restoreDraft")}
                 </Button>
                 <Button size="sm" variant="ghost" onClick={dismissDraft}>
@@ -453,7 +451,9 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
             {!readonly && (
               <div className="flex-shrink-0">
                 <ChatComposer
-                  onSubmit={handleChatInputSubmit}
+                  onSubmit={(message) => handleChatInputSubmit(message, { composer: true })}
+                  clearDraftRef={clearDraftRef}
+                  onDraftChange={onDraftChange}
                   isLoading={isLoading}
                   onInterrupt={handleCancel}
                   canCancel={canCancel}
@@ -479,7 +479,7 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
                   uploadFiles={uploadFiles}
                   compressImage={compressImage}
                   renderFilePicker={renderFilePicker}
-                  subscribeExternal={composerSubscribe}
+                  subscribeExternal={subscribeInput}
                   onNotice={onNotice}
                 />
               </div>
