@@ -734,6 +734,21 @@ docker compose up -d
 `RCS_MACHINE_ID` 与 `RCS_DEFAULT_MACHINE_ID` 的对应关系、以及「替代本机节点」的语义不变
 （见 `docs/operations/deployment.md` 与各 sandbox 目录 README）。
 
+如需让 Agent 继承部署方提供的运行变量，在实际启动 Agent 的进程上配置
+`RCS_AGENT_INHERITED_ENV_PREFIXES`。本地执行时使用仓库根 `.env`（开发）或
+`docker/main/.env`（生产）。远程执行时，通过节点 Compose 服务的 `environment`
+或 `env_file` 将前缀配置和匹配的变量一起传给节点容器，修改后重建对应容器。
+
+例如，以下配置让该进程启动的 Agent 继承 `INTEGRATION_` 和 `tool_` 开头的变量。
+
+```dotenv
+RCS_AGENT_INHERITED_ENV_PREFIXES=INTEGRATION_,tool_
+INTEGRATION_BASE_URL=https://example.com
+```
+
+前缀区分大小写，默认没有额外前缀。`LC_*` 始终放行。匹配的值对该进程通过
+白名单启动的所有 Agent 及其执行的代码可见。
+
 ## 12. 退役与迁移
 
 ### 12.1 资产映射
