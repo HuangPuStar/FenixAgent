@@ -104,6 +104,8 @@ export interface ChatPanelRuntime {
   rcsSessionKey: string | undefined;
   /** 会话/投影换代键：包含 DocHub replacementVersion，用于重置首屏历史窗口。 */
   historyScopeKey: string;
+  /** 投影换代时，快照在重新绑定完成前仍属于上一代。 */
+  sessionScopeBound: boolean;
   chatState: ReturnType<typeof useChatState>["state"];
   sessionState: ReturnType<typeof useSessionState>["state"];
   /** 默认启用的新消息投影；明确拒绝时保留旧路径。 */

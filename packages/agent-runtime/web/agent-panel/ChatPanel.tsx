@@ -160,6 +160,7 @@ function ChatPanelView({
     terminalUiCode,
     rcsSessionKey,
     historyScopeKey,
+    sessionScopeBound,
     chatState,
     sessionState,
     syncChat,
@@ -368,7 +369,8 @@ function ChatPanelView({
           onPromptComplete={onPromptComplete}
           chatState={chatState}
           sessionState={sessionState}
-          renderBody={renderBody ?? hostPorts.renderBody}
+          // 新正文可能用首帧快照初始化局部状态，必须等 Session Doc 绑定本代后再挂载。
+          renderBody={sessionScopeBound ? (renderBody ?? hostPorts.renderBody) : undefined}
           renderBodyKey={renderBodyKey ?? hostPorts.renderBodyKey}
           connectionState={connectionState}
           // Peri Task 视图（切片 2）：会话活动面板数据，经 ACPMain 透传给 ChatInterface

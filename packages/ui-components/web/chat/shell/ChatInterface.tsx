@@ -1,29 +1,3 @@
-/**
- * ChatInterface — 会话消息区 + 输入岛 + 上下文面板的组合容器。
- *
- * 来源：逐字复制 `packages/chat-channel/web/components/ChatInterface.tsx`（旧路径，已于 2026-09-21 由 8f364c109 删除）（结构、类名、交互与文案不变）。
- * 纯化改动点：
- * - 包内 API 客户端（`envApi` / `agentApi` / `mcpApi` / `unwrap`）与 agent 配置查询逻辑移除，
- *   绑定 MCP 列表改为 `boundMcps` prop 由宿主注入（原查询链见 `ChatInterfaceProps.boundMcps`）。
- * - `ChatStatsDispatcher` + window `chat:stats` 事件改为 `onStatsChange` 回调（节流/幂等交给宿主）。
- * - sonner `toast` 改为 `onNotice` 回调；`localStorage` 会话记忆移出组件（见 `onSessionCreated`）。
- * - `structuredToThreadEntries`（依赖 YJS doc 助手 + i18n 单例的传输/持久化投影层）改为
- *   `projectEntries` 注入。
- * - 提交链路抽到 `./internal/use-chat-input-submit`、调试快照抽到 `./internal/use-debug-snapshot`
- *   （单文件 500 行约束）；类型与工具函数全部改为包内导入，i18n 收敛到 `UI_COMPONENTS_NS`。
- * - 空状态建议提示词与消息「引用」原经 window 事件回到 ChatComposer，纯化后由
- *   `./internal/use-composer-input-bridge` 在包内自闭合（把包内事件汇入宿主注入的
- *   `subscribeExternal` 通道，见该文件说明）。
- * - `loadPeriTaskDetail` 端口与 `PeriTaskDetailSheet` 详情抽屉一并移除（2026-09-18）：`PeriTask*`
- *   三件套源自 `agent-runtime`，在 `apps/web` 无对应实现，属旧组件。`ChatStatusPanel` 的 tasks Tab
- *   仍在（`periTasks` / `periTasksLoaded` 保留）；详情入口改由 `renderPeriTaskDetail` 注入槽承接
- *   （宿主渲染自己的抽屉），未注入时任务行只读。
- * - `ContextPanel` 右栏与其开关一并移除（2026-09-18）：该面板源自 `chat-channel`，`apps/web` 从不渲染它
- *   （宿主走自己的 `apps/web/src/pages/agent-panel/ChatArea.tsx`，CE 阶段 2 任务 1.6 T5b 起由该处接管），
- *   源 ACPMain 也一直传 `hideContextPanel={true}`。
- *   `hideContextPanel` prop 随之删除；`renderEntries` / `promptUsage` 仍被状态面板与输入岛上下文计使用。
- */
-
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { UI_COMPONENTS_NS } from "../../i18n/namespace";
@@ -53,7 +27,7 @@ const EMPTY_STRUCTURED_MESSAGES: StructuredMessage[] = [];
 
 export type { ChatInterfaceHandle } from "./chat-interface-types";
 
-/** ChatInterface 组件。复制自源 `ChatInterface.tsx`；纯化改动点见文件头。 */
+/** 组合会话正文、输入岛和上下文面板，切换正文时保持输入和待发队列。 */
 export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>(function ChatInterface(
   {
     agentId,
@@ -64,7 +38,7 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
     scenePrompt,
     contextKey,
     onPromptComplete: _onPromptComplete,
-    sessionState,
+    sessionState: snapshot,
     renderBody,
     renderBodyKey,
     chatState,
@@ -109,32 +83,24 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
 ) {
   const { t } = useTranslation(UI_COMPONENTS_NS);
 
-  // ── YJS-driven computed state ──
-
-  // 从 Yjs chatState 获取当前活跃会话 ID
   const activeSessionId = chatState?.activeSessionId ?? null;
   const composerContextScope = rcsSessionId ?? activeSessionId ?? undefined;
 
-  // 从 Yjs sessionState 计算 loading 状态
+  // 独立宿主可能分帧更新两份投影。归属不一致时暂停正文，避免把旧内容交给新会话的发送入口。
+  const mismatched = (activeSessionId ?? "") !== (snapshot?.acpSessionId ?? "");
+  const switching = Boolean(renderBody && mismatched);
+  const sessionState = switching ? null : snapshot;
   const isLoading = sessionState?.loading != null;
-
-  // turn 是否可取消（accepting/running/awaiting_permission）：驱动 ChatComposer 停止按钮。
-  // 与 loading 正交——running 正文流式输出期间 loading 保持非空（输出中指示器不消失），
-  // 停止按钮可用性必须由 canCancel 独立保证，不可回退到 Send 按钮
+  // 取消能力由 turn 独立决定，流式输出期间 loading 仍可非空。
   const canCancel = sessionState?.canCancel ?? false;
+  // 无会话时仍可提交首条消息以懒创建会话。
+  const sessionReady = !switching && sessionState?.sessionStatus !== "initializing";
 
-  // 会话系统就绪（可输入）：session.status 仅在 create/load 成功后投影为 "ready"，
-  // 无历史会话时为 null——此时输入框必须可用，由提交链路懒创建会话
-  // （否则无会话场景输入被禁用、懒创建永不触发，页面死锁在"等待会话..."）。
-  // 仅明确处于 "initializing"（会话系统初始化中，当前 acp-link 不下发该会话级
-  // 状态，保留为防御分支）时禁用输入；turn 展示态只驱动 loading/canCancel。
-  const sessionReady = sessionState?.sessionStatus !== "initializing";
-
-  // 从 Yjs structuredMessages 计算渲染用的 ThreadEntry[]
-  // 数据层窗口先截到最近 100 条，投影函数与 ChatView 只处理窗口内条目；更早内容由“显示更早”分批揭示。
   const structuredMessages = sessionState?.structuredMessages;
-  // 数据窗口与正文重挂载必须使用同一个换代键，避免只换代其中一个。
-  const effectiveHistoryScopeKey = historyScopeKey ?? rcsSessionId ?? detailSessionId ?? activeSessionId ?? null;
+  // RCS 标识实例，同一实例内切换 ACP 会话也要重置窗口并撤销旧正文操作。
+  const effectiveHistoryScopeKey =
+    historyScopeKey ??
+    JSON.stringify([agentId, rcsSessionId, detailSessionId, activeSessionId, snapshot?.acpSessionId]);
   const timelineWindow = useChatMessageWindow(
     structuredMessages ?? EMPTY_STRUCTURED_MESSAGES,
     effectiveHistoryScopeKey,
@@ -149,8 +115,6 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
     return projectEntries(timelineWindow.visible);
   }, [timelineWindow.visible, projectEntries]);
 
-  // ── Refs & retained local state (YJS does not yet carry these fields) ──
-
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const errorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // 追踪用户主动取消操作，避免取消后触发错误提示
@@ -158,9 +122,6 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
   // ACP 返回的真实 token 用量（prompt/complete 响应），供输入岛上下文计展示
   const [promptUsage, setPromptUsage] = useState<TokenUsage | null>(null);
 
-  // Notify parent when active session changes
-  // （源同时把会话 ID 写入 localStorage 键 `acp_last_session_<agentId>`；该持久化属宿主策略，已移出组件，
-  //   宿主可在此回调中自行落盘。）
   const notifiedSessionRef = useRef<string | null>(null);
   useEffect(() => {
     // 回调引用变化不是会话创建；否则父组件重渲染会把待归属意图消费到旧会话。
@@ -170,8 +131,6 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
     }
     if (!activeSessionId) notifiedSessionRef.current = null;
   }, [activeSessionId, onSessionCreated]);
-
-  // ── Core operations ──
 
   const resetThreadState = useCallback(() => {
     setErrorMessage(null);
@@ -183,13 +142,7 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
     setPromptUsage(null);
   }, []);
 
-  /**
-   * 请求创建会话并归一化结果：`onCreateSession` 的返回值是本页本次创建的**回执**
-   * （宿主未升级时可能是 `void`，按「无回执」处理）。
-   *
-   * 失败与成功都返回 `null`/session id 而不是抛错：调用方（`newSession`）需要的是
-   * 「这次创建有没有确认结果」，异常在这里收敛成提示 + `console.error` 诊断上下文。
-   */
+  // 空回执或失败都没有可归属的会话 ID。
   const requestCreateSession = useCallback(async (): Promise<string | null> => {
     try {
       const receipt = await onCreateSession();
@@ -200,9 +153,6 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
       return null;
     }
   }, [onCreateSession, onNotice, t]);
-  // ── 输入岛外部事件的包内环路 ──
-  // 空状态建议提示词与消息「引用」由 ChatView 产生、ChatComposer 消费，源实现经 window
-  // 自定义事件回环；这里把包内事件并入宿主注入的订阅通道（见 `./internal/use-composer-input-bridge`）。
   const { subscribe: composerSubscribe, emit: emitComposerInput } = useComposerInputBridge(subscribeExternal);
 
   // 建议提示词：替换草稿正文（ChatComposer 侧语义）。
@@ -217,9 +167,7 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
     [emitComposerInput],
   );
 
-  // ── 待发送队列（peri steer）──
-  // 队列只读 Session Doc 投影（不另建本地队列状态）：三个操作发出控制面 action，界面等 Y.Doc 回推收敛。
-  // 「取回」把草稿交回输入岛：输入岛在已有正文后换行追加（判定在 ChatComposer 侧，那里才读得到半受控草稿）。
+  // 取回只向输入岛追加，队列状态以 Session Doc 为准。
   const queue = useUserInputQueueActions({
     supportsUserInputQueue,
     queue: userInputQueue,
@@ -241,6 +189,8 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
   const handleChatInputSubmit = useChatInputSubmit({
     isLoading,
     activeSessionId,
+    pendingScopeKey: JSON.stringify([agentId, rcsSessionId, detailSessionId, contextKey]),
+    pendingEnabled: !readonly && sessionReady && !mismatched,
     queueSubmitActive,
     onEnqueuePrompt: queue.enqueue,
     scenePrompt,
@@ -260,15 +210,12 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
   const handleSubmitText = useCallback(
     (text: string) => {
       if (readonly || !sessionReady || !text.trim()) return;
-      return handleChatInputSubmit({ text });
+      return handleChatInputSubmit({ text }, { requireCreateReceipt: true });
     },
     [readonly, sessionReady, handleChatInputSubmit],
   );
 
-  // OpenUI 按钮动作：`open_url` 交给浏览器，其余动作按用户消息走同一条提交链路
-  // （无会话懒创建、运行中入队、失败回执都由 `useChatInputSubmit` 处理，这里不绕过它）。
-  // 可用性与输入岛一致：只读、会话未就绪或 turn 运行中都禁用；`send` 入口再同步校验一次，
-  // 避免 handler 在状态切换的同一帧里被已渲染的按钮触发。
+  // OpenUI 按钮在运行中禁用，正文文本提交仍可经队列发送。
   const openUIAction = useMemo<OpenUIActionHandler>(
     () => ({
       enabled: !isLoading && !readonly && sessionReady,
@@ -285,17 +232,12 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
     [isLoading, readonly, sessionReady, handleChatInputSubmit],
   );
 
-  // Todo 面板状态 — 从当前聊天渲染条目中提取最新 TodoWrite 工具调用。
-  // 使用 renderEntries 而不是直接读取 structuredMessages，确保输入框上方的 Todo
-  // 列表与当前消息投影保持一致；执行计划等非消息条目不会影响此列表。
+  // 面板与正文共享窗口，避免把窗口外的工具调用算入当前进度。
   const todoItems = useMemo(() => deriveTodoItems(renderEntries), [renderEntries]);
 
   // 会话内被 Agent 修改过的文件列表 — 供状态面板展示与统计摘要回调消费
   const changedFiles = useMemo(() => extractChangedFiles(renderEntries), [renderEntries]);
 
-  // 会话统计摘要出口。源实现经 ChatStatsDispatcher 派发 window `chat:stats`
-  // （幂等签名跳过 / 1s trailing 节流 / 卸载时 flush 补发最终态），纯化后由宿主决定节流策略
-  // （宿主可直接复用 `ChatStatsDispatcher` 作为 onStatsChange 的实现）。
   useEffect(() => {
     onStatsChange?.({
       agentName: agentId,
@@ -305,11 +247,6 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
     });
   }, [agentId, modelName, renderEntries, changedFiles, onStatsChange, structuredMessages?.length]);
 
-  // =============================================================================
-  // User Actions
-  // =============================================================================
-
-  // Creates a new session by clearing current state and calling new_session
   const handleNewSession = useCallback(async (): Promise<string | null> => {
     // 正在等待 agent 响应时，阻止新建会话以避免状态混乱
     if (isLoading) {
@@ -341,25 +278,13 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
     [handleNewSession, isLoading],
   );
 
-  // Cancel handler - send cancel notification to agent.
-  // Tool call status updates come from YJS sessionState.
   const handleCancel = useCallback(() => {
     // 标记为用户主动取消，后续错误提示不弹出
     userCancelledRef.current = true;
-    // Send cancel notification to server (which forwards to agent)
     onCancel();
-    // Note: isLoading is now computed from YJS sessionState.loading.
-    // The server will clear loading state upon cancel completion.
-    // Safety: if agent is dead and loading never clears, server handles the timeout.
   }, [onCancel]);
 
-  // =============================================================================
-  // Render helpers
-  // =============================================================================
-
-  // Collect pending permissions from YJS chatState
-  // ask-user-question 由 QuestionPanel 承接：过滤判定由本层注入（源实现在 lib 内固定过滤，
-  // 包内改为注入以保证 lib 不依赖宿主分类器）。
+  // AskUserQuestion 由提问面板承接，避免权限面板重复展示。
   const pendingPermissions = useMemo(
     () =>
       derivePendingPermissions(chatState?.permissions, {
@@ -426,7 +351,7 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
           {/* Chat messages — unified ChatView */}
           <ChatView
             entries={renderEntries}
-            isLoading={isLoading && !sessionReady ? false : isLoading}
+            isLoading={switching || (isLoading && sessionReady)}
             emptyTitle={sessionReady ? t("chat.components.chatEmpty.startConversation") : undefined}
             emptyDescription={sessionReady ? t("chat.components.chatEmpty.startConversationDesc") : undefined}
             sessionId={rcsSessionId ?? activeSessionId ?? undefined}
@@ -439,7 +364,7 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
             historyLoading={timelineWindow.loading}
             onLoadEarlierHistory={timelineWindow.loadEarlier}
             preWindowed
-            renderBody={renderBody}
+            renderBody={switching ? undefined : renderBody}
             renderBodyKey={renderBodyKey}
             sessionState={sessionState}
             historyScopeKey={effectiveHistoryScopeKey}

@@ -208,6 +208,9 @@ test("createSession / selectSession 切换会话", async () => {
   expect(session?.chatState.activeSessionId).toBe(sessions[3]?.sessionId);
   expect(session?.sessionState.structuredMessages.length).toBe(0);
 
-  act(() => session?.selectSession(MOCK_RCS_SESSION_ID));
+  expect(session?.sessionState.acpSessionId).toBe(session?.chatState.activeSessionId);
+  act(() => session?.selectSession(sessions[0].sessionId));
+  expect(session?.sessionState.acpSessionId).toBe(sessions[0].sessionId);
+  expect(session?.sessionState.acpSessionId).not.toBe(MOCK_RCS_SESSION_ID);
   expect(session?.sessionState.structuredMessages.length).toBeGreaterThan(10);
 });

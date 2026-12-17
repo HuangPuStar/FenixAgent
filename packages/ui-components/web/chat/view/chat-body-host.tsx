@@ -18,6 +18,7 @@ interface ChatBodyHostProps {
   sessionState: SessionStateSnapshot | null;
   historyScopeKey: string | null;
   isScopeActive: () => boolean;
+  revokeBinding: () => void;
   isLoading: boolean;
   readonly: boolean;
   sessionReady: boolean;
@@ -51,6 +52,7 @@ export function ChatBodyHost({
   sessionState,
   historyScopeKey,
   isScopeActive,
+  revokeBinding,
   isLoading,
   readonly,
   sessionReady,
@@ -195,6 +197,7 @@ export function ChatBodyHost({
       viewKey={renderBodyKey}
       customActive={customActive}
       scope={historyScopeKey}
+      revokeBinding={revokeBinding}
       scrollAnchor={scrollAnchor}
       fallbackAnchor={bodyFailed ? (failure?.anchor ?? null) : null}
       switchingAnchor={switchingAnchor}
@@ -244,6 +247,7 @@ interface ChatBodyScrollTransitionProps {
   viewKey?: string;
   customActive: boolean;
   scope: string | null;
+  revokeBinding: () => void;
   scrollAnchor: TimelineScrollAnchorHandle;
   fallbackAnchor: TimelineScrollAnchor | null;
   switchingAnchor: React.RefObject<TimelineScrollAnchor | null>;
@@ -254,11 +258,15 @@ interface ChatBodyScrollTransitionProps {
 class ChatBodyScrollTransition extends React.Component<ChatBodyScrollTransitionProps> {
   getSnapshotBeforeUpdate(previous: ChatBodyScrollTransitionProps): TimelineScrollAnchor | null {
     const { renderer, viewKey, customActive, scope } = this.props;
-    if (previous.scope !== scope) return null;
-    if (previous.renderer === renderer && previous.viewKey === viewKey && previous.customActive === customActive) {
-      return null;
-    }
-    const anchor = this.props.fallbackAnchor ?? previous.scrollAnchor.captureAnchor();
+    const viewChanged =
+      previous.renderer !== renderer || previous.viewKey !== viewKey || previous.customActive !== customActive;
+    // 同时切视图和更换提交入口时，须在撤销前沿用旧句柄捕获锚点。
+    const anchor =
+      previous.scope === scope && viewChanged
+        ? (this.props.fallbackAnchor ?? previous.scrollAnchor.captureAnchor())
+        : null;
+    // 子树的布局清理早于父级 insertion effect 清理，必须在 DOM 变更前撤销旧操作。
+    if (previous.revokeBinding !== this.props.revokeBinding) previous.revokeBinding();
     this.props.switchingAnchor.current = anchor;
     return anchor;
   }

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { initializeHappyDomWindow } from "@fenix/ui-components/testing";
 import { Window } from "happy-dom";
 import { createInstance } from "i18next";
-import { act } from "react";
+import { act, useLayoutEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { initReactI18next } from "react-i18next/initReactI18next";
 import type { ComposerExternalEvent, ComposerExternalSubscribe } from "../chat/composer/composer-effects";
@@ -14,19 +14,6 @@ import type { ChatInterfaceProps } from "../chat/shell/chat-interface-types";
 import type { ChatBodyRenderer, ChatBodyRenderProps } from "../chat/types";
 import en from "../i18n/locales/en/uiComponents.json";
 import { UI_COMPONENTS_NS } from "../i18n/namespace";
-
-/**
- * Chat 外壳（`web/chat/shell/`）的接线测试：只覆盖「端口与包内环路是否真的通了」，
- * 不覆盖 UI 结构。
- *
- * 覆盖三类接缝，各自对应一种会静默失效的失败模式（点击无反应、无报错）：
- * 1. 包内输入岛环路 — 空状态建议提示词由 `ChatView` 产生、`ChatComposer` 消费，
- *    源实现经 window 事件回环；纯化后必须由 `useComposerInputBridge` 在包内闭合。
- * 2. 合并订阅 — 宿主注入的 `subscribeExternal` 不能被包内环路吞掉（文件树引用仍要生效）。
- * 3. `ACPMain` 的端口透传 — 缺一行透传时宿主注入的回调被丢弃而类型检查仍然通过。
- *
- * 文案断言取「包内字典里的译文，字典尚未搬运时回落 key」，避免集成阶段补 i18n 后测试失真。
- */
 
 const window = initializeHappyDomWindow(new Window());
 /* biome-ignore lint/suspicious/noExplicitAny: 测试环境需要把 happy-dom 的 DOM 注入全局 */
@@ -272,6 +259,195 @@ describe("Chat 外壳接线", () => {
     });
     expect(container.querySelector("textarea")?.value).toBe("A fresh draft");
     expect(container.textContent).not.toContain("A stale quote");
+  });
+
+  // 独立接入时同一实例下新建 ACP 会话，上一会话的卡片既不能改草稿也不能发送。
+  test("省略换代键时按实例内的 ACP 会话隔离正文操作", async () => {
+    const slots: ChatBodyRenderProps[] = [];
+    const renderer: ChatBodyRenderer = (props) => {
+      slots.push(props);
+      return null;
+    };
+    const sent: string[] = [];
+    const onSendPrompt: ChatInterfaceProps["onSendPrompt"] = async (blocks) => {
+      for (const block of blocks) if (block.type === "text" && block.text !== undefined) sent.push(block.text);
+    };
+    await act(async () => root.render(<ChatHarness renderBody={renderer} overrides={{ onSendPrompt }} />));
+    const old = slots.at(-1)!;
+    await enterEmptySession();
+    const current = slots.at(-1)!;
+    expect(old.sessionId).toBe(current.sessionId);
+    expect(old.sessionState?.acpSessionId).not.toBe(current.sessionState?.acpSessionId);
+    await act(async () => {
+      current.onApplySuggestedPrompt?.("B draft");
+      old.onApplySuggestedPrompt?.("A draft");
+      await old.onSubmitText?.("A submit");
+      await current.onSubmitText?.("B submit");
+    });
+    expect(sent).toEqual(["B submit"]);
+    expect(container.querySelector("textarea")?.value).toBe("B draft");
+    expect(old.historyScopeKey).not.toBe(current.historyScopeKey);
+  });
+
+  // 两份快照可能分帧到达，在归属一致前不能把上一会话内容交给新发送入口。
+  test.each([
+    ["B", "A"],
+    ["A", "B"],
+    ["", "A"],
+    ["B", ""],
+    ["B", null],
+    [null, "A"],
+  ])("活跃会话 %s 与快照 %s 错位时暂停正文", async (active, snapshot) => {
+    const slots: ChatBodyRenderProps[] = [];
+    const renderer: ChatBodyRenderer = (props) => {
+      slots.push(props);
+      return <div data-testid="custom-body" />;
+    };
+    await act(async () => root.render(<ChatHarness renderBody={renderer} />));
+    const base = session!;
+    const sent: string[] = [];
+    const show = (activeSessionId: string | null, acpSessionId: string | null) =>
+      act(async () =>
+        root.render(
+          <ChatHarness
+            renderBody={renderer}
+            overrides={{
+              chatState: activeSessionId === null ? undefined : { ...base.chatState, activeSessionId },
+              sessionState: acpSessionId === null ? null : { ...base.sessionState, acpSessionId },
+              onSendPrompt: async () => {
+                sent.push(activeSessionId ?? "");
+              },
+            }}
+          />,
+        ),
+      );
+    await show("A", "A");
+    const old = slots.at(-1)!;
+    slots.length = 0;
+    await show(active, snapshot);
+    expect(slots).toHaveLength(0);
+    expect(container.querySelector('[data-testid="custom-body"]') === null).toBe(true);
+    await show("B", "B");
+    await act(async () => {
+      await old.onSubmitText?.("stale");
+      await slots.at(-1)?.onSubmitText?.("fresh");
+    });
+    expect(sent).toEqual(["B"]);
+  });
+
+  // 首条提交由外壳缓存，正文换代不应中断懒创建或重复发送。
+  test.each([
+    "正常回执",
+    "空回执",
+    "切换实例",
+    "回执晚到",
+  ])("懒创建仅向确认且就绪的目标补发一次（%s）", async (scenario) => {
+    const slots: ChatBodyRenderProps[] = [];
+    const renderer: ChatBodyRenderer = (props) => {
+      slots.push(props);
+      return null;
+    };
+    await act(async () => root.render(<ChatHarness renderBody={renderer} />));
+    const base = session!;
+    const events: string[] = [];
+    const receipt = Promise.withResolvers<string | null>();
+    const show = (id: string, snapshot: string | null = id, readonly = false, initializing = false) =>
+      act(async () =>
+        root.render(
+          <ChatHarness
+            renderBody={renderer}
+            overrides={{
+              readonly,
+              rcsSessionId: scenario === "切换实例" && id ? "rcs_other" : MOCK_RCS_SESSION_ID,
+              chatState: { ...base.chatState, activeSessionId: id },
+              sessionState:
+                snapshot === null
+                  ? null
+                  : {
+                      ...base.sessionState,
+                      acpSessionId: snapshot,
+                      sessionStatus: initializing ? "initializing" : id ? "ready" : null,
+                      structuredMessages: [],
+                    },
+              onCreateSession: async () => {
+                events.push("create");
+                return receipt.promise;
+              },
+              onSendPrompt: async () => {
+                events.push(id);
+              },
+            }}
+          />,
+        ),
+      );
+    await show("");
+    const old = slots.at(-1)!;
+    await act(async () => {
+      void old.onSubmitText?.("first");
+      if (scenario !== "回执晚到") receipt.resolve(scenario === "空回执" ? null : "B");
+    });
+    expect(events).toEqual(["create"]);
+    await show("B", null);
+    expect(events).toEqual(["create"]);
+    await show("B", "");
+    expect(events).toEqual(["create"]);
+    await show("other");
+    expect(events).toEqual(["create"]);
+    await show("B", "B", true);
+    await show("B", "B", false, true);
+    expect(events).toEqual(["create"]);
+    await show("B");
+    if (scenario === "回执晚到") {
+      expect(events).toEqual(["create"]);
+      await act(async () => receipt.resolve("B"));
+    }
+    await act(async () => old.onSubmitText?.("stale"));
+    const canSend = scenario === "正常回执" || scenario === "回执晚到";
+    expect(events).toEqual(canSend ? ["create", "B"] : ["create"]);
+  });
+
+  // React 删除旧子树或更新权限时会同步执行布局清理，此时旧操作不能越过本次提交的限制。
+  test.each(["换代", "只读", "初始化"])("%s在旧正文布局清理前撤销发送入口", async (change) => {
+    const sent: string[] = [];
+    const renderer: ChatBodyRenderer = ({
+      onApplySuggestedPrompt,
+      onSubmitText,
+      historyScopeKey,
+      readonly,
+      sessionReady,
+    }) => {
+      useLayoutEffect(
+        () => () => {
+          if (historyScopeKey !== "A" || readonly || !sessionReady) return;
+          onApplySuggestedPrompt?.("A draft");
+          void onSubmitText?.("A submit");
+        },
+        [historyScopeKey, onApplySuggestedPrompt, onSubmitText, readonly, sessionReady],
+      );
+      return null;
+    };
+    const show = (scope: string, overrides: Partial<ChatInterfaceProps>) =>
+      act(async () =>
+        root.render(
+          <ChatHarness
+            renderBody={renderer}
+            historyScopeKey={scope}
+            overrides={{
+              ...overrides,
+              onSendPrompt: async () => {
+                sent.push(scope);
+              },
+            }}
+          />,
+        ),
+      );
+    await show("A", {});
+    if (change === "换代") await show("B", {});
+    if (change === "只读") await show("A", { readonly: true });
+    if (change === "初始化")
+      await show("A", { sessionState: { ...session!.sessionState, sessionStatus: "initializing" } });
+    expect(sent).toEqual([]);
+    expect(container.querySelector("textarea")?.value).not.toBe("A draft");
   });
 
   // 合并订阅：宿主注入的来源与包内事件共用一条通道，两者都要到达输入岛。

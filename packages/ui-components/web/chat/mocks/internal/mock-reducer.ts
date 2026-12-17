@@ -33,7 +33,6 @@ import {
   createMockSessionSummaries,
   createMockTokenUsage,
   MOCK_DEFAULT_MODE_ID,
-  MOCK_RCS_SESSION_ID,
 } from "../mock-fixtures";
 import { createMockConversation } from "./mock-conversation";
 import { createMockStreamScript, type MockStreamStep } from "./mock-stream-script";
@@ -43,7 +42,6 @@ const STREAM_TURN_ID = "turn-stream";
 
 /** 单个会话的内存态记录，等价于真实系统的 Session Doc + Chat Doc 投影。 */
 export interface MockSessionRecord {
-  acpSessionId: string;
   summary: SessionSummary;
   messages: StructuredMessage[];
   permissions: PermissionRequest[];
@@ -102,7 +100,6 @@ function contentBlocksToText(blocks: readonly ContentBlock[]): string {
 function createEmptyRecord(sessionId: string, summary: Partial<SessionSummary> = {}): MockSessionRecord {
   const now = Date.now();
   return {
-    acpSessionId: `ses_${sessionId}`,
     summary: {
       sessionId,
       title: summary.title ?? "新会话",
@@ -342,7 +339,7 @@ export function mockReducer(state: MockState, action: MockAction): MockState {
       return { ...state, currentModeId: action.modeId };
 
     case "create-session": {
-      const sessionId = `${MOCK_RCS_SESSION_ID}_new_${state.records.length + 1}`;
+      const sessionId = `ses_demo_ui_components_new_${state.records.length + 1}`;
       return {
         ...state,
         records: [

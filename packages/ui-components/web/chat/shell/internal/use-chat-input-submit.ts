@@ -17,7 +17,7 @@
  *   路径同样记住「这次是入队」，会话就绪后按原意图派发，不会把入队意图丢成直发。
  */
 
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { prepareImageContent } from "../../composer/chat-image-content";
 import type { CompressImage } from "../../composer/composer-file-processing";
 import { buildPromptText } from "../../composer/composer-prompt";
@@ -33,6 +33,8 @@ interface PendingSend {
   /** 用户原始草稿正文（入队时随请求带上，供取回回填） */
   draftText: string;
   enqueue: boolean;
+  requireCreateReceipt: boolean;
+  scopeKey?: string;
 }
 
 /** useChatInputSubmit 选项。 */
@@ -41,6 +43,10 @@ export interface ChatInputSubmitOptions {
   isLoading: boolean;
   /** YJS 投影的活跃会话 ID；为空时提交会先创建会话 */
   activeSessionId: string | null;
+  /** 懒创建允许 ACP 会话换代，但不能跨实例或业务上下文补发。 */
+  pendingScopeKey?: string;
+  /** 正文补发与首次点击共用只读、初始化和投影归属限制。 */
+  pendingEnabled?: boolean;
   /**
    * 本次提交是否走待发送队列（入队）。
    *
@@ -70,7 +76,7 @@ export interface ChatInputSubmitOptions {
    * 体积仍可能越过 2MiB 阈值，缺这一步就失去源实现「发出图片 ≤2MiB」的保证。未提供时不压缩。
    */
   compressImage?: CompressImage;
-  /** 懒创建会话；返回值是创建回执（本提交链路不消费，见 `ChatInterfaceProps.onCreateSession`） */
+  /** 懒创建会话；返回值是创建回执（见 `ChatInterfaceProps.onCreateSession`） */
   onCreateSession: () => SessionCreateReceipt | Promise<SessionCreateReceipt>;
   onSendPrompt: (contentBlocks: ContentBlock[]) => Promise<void>;
   /** 图片准备失败时的提示出口（替代 sonner toast） */
@@ -91,6 +97,8 @@ export interface ChatInputSubmitOptions {
 export function useChatInputSubmit({
   isLoading,
   activeSessionId,
+  pendingScopeKey,
+  pendingEnabled = true,
   queueSubmitActive,
   onEnqueuePrompt,
   scenePrompt,
@@ -103,11 +111,12 @@ export function useChatInputSubmit({
   imagePrepareFailedMessage,
   sessionCreateFailedMessage,
   sendPromptFailedMessage,
-}: ChatInputSubmitOptions): (message: ChatInputMessage) => Promise<void> {
+}: ChatInputSubmitOptions): (message: ChatInputMessage, options?: { requireCreateReceipt: boolean }) => Promise<void> {
   // 场景提示词是否已注入（仅首条消息）
   const scenePromptUsedRef = useRef(false);
   // 缓存用户首次发送的 prompt，等 activeSessionId 就绪后自动发送
   const pendingSendRef = useRef<PendingSend | null>(null);
+  const [createdSessionId, setCreatedSessionId] = useState<string | null>(null);
   const pendingSendTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // 直发在途标记：同步置位，覆盖 `isLoading` 投影更新前的重复提交（例如快速双击 OpenUI 按钮）。
   // 只约束直发；入队路径不受影响。
@@ -120,15 +129,9 @@ export function useChatInputSubmit({
     scenePromptUsedRef.current = false;
   }, []);
 
-  /**
-   * 丢弃缓存的 pending prompt 并清掉超时定时器。
-   *
-   * 2026-09-22 库内去重：本文件此前在「会话就绪后发出」「卸载/contextKey 变化清理」
-   * 「建会话失败」三处各写了一份逐字相同的清理块，收敛到此；清理顺序与判空口径不变。
-   * 只操作两个 ref，故 `useCallback` 依赖为空、身份稳定。
-   */
   const clearPendingSend = useCallback(() => {
     pendingSendRef.current = null;
+    setCreatedSessionId(null);
     if (pendingSendTimerRef.current) {
       clearTimeout(pendingSendTimerRef.current);
       pendingSendTimerRef.current = null;
@@ -138,19 +141,29 @@ export function useChatInputSubmit({
   // 当 activeSessionId 从无到有时（首次发送自动创建会话），发送缓存的 prompt
   useEffect(() => {
     const pending = pendingSendRef.current;
-    if (!activeSessionId || !pending) return;
-    clearPendingSend();
+    if (!pending) return;
+    if (pending.requireCreateReceipt && pending.scopeKey !== pendingScopeKey) {
+      clearPendingSend();
+      return;
+    }
+    // 其他标签页也会改变活跃会话。正文触发的首次提交只归属本次创建回执。
+    if (!activeSessionId || (pending.requireCreateReceipt && (!pendingEnabled || activeSessionId !== createdSessionId)))
+      return;
     // 按提交时的意图派发：入队提交在会话就绪后仍是入队（否则「运行中提交」会变成打断式直发）
     if (pending.enqueue) {
+      clearPendingSend();
       onEnqueuePrompt?.(pending.blocks, pending.draftText);
       return;
     }
+    let cancelled = false;
     const sendPending = () => {
+      if (cancelled || pendingSendRef.current !== pending) return;
       // 直发在途时排到它落定之后重试：pending 消息本身不丢，也不与新的直发并发。
       if (directSendInFlightRef.current) {
         void directSendSettledRef.current.then(sendPending);
         return;
       }
+      clearPendingSend();
       directSendInFlightRef.current = true;
       const settled = onSendPrompt(pending.blocks)
         .catch((err) => {
@@ -164,17 +177,25 @@ export function useChatInputSubmit({
       directSendSettledRef.current = settled;
     };
     sendPending();
-  }, [activeSessionId, onSendPrompt, onEnqueuePrompt, onNotice, sendPromptFailedMessage, clearPendingSend]);
-
-  // 组件卸载或 contextKey 变化时清理 pending prompt（避免内存泄漏 / 错误发送）
-  useEffect(() => {
     return () => {
-      clearPendingSend();
+      cancelled = true;
     };
-  }, [clearPendingSend]);
+  }, [
+    activeSessionId,
+    createdSessionId,
+    pendingEnabled,
+    pendingScopeKey,
+    onSendPrompt,
+    onEnqueuePrompt,
+    onNotice,
+    sendPromptFailedMessage,
+    clearPendingSend,
+  ]);
+
+  useEffect(() => clearPendingSend, [clearPendingSend]);
 
   return useCallback(
-    async (message: ChatInputMessage) => {
+    async (message: ChatInputMessage, options?: { requireCreateReceipt: boolean }) => {
       const draftText = buildPromptText(message).trim();
       const images = message.images || [];
       const attachmentReferences = (message.attachments ?? [])
@@ -229,17 +250,31 @@ export function useChatInputSubmit({
       if (!activeSessionId) {
         // 已有待发送的 prompt 在等待中，忽略重复提交
         if (pendingSendRef.current) return;
-        pendingSendRef.current = { blocks: contentBlocks, draftText, enqueue: enqueueIntent };
-        // 超时保护：若会话创建失败则清理缓存，避免 prompt 永久挂起
+        const pending: PendingSend = {
+          blocks: contentBlocks,
+          draftText,
+          enqueue: enqueueIntent,
+          requireCreateReceipt: options?.requireCreateReceipt ?? false,
+          scopeKey: pendingScopeKey,
+        };
+        pendingSendRef.current = pending;
         pendingSendTimerRef.current = setTimeout(() => {
-          if (pendingSendRef.current) {
-            pendingSendRef.current = null;
-            console.warn("[ChatInterface] Session creation timeout, pending send cleared");
-          }
+          if (pendingSendRef.current !== pending) return;
+          clearPendingSend();
+          console.warn("[ChatInterface] Session creation timeout, pending send cleared");
+          if (pending.requireCreateReceipt) onNotice?.({ level: "error", message: sessionCreateFailedMessage });
         }, PENDING_SEND_TIMEOUT_MS);
         try {
-          await onCreateSession();
+          const receipt = await onCreateSession();
+          if (!pending.requireCreateReceipt || pendingSendRef.current !== pending) return;
+          if (receipt) {
+            setCreatedSessionId(receipt);
+          } else {
+            clearPendingSend();
+            onNotice?.({ level: "error", message: sessionCreateFailedMessage });
+          }
         } catch (err) {
+          if (pendingSendRef.current !== pending) return;
           console.error("[ChatInterface] Failed to create session:", err);
           onNotice?.({ level: "error", message: sessionCreateFailedMessage });
           clearPendingSend();
@@ -277,6 +312,7 @@ export function useChatInputSubmit({
       queueSubmitActive,
       scenePrompt,
       activeSessionId,
+      pendingScopeKey,
       onCreateSession,
       contextScope,
       flushContext,

@@ -138,15 +138,25 @@ export const ChatView = React.memo(
       () => ({ key: effectiveHistoryScopeKey, active: false, submit: undefined as ChatViewProps["onSubmitText"] }),
       [effectiveHistoryScopeKey],
     );
-    // 只发布已提交的发送入口，异步卡片保存的回调也必须遵守当前只读状态和队列分流。
+    const enabledSubmit = renderBody && !readonly && sessionReady ? onSubmitText : undefined;
+    // 同代异步操作沿用作用域，提交入口变化时先撤销旧绑定，待本次提交生效后再启用。
+    const binding = useMemo(
+      () => ({
+        publish() {
+          actionScope.active = true;
+          actionScope.submit = enabledSubmit;
+        },
+        revoke() {
+          actionScope.active = false;
+          actionScope.submit = undefined;
+        },
+      }),
+      [actionScope, enabledSubmit],
+    );
     useInsertionEffect(() => {
-      actionScope.active = true;
-      actionScope.submit = renderBody && !readonly && sessionReady ? onSubmitText : undefined;
-      return () => {
-        actionScope.active = false;
-        actionScope.submit = undefined;
-      };
-    }, [actionScope, renderBody, readonly, sessionReady, onSubmitText]);
+      binding.publish();
+      return binding.revoke;
+    }, [binding]);
     const isScopeActive = useCallback(() => actionScope.active, [actionScope]);
     const handleLoadEarlier = useCallback(() => {
       if (!actionScope.active) return;
@@ -224,6 +234,7 @@ export const ChatView = React.memo(
             sessionState={sessionState ?? null}
             historyScopeKey={effectiveHistoryScopeKey}
             isScopeActive={isScopeActive}
+            revokeBinding={binding.revoke}
             isLoading={isLoading}
             readonly={readonly}
             sessionReady={sessionReady}
