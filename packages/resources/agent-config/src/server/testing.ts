@@ -82,6 +82,12 @@ function unstubbed(name: string): () => never {
 export function createStubAgentConfigFacade(overrides: Partial<AgentConfigFacadeApi> = {}): AgentConfigFacadeApi {
   return {
     list: unstubbed("facade.list"),
+    async listWithPins(actor) {
+      const { items } = await this.list(actor);
+      return items.map((item) => ({ ...item, pinnedAt: null }));
+    },
+    pinById: unstubbed("facade.pinById"),
+    unpinById: unstubbed("facade.unpinById"),
     get: unstubbed("facade.get"),
     getById: unstubbed("facade.getById"),
     findReadableRowById: unstubbed("facade.findReadableRowById"),
@@ -126,6 +132,9 @@ export function createStubAgentSiteAppFacade(overrides: Partial<AgentSiteAppFaca
 export function createStubAgentConfigService(overrides: Partial<AgentConfigService> = {}): AgentConfigService {
   return {
     list: unstubbed("service.list"),
+    listPins: unstubbed("service.listPins"),
+    pin: unstubbed("service.pin"),
+    unpin: unstubbed("service.unpin"),
     findById: unstubbed("service.findById"),
     findByName: unstubbed("service.findByName"),
     findByResourceKey: unstubbed("service.findByResourceKey"),

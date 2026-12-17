@@ -12,9 +12,13 @@
 import type { EnvironmentInstanceInfo } from "@fenix/agent-runtime/web/api/environments";
 import { AgentTree } from "@fenix/ui-components/agent-tree/agent-tree";
 import { type AgentTreeAgentItem, getRunningInstances } from "@fenix/ui-components/agent-tree/agent-tree-model";
+import { EmptyState } from "@fenix/ui-components/config/EmptyState";
+import { Spinner } from "@fenix/ui-components/ui/spinner";
 import { useOrgSession } from "@fenix/web-runtime/contexts/org-session";
 import { useCallback, useMemo } from "react";
+import { useTranslation } from "react-i18next";
 import { type AgentSidebarTreeNode, useAgentSidebarTree } from "../../hooks/use-agent-sidebar-tree";
+import { AGENTS_NS } from "../../i18n/namespace";
 import { shouldShowRemoteNode } from "../../lib/agent-node";
 import {
   getAgentAccessBadgeKey,
@@ -36,21 +40,32 @@ interface AgentSidebarTreeProps {
   onDeleteAgentEnvironments?: (environmentIds: string[]) => void;
 }
 
-export function AgentSidebarTree({
+/** 切换组织或用户时，旧树及其请求和弹窗都不能进入新会话。 */
+export function AgentSidebarTree(props: AgentSidebarTreeProps) {
+  const { organizationId, userId, pending } = useOrgSession();
+  if (pending || !organizationId || !userId) return <Spinner variant="panel" size="xs" className="py-6" />;
+  return <SessionAgentTree key={JSON.stringify([organizationId, userId])} orgId={organizationId} {...props} />;
+}
+
+function SessionAgentTree({
+  orgId,
   selectedInstanceId = null,
   selectedEnvironmentId = null,
   onSelectInstance,
   onCreateAgent,
   onEditAgent,
   onDeleteAgentEnvironments,
-}: AgentSidebarTreeProps) {
-  const { organizationId } = useOrgSession();
-  const orgId = organizationId ?? undefined;
+}: AgentSidebarTreeProps & { orgId: string }) {
+  const { t } = useTranslation(AGENTS_NS);
 
   const {
     treeNodes,
     loading,
     showInitialLoading,
+    initialError,
+    refresh,
+    pendingPinIds,
+    setPinned,
     runEnter,
     enteringTargetId,
     runRestart,
@@ -78,6 +93,8 @@ export function AgentSidebarTree({
         const writable = isAgentWritable(node.agent);
         return {
           id: node.agent.id,
+          pinned: !!node.pinnedAt,
+          pinPending: pendingPinIds.has(node.agent.id),
           displayName: getAgentDisplayName(node.agent),
           accessBadgeKey: getAgentAccessBadgeKey(node.agent, orgId),
           readOnly: !writable,
@@ -88,7 +105,7 @@ export function AgentSidebarTree({
           instances: node.instances,
         };
       }),
-    [treeNodes, orgId],
+    [treeNodes, orgId, pendingPinIds],
   );
 
   const withNode = useCallback(
@@ -140,6 +157,19 @@ export function AgentSidebarTree({
     [restartTargetNode],
   );
 
+  if (initialError) {
+    return (
+      <EmptyState
+        role="alert"
+        tone="danger"
+        className="mx-2 rounded-md bg-white px-2 py-4 break-words"
+        title={t("management.loadFailedTitle")}
+        description={initialError.message}
+        action={{ label: t("management.retry"), onClick: refresh, disabled: loading }}
+      />
+    );
+  }
+
   return (
     <>
       <AgentTree
@@ -151,6 +181,7 @@ export function AgentSidebarTree({
         enteringAgentId={enteringTargetId}
         pendingInstance={pendingInstanceId}
         onCreateAgent={onCreateAgent}
+        onSetPinned={setPinned}
         onEnterAgent={handleEnterAgent}
         onEnterInstance={handleEnterInstance}
         onSpawnInstance={handleSpawnInstance}

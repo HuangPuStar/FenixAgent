@@ -325,6 +325,7 @@
   "restartTitle": "Restart Agent Instances",
   "restartDescription": "Select instances to restart. Configuration changes require a restart to take effect.",
   "selectAll": "Select All",
+  "pinFailed": "Could not update pin status",
   "restartFailed": "Restart failed: {{message}}",
   "stopSuccess": "Instance stopped",
   "stopInstanceFailed": "Failed to stop instance: {{message}}",

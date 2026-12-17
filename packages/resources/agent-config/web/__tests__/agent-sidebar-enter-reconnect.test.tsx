@@ -20,6 +20,7 @@ const i18n = createInstance();
 await i18n.init({ lng: "zh", resources: { zh: { agents: zh } } });
 
 const node: AgentSidebarTreeNode = {
+  pinnedAt: null,
   agent: {
     id: "config-1",
     name: "agent",
@@ -57,7 +58,7 @@ function renderSidebar() {
   let sidebar!: ReturnType<typeof useAgentSidebarTree>;
   function Probe() {
     sidebar = useAgentSidebarTree({
-      orgId: undefined,
+      orgId: "org",
       onSelectInstance: (...target) => selections.push(target),
     });
     return null;

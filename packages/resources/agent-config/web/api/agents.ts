@@ -6,6 +6,7 @@
  */
 
 import { request } from "@fenix/web-runtime/api/request";
+import type { OrgRequestOptions } from "@fenix/web-runtime/contexts/org-session";
 import type { AgentDetail, AgentInfo, ResourceAccessView } from "@fenix/web-runtime/types/config";
 
 /** Agent 模板 */
@@ -22,10 +23,15 @@ interface AgentTemplatesResult {
   templates: AgentTemplate[];
 }
 
+/** 当前组织和用户的置顶时间，未置顶时为空。 */
+interface AgentPin {
+  pinnedAt: string | null;
+}
+
 /** Agent 列表响应：后端在 data 中返回 default_agent + agents 数组 */
 interface AgentListResult {
   default_agent: string | null;
-  agents: AgentInfo[];
+  agents: (AgentInfo & AgentPin)[];
 }
 
 /**
@@ -82,7 +88,15 @@ export const agentApi = {
     request<AgentGenerationResult>("/web/agent-generation", { method: "POST", body: { prompt } }),
 
   /** 获取 Agent 列表，包含默认 Agent 信息和关联资源标签 */
-  list: () => request<AgentListResult>("/web/config/agents", { method: "GET" }),
+  list: (options?: OrgRequestOptions) => request<AgentListResult>("/web/config/agents", { ...options, method: "GET" }),
+
+  /** 仅修改当前用户的侧栏偏好，不涉及智能体配置的写权限。 */
+  setPinned: (id: string, pinned: boolean, options: OrgRequestOptions) =>
+    request<AgentPin>("/web/config/agents/:id/pin", {
+      ...options,
+      method: pinned ? "PUT" : "DELETE",
+      params: { id },
+    }),
 
   /** 获取单个 Agent 详情，包含 skill、MCP、知识库和 site 关联信息 */
   get: (id: string) => request<AgentDetail>("/web/config/agents/:id", { method: "GET", params: { id } }),

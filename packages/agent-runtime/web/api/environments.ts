@@ -6,6 +6,7 @@
  */
 
 import { camelResponse, request } from "@fenix/web-runtime/api/request";
+import type { OrgRequestOptions } from "@fenix/web-runtime/contexts/org-session";
 
 /** 环境详情 */
 export interface EnvironmentDetail {
@@ -74,9 +75,10 @@ export interface EnvironmentInstanceListResult {
 
 export const envApi = {
   /** 获取环境列表 */
-  list: (params?: { agentConfigId?: string }) =>
+  list: (params?: { agentConfigId?: string }, options?: OrgRequestOptions) =>
     camelResponse(
       request<EnvironmentListItem[]>("/web/environments", {
+        ...options,
         method: "GET",
         query: params?.agentConfigId ? { agentConfigId: params.agentConfigId } : undefined,
       }),
@@ -102,6 +104,8 @@ export const envApi = {
     camelResponse(request<EnterEnvironmentResponse>("/web/environments/:id/enter", { method: "POST", params, body })),
 
   /** 获取指定环境下的实例列表 */
-  listInstances: (params: { id: string }) =>
-    camelResponse(request<EnvironmentInstanceListResult>("/web/environments/:id/instances", { method: "GET", params })),
+  listInstances: (params: { id: string }, options?: OrgRequestOptions) =>
+    camelResponse(
+      request<EnvironmentInstanceListResult>("/web/environments/:id/instances", { ...options, method: "GET", params }),
+    ),
 };

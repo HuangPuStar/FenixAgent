@@ -1,19 +1,4 @@
-/**
- * Agent 侧栏树的数据编排 hook。
- *
- * 迁入自宿主 `apps/web/src/shell/use-agent-sidebar-tree.ts`（2026-09-28）：侧栏树列的是 agent 配置与
- * 它的实例，取数与四种领域操作（进入 / 重启 / 停止 / 删除）本就属 agent 域，留在壳里违反前端规范
- * §2.5「壳不做取数」。迁入后宿主只留接线（选中实例的回调、删除环境后的清理），失败提示与重试都在本包。
- * 视图侧 UI 状态（树展开）刻意留在 `@fenix/ui-components` 的 `AgentTree` 内：它只影响渲染。
- *
- * 职责（内容与迁移前逐字一致）：
- * - 15s 轮询加载 agent 树并维护 `environmentId → agentConfigId` 映射（删除智能体时用它清理环境）；
- * - 四组 mutation（进入 / 重启 / 停止 / 删除智能体），失败语义与 toast 文案不变；
- * - 多实例重启所需的会话状态与编排（是否弹窗、选中集合、逐个重启）。
- *
- * 环境与实例经 `@fenix/agent-runtime` 的两条窄口取用：`web/api/v1/environments`（既有例外）与
- * `web/api/instances`（本次随树迁入新增，见包 `web/__tests__/agent-config-browser-surface.test.ts`）。
- */
+/** 侧栏轮询与领域操作由此编排，展开状态留在 AgentTree，以便排序时按智能体 ID 保留。 */
 import {
   type EnvironmentDetail,
   type EnvironmentInstanceInfo,
@@ -21,27 +6,36 @@ import {
 } from "@fenix/agent-runtime/web/api/environments";
 import { instanceApi } from "@fenix/agent-runtime/web/api/instances";
 import { getRunningInstances } from "@fenix/ui-components/agent-tree/agent-tree-model";
-import { unwrap } from "@fenix/web-runtime/api/request";
+import { ApiError, unwrap } from "@fenix/web-runtime/api/request";
+import { orgSessionHeaders } from "@fenix/web-runtime/contexts/org-session";
 import { dispatchConfigChange, useConfigChangeListener } from "@fenix/web-runtime/lib/config-events";
 import type { AgentInfo } from "@fenix/web-runtime/types/config";
 import { useRequest } from "ahooks";
-import { useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { agentApi } from "../api/agents";
 import { AGENTS_NS } from "../i18n/namespace";
-import { agentEntryError } from "../lib/error-message";
+import { agentEntryError, errorMessage } from "../lib/error-message";
 
 /** 树节点：一个 agent 配置 + 它当前绑定的环境与实例。 */
 export interface AgentSidebarTreeNode {
   agent: AgentInfo;
+  pinnedAt: string | null;
   environment: EnvironmentDetail | null;
   instances: EnvironmentInstanceInfo[];
 }
 
+// 接口返回统一的 UTC ISO 时间。未置顶项比较相等，保留服务端原始顺序。
+function comparePins(a: AgentSidebarTreeNode, b: AgentSidebarTreeNode) {
+  if (!a.pinnedAt) return b.pinnedAt ? 1 : 0;
+  if (!b.pinnedAt) return -1;
+  return b.pinnedAt.localeCompare(a.pinnedAt) || a.agent.id.localeCompare(b.agent.id);
+}
+
 interface UseAgentSidebarTreeOptions {
   /** 当前组织 id；未就绪时保持 `ready: false`，不发起请求。 */
-  orgId: string | undefined;
+  orgId: string;
   /**
    * 选中实例的回调。第三个形参虽然叫 `sessionId`（沿用宿主路由段与 `DefaultAppShell` 的既有叫法），
    * 实际传的是 **instanceUid**；`null` 表示只到 agent 级路由。理由见 `runEnter` 调用点。
@@ -51,6 +45,7 @@ interface UseAgentSidebarTreeOptions {
   onDeleteAgentEnvironments?: (environmentIds: string[]) => void;
 }
 
+/** 由容器按用户和组织隔离每棵侧栏树的请求生命周期。 */
 export function useAgentSidebarTree({
   orgId,
   onSelectInstance,
@@ -68,21 +63,33 @@ export function useAgentSidebarTree({
   const [enteringTargetId, setEnteringTargetId] = useState<string | null>(null);
   const [pendingInstanceId, setPendingInstanceId] = useState<{ id: string; type: "restart" | "stop" } | null>(null);
 
-  // environmentId → agentConfigId 映射：用于判断当前对话页打开的环境属于哪个 agent 配置。
-  // 相比 treeNodes 每个 agent 只保留单个环境，这里覆盖全部环境，避免多环境场景漏判。
-  const envConfigMapRef = useRef<Map<string, string>>(new Map());
+  const listRequest = useRef<AbortController | null>(null);
+  const pinRequests = useRef(new Map<string, AbortController>());
+  const [pendingPinIds, setPendingPinIds] = useState(new Set<string>());
+  const confirmedSinceRead = useRef(new Map<string, string | null>());
 
-  // 跟踪首次加载是否已完成。用于避免轮询刷新时替换已有 UI，消除闪烁。
-  const initialLoadDoneRef = useRef(false);
+  useEffect(() => {
+    const writes = pinRequests.current;
+    return () => {
+      listRequest.current?.abort();
+      for (const controller of writes.values()) controller.abort();
+    };
+  }, []);
 
-  // ---- 数据加载（带 15s 轮询）----
-  const {
-    data: treeNodes = [],
-    loading,
-    refresh,
-  } = useRequest(
-    async (): Promise<AgentSidebarTreeNode[]> => {
-      const [agentsResult, envs] = await Promise.all([unwrap(agentApi.list()), unwrap(envApi.list())]);
+  // 刷新与轮询共享快照，只有最新一次成功的读取可以替换删除操作所需的全量环境映射。
+  const { data, loading, error, refresh, mutate } = useRequest(
+    async () => {
+      listRequest.current?.abort();
+      const controller = new AbortController();
+      listRequest.current = controller;
+      confirmedSinceRead.current.clear();
+      // 多标签页可停留在不同组织，智能体与实例必须取自同一个组织快照。
+      const options = { headers: orgSessionHeaders(orgId), signal: controller.signal };
+      const [agentsResult, envs] = await Promise.all([
+        unwrap(agentApi.list(options)),
+        unwrap(envApi.list(undefined, options)),
+      ]);
+      controller.signal.throwIfAborted();
 
       const agents = Array.isArray(agentsResult.agents) ? agentsResult.agents : [];
 
@@ -100,11 +107,11 @@ export function useAgentSidebarTree({
           if (env.id) envConfigMap.set(env.id, configId);
         }
       }
-      envConfigMapRef.current = envConfigMap;
 
       // 构建 tree nodes
-      const nodes: AgentSidebarTreeNode[] = userAgents.map((agent) => ({
+      const nodes: AgentSidebarTreeNode[] = userAgents.map(({ pinnedAt, ...agent }) => ({
         agent,
+        pinnedAt,
         environment: envByConfigId.get(agent.id) ?? null,
         instances: [],
       }));
@@ -112,7 +119,9 @@ export function useAgentSidebarTree({
       // 加载有活跃实例的 environment 的 instances
       const activeEnvs = envs.filter((env) => (env.instancesCount ?? 0) > 0);
       if (activeEnvs.length > 0) {
-        const results = await Promise.allSettled(activeEnvs.map((env) => unwrap(envApi.listInstances({ id: env.id }))));
+        const results = await Promise.allSettled(
+          activeEnvs.map((env) => unwrap(envApi.listInstances({ id: env.id }, options))),
+        );
         const instMap: Record<string, EnvironmentInstanceInfo[]> = {};
         activeEnvs.forEach((env, i) => {
           const result = results[i];
@@ -128,7 +137,7 @@ export function useAgentSidebarTree({
         }
       }
 
-      return nodes;
+      return { nodes, envConfigMap };
     },
     {
       pollingInterval: 15_000,
@@ -136,7 +145,8 @@ export function useAgentSidebarTree({
       ready: !!orgId,
       loadingDelay: 300,
       onSuccess: () => {
-        initialLoadDoneRef.current = true;
+        // ahooks 的 cancel 会同时停止轮询。让旧读取正常结束，仅合并发起后已确认的偏好。
+        if (confirmedSinceRead.current.size) applyConfirmedPins();
       },
     },
   );
@@ -149,8 +159,47 @@ export function useAgentSidebarTree({
     [refresh],
   );
 
-  // 首次加载尚未完成时视图才允许用全屏 loading 替换内容；轮询与手动 refresh 保持已有数据。
-  const showInitialLoading = loading && !initialLoadDoneRef.current;
+  const treeNodes = useMemo(() => data?.nodes.slice().sort(comparePins) ?? [], [data]);
+  const showInitialLoading = !data && !error && !!orgId;
+
+  function applyConfirmedPins() {
+    const pins = confirmedSinceRead.current;
+    mutate(
+      (snapshot) =>
+        snapshot && {
+          ...snapshot,
+          nodes: snapshot.nodes.map((node) =>
+            pins.has(node.agent.id) ? { ...node, pinnedAt: pins.get(node.agent.id) ?? null } : node,
+          ),
+        },
+    );
+  }
+
+  // 不同卡片允许独立提交，同一个 manual useRequest 会丢弃前一次请求的成功和失败回调。
+  async function setPinned(id: string, pinned: boolean) {
+    const writes = pinRequests.current;
+    if (writes.has(id)) return;
+    const controller = new AbortController();
+    writes.set(id, controller);
+    setPendingPinIds(new Set(writes.keys()));
+    try {
+      const { pinnedAt } = await unwrap(
+        agentApi.setPinned(id, pinned, { headers: orgSessionHeaders(orgId), signal: controller.signal }),
+      );
+      if (controller.signal.aborted) return;
+      confirmedSinceRead.current.set(id, pinnedAt);
+      applyConfirmedPins();
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      console.error("Failed to update agent pin", id, err);
+      toast.error(t("pinFailed"), { description: errorMessage(err) ?? undefined });
+      // 超时时写入可能已经生效，只重新读取，不重发写入。
+      if (err instanceof ApiError && err.code === "NETWORK_ERROR") refresh();
+    } finally {
+      writes.delete(id);
+      if (!controller.signal.aborted) setPendingPinIds(new Set(writes.keys()));
+    }
+  }
 
   // ---- 进入智能体（manual useRequest）----
   const { run: runEnter, loading: entering } = useRequest(
@@ -273,7 +322,7 @@ export function useAgentSidebarTree({
   // ---- 删除智能体（manual useRequest）----
   const { run: runDeleteAgent, loading: deleting } = useRequest(
     async (agent: AgentInfo) => {
-      const deletingEnvironmentIds = [...envConfigMapRef.current.entries()]
+      const deletingEnvironmentIds = [...(data?.envConfigMap.entries() ?? [])]
         .filter(([, agentConfigId]) => agentConfigId === agent.id)
         .map(([environmentId]) => environmentId);
 
@@ -331,6 +380,10 @@ export function useAgentSidebarTree({
     treeNodes,
     loading,
     showInitialLoading,
+    initialError: data ? undefined : error,
+    refresh,
+    pendingPinIds,
+    setPinned,
     runEnter,
     entering,
     enteringTargetId,

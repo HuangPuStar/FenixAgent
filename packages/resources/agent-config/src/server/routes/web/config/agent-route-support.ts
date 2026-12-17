@@ -2,7 +2,7 @@ import type { ActorContext, IdentityDirectory, WebErrSchema } from "@fenix/platf
 import { AppError, NotFoundError, ValidationError } from "@fenix/platform-sdk";
 import type * as z from "zod/v4";
 import { authorizeAgentBindings } from "../../../facades/agent-binding-authorization";
-import type { AuthorizedAgentConfig } from "../../../facades/agent-config-facade";
+import type { AgentConfigWithPin, AuthorizedAgentConfig } from "../../../facades/agent-config-facade";
 import type { UserAgentPreferencesPort } from "../../../ports/user-agent-preferences";
 import { getAgentConfigModule } from "../../../runtime";
 import {
@@ -85,13 +85,13 @@ function mapThrownError(error_: unknown): { status: number; code: string; messag
  *
  * 没有主体（未绑定组织的 API Key 等）一律 401：组织资源无法在没有组织上下文时被解析。
  */
-export async function runWebHandler(
+export async function runWebHandler<T extends WebHandlerResult>(
   // biome-ignore lint/suspicious/noExplicitAny: Elysia status 函数在自定义 response schema 下类型不稳定
   status: any,
   // biome-ignore lint/suspicious/noExplicitAny: Elysia store 类型未完全可表达
   store: any,
-  handler: (actor: ActorContext) => Promise<WebHandlerResult>,
-): Promise<WebHandlerResult> {
+  handler: (actor: ActorContext) => Promise<T>,
+): Promise<T | WebErrorBody> {
   const actor = store.actor as ActorContext | null;
   if (!actor) {
     return status(401, buildWebErrorBody("UNAUTHORIZED", "请求缺少组织上下文"));
@@ -143,7 +143,7 @@ function toUserConfigSubject(actor: ActorContext): { organizationId: string; use
   return { organizationId, userId: actor.userId };
 }
 
-function unauthorized(): WebHandlerResult {
+function unauthorized(): WebErrorBody {
   return buildWebErrorBody("UNAUTHORIZED", "请求缺少组织上下文");
 }
 
@@ -163,10 +163,7 @@ async function toSaveResult(agent: AuthorizedAgentConfig, organizationName: stri
  *
  * `knowledgeBaseCount` 复用已经取出的绑定集合，不再单独查一次绑定表。
  */
-async function toWebAgentItem(
-  agent: AuthorizedAgentConfig,
-  organizationName: string | undefined,
-): Promise<Record<string, unknown>> {
+async function toWebAgentItem(agent: AgentConfigWithPin, organizationName: string | undefined) {
   const { associations } = getAgentConfigModule();
   const [skillIds, mcpIds, siteAppIds, knowledgeBindings] = await Promise.all([
     associations.listSkillIds(agent.id),
@@ -188,6 +185,7 @@ async function toWebAgentItem(
 
   return {
     id: agent.id,
+    pinnedAt: agent.pinnedAt,
     name: agent.name,
     builtIn: isBuiltInAgent(agent.name),
     model: agent.model ?? null,
@@ -204,12 +202,12 @@ async function toWebAgentItem(
 }
 
 /** 构建 agent 列表视图，并补齐前端展示依赖的资源标签与当前用户的默认 Agent。 */
-async function handleList(actor: ActorContext, preferences: UserAgentPreferencesPort): Promise<WebHandlerResult> {
+async function handleList(actor: ActorContext, preferences: UserAgentPreferencesPort) {
   const subject = toUserConfigSubject(actor);
   if (!subject) return unauthorized();
 
   const { facade, identity } = getAgentConfigModule();
-  const { items } = await facade.list(actor);
+  const items = await facade.listWithPins(actor);
   const organizationNames = await resolveOrganizationNames(
     identity,
     items.map((item) => item.scope.organizationId),
@@ -219,7 +217,20 @@ async function handleList(actor: ActorContext, preferences: UserAgentPreferences
     items.map((item) => toWebAgentItem(item, organizationNames.get(item.scope.organizationId ?? ""))),
   );
 
-  return { success: true, data: { default_agent: userConfig.defaultAgent ?? null, agents } };
+  return { success: true as const, data: { default_agent: userConfig.defaultAgent ?? null, agents } };
+}
+
+/** 无请求体的个人偏好操作不可由客户端指定主体。 */
+async function handlePin(actor: ActorContext, id: string, body: unknown) {
+  if (body !== undefined) throw new ValidationError("置顶不接受请求体");
+  const pinnedAt = await getAgentConfigModule().facade.pinById(actor, id);
+  return { success: true as const, data: { pinnedAt } };
+}
+
+async function handleUnpin(actor: ActorContext, id: string, body: unknown) {
+  if (body !== undefined) throw new ValidationError("取消置顶不接受请求体");
+  await getAgentConfigModule().facade.unpinById(actor, id);
+  return { success: true as const, data: { pinnedAt: null } };
 }
 
 /** 读取单个 agent 详情，保留原接口返回结构以兼容现有前端状态。 */
@@ -452,8 +463,10 @@ export {
   handleDelete,
   handleGet,
   handleList,
+  handlePin,
   handleRestart,
   handleSet,
   handleSetDefault,
   handleTemplates,
+  handleUnpin,
 };

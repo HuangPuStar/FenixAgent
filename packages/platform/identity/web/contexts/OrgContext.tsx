@@ -1,5 +1,5 @@
 import { unwrap } from "@fenix/web-runtime/api/request";
-import { OrgSessionProvider } from "@fenix/web-runtime/contexts/org-session";
+import { OrgSessionProvider, orgSessionHeaders } from "@fenix/web-runtime/contexts/org-session";
 import { NS } from "@fenix/web-runtime/i18n/namespace";
 import { ACTIVE_ORG_STORAGE_KEY, readActiveOrgId } from "@fenix/web-runtime/lib/active-org";
 import { useNavigate } from "@tanstack/react-router";
@@ -44,9 +44,7 @@ function installFetchInterceptor() {
   window.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
     const activeOrgId = readActiveOrgId();
     if (activeOrgId) {
-      const headers = new Headers(init?.headers);
-      if (!headers.has("X-Active-Org-Id")) headers.set("X-Active-Org-Id", activeOrgId);
-      init = { ...init, headers };
+      init = { ...init, headers: orgSessionHeaders(activeOrgId, init?.headers) };
     }
     return origFetch(input, init);
   }) as typeof fetch;
