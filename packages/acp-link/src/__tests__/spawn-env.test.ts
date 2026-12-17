@@ -29,13 +29,36 @@ describe("buildAgentProcessEnv 环境白名单", () => {
     expect(env).not.toHaveProperty("ANTHROPIC_API_KEY");
   });
 
-  // RCS_* 与 ANTHROPIC_* 不做前缀放行：按前缀放宽会让宿主密钥随下一次改名重新泄漏。
-  test("不按 RCS_ 或 ANTHROPIC_ 前缀放行", () => {
+  test("默认只允许按 locale 前缀继承", () => {
     expect(AGENT_PROCESS_ENV_PREFIXES).toEqual(["LC_"]);
     const env = buildAgentProcessEnv({ RCS_SECRET_EXTRA: "declared" }, hostEnv());
 
     expect(env).toMatchObject({ RCS_SECRET_EXTRA: "declared" });
     expect(env).not.toHaveProperty("RCS_SECRET_PROVIDER");
+  });
+
+  test("追加多个前缀并保留 locale，下发值仍优先", () => {
+    const base = {
+      ...hostEnv(),
+      RCS_AGENT_INHERITED_ENV_PREFIXES: " INTEGRATION_, , tool_ ",
+      INTEGRATION_TOKEN: "host",
+      tool_URL: "https://example.com",
+      TOOL_URL: "different case",
+    };
+    const env = buildAgentProcessEnv({ INTEGRATION_TOKEN: "declared" }, base);
+
+    expect(env).toMatchObject({
+      LC_ALL: "zh_CN.UTF-8",
+      INTEGRATION_TOKEN: "declared",
+      tool_URL: "https://example.com",
+    });
+    expect(env).not.toHaveProperty("TOOL_URL");
+    expect(env).not.toHaveProperty("DATABASE_URL");
+  });
+
+  test.each(["", " , , "])("空前缀配置保留默认继承行为 (%j)", (config) => {
+    const base = { ...hostEnv(), RCS_AGENT_INHERITED_ENV_PREFIXES: config };
+    expect(buildAgentProcessEnv(undefined, base)).toEqual(buildAgentProcessEnv(undefined, hostEnv()));
   });
 
   // Agent CLI 启动依赖的基础变量（命令查找、用户目录、locale）必须保留。
