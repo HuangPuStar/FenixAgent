@@ -8,7 +8,7 @@ import { createInstance } from "i18next";
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { initReactI18next } from "react-i18next/initReactI18next";
-import type { ChatBodyRenderer, SessionStateSnapshot, ThreadEntry } from "../chat/types";
+import type { ChatBodyRenderer, ChatBodyRenderProps, SessionStateSnapshot, ThreadEntry } from "../chat/types";
 import { ChatView } from "../chat/view/ChatView";
 import en from "../i18n/locales/en/uiComponents.json";
 import { UI_COMPONENTS_NS } from "../i18n/namespace";
@@ -74,6 +74,59 @@ describe("ChatView 正文替换端口故障恢复", () => {
   afterEach(() => {
     act(() => root.unmount());
     window.document.body.replaceChildren();
+  });
+
+  // 贴底快照在首帧即可用于渲染，换代时也不能等到提交后才可读。
+  test("exposes the same bottom snapshot during render and after commit", async () => {
+    const slots: ChatBodyRenderProps[] = [];
+    const renderer: ChatBodyRenderer = (props) => {
+      slots.push(props);
+      return <div>{String(props.scrollAnchor.isAtBottom())}</div>;
+    };
+    for (const sessionId of ["A", "B"]) {
+      await act(async () => root.render(<ChatView entries={ENTRIES} sessionId={sessionId} renderBody={renderer} />));
+      expect(host.textContent).toBe(String(slots.at(-1)!.scrollAnchor.isAtBottom()));
+    }
+  });
+
+  // 会话切换保留滚动容器，但旧正文不能再扩大新窗口或改变新会话的阅读位置。
+  test("revokes saved history and scroll actions even after returning to the same session", async () => {
+    const entries = Array.from(
+      { length: 500 },
+      (_, i): ThreadEntry => ({
+        type: "user_message",
+        id: String(i),
+        content: String(i),
+      }),
+    );
+    const slots: ChatBodyRenderProps[] = [];
+    const renderer: ChatBodyRenderer = (props) => {
+      slots.push(props);
+      return <div>{props.entries.length}</div>;
+    };
+    const show = async (sessionId: string) => {
+      await act(async () => root.render(<ChatView entries={entries} sessionId={sessionId} renderBody={renderer} />));
+      return slots.at(-1)!;
+    };
+    const first = await show("A");
+    const scroller = host.querySelector<HTMLElement>("[data-slot=chat-conversation-content]")!.parentElement!;
+    Object.defineProperties(scroller, { scrollHeight: { value: 3000 }, clientHeight: { value: 240 } });
+    for (const id of ["B", "A"]) {
+      const current = await show(id);
+      scroller.scrollTop = 100;
+      act(() => {
+        first.onLoadEarlierHistory();
+        first.scrollAnchor.restoreAnchor({ historyScopeKey: "A", atBottom: false, scrollTop: 980 });
+      });
+      expect([slots.at(-1)!.entries.length, scroller.scrollTop]).toEqual([100, 100]);
+      expect(first.scrollAnchor.captureAnchor()).toBeNull();
+
+      act(() => {
+        current.onLoadEarlierHistory();
+        current.scrollAnchor.restoreAnchor({ historyScopeKey: id, atBottom: false, scrollTop: 980 });
+      });
+      expect([slots.at(-1)!.entries.length, scroller.scrollTop]).toEqual([400, 980]);
+    }
   });
 
   // renderer 同步抛错时回退完整原版正文（含提示词导航与滚动锚点），不把故障扩散到输入和权限面板。

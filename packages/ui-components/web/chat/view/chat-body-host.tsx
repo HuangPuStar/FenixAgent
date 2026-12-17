@@ -17,6 +17,7 @@ interface ChatBodyHostProps {
   entries: readonly ThreadEntry[];
   sessionState: SessionStateSnapshot | null;
   historyScopeKey: string | null;
+  isScopeActive: () => boolean;
   isLoading: boolean;
   readonly: boolean;
   sessionReady: boolean;
@@ -49,6 +50,7 @@ export function ChatBodyHost({
   entries,
   sessionState,
   historyScopeKey,
+  isScopeActive,
   isLoading,
   readonly,
   sessionReady,
@@ -100,6 +102,8 @@ export function ChatBodyHost({
 
   const scrollAnchor = useMemo<TimelineScrollAnchorHandle>(() => {
     const captureAnchor = (): TimelineScrollAnchor | null => {
+      // 滚动节点跨会话复用，旧句柄自身持有的换代键不足以证明它仍属于当前正文。
+      if (!isScopeActive()) return null;
       const scroller = scrollRef.current;
       const content = contentRef.current;
       if (!scroller || !content) return null;
@@ -107,7 +111,7 @@ export function ChatBodyHost({
       return captureChatScrollAnchor({ scroller, content, historyScopeKey, atBottom: state.isNearBottom });
     };
     const restoreAnchor = (anchor: TimelineScrollAnchor | null) => {
-      if (!anchor || anchor.historyScopeKey !== historyScopeKey) return;
+      if (!isScopeActive() || !anchor || anchor.historyScopeKey !== historyScopeKey) return;
       const scroller = scrollRef.current;
       const content = contentRef.current;
       if (!scroller || !content) return;
@@ -131,12 +135,12 @@ export function ChatBodyHost({
     return {
       isAtBottom: () => isAtBottom,
       scrollToBottom: (behavior) => {
-        void scrollToBottom(behavior);
+        if (isScopeActive()) void scrollToBottom(behavior);
       },
       captureAnchor,
       restoreAnchor,
     };
-  }, [contentRef, historyScopeKey, isAtBottom, scrollRef, scrollToBottom, state, stopScroll]);
+  }, [contentRef, historyScopeKey, isAtBottom, isScopeActive, scrollRef, scrollToBottom, state, stopScroll]);
 
   const renderProps = useMemo<ChatBodyRenderProps>(
     () => ({
@@ -209,7 +213,7 @@ export function ChatBodyHost({
       >
         {renderBody && customActive ? (
           <ChatBodyErrorBoundary
-            key={`${historyScopeKey ?? "none"}:${renderBodyKey ?? "default"}`}
+            key={JSON.stringify([historyScopeKey, renderBodyKey])}
             historyScopeKey={historyScopeKey}
             // 边界先渲染一帧原版正文承接故障，随后宿主 setFailure 接管并重挂载同一原版正文；视觉不闪。
             fallback={<ChatClassicFallback render={renderDefault} />}

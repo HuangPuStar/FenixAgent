@@ -10,6 +10,7 @@ import { type MockChatSession, useMockChatSession } from "../chat/mocks/mock-cha
 import { MOCK_AGENT_ID, MOCK_RCS_SESSION_ID } from "../chat/mocks/mock-fixtures";
 import { ACPMain } from "../chat/shell/ACPMain";
 import { ChatInterface } from "../chat/shell/ChatInterface";
+import type { ChatInterfaceProps } from "../chat/shell/chat-interface-types";
 import type { ChatBodyRenderer, ChatBodyRenderProps } from "../chat/types";
 import en from "../i18n/locales/en/uiComponents.json";
 import { UI_COMPONENTS_NS } from "../i18n/namespace";
@@ -71,7 +72,9 @@ function ChatHarness({
   subscribeExternal,
   renderBody,
   historyScopeKey,
+  overrides,
 }: {
+  overrides?: Partial<ChatInterfaceProps>;
   historyScopeKey?: string;
   subscribeExternal?: ComposerExternalSubscribe;
   renderBody?: ChatBodyRenderer;
@@ -107,6 +110,7 @@ function ChatHarness({
       subscribeExternal={subscribeExternal}
       onNotice={() => {}}
       onStatsChange={() => {}}
+      {...overrides}
     />
   );
 }
@@ -188,6 +192,57 @@ describe("Chat 外壳接线", () => {
     expect(container.querySelector("textarea")?.value).toBe(suggestion.textContent?.trim());
   });
 
+  // 卡片异步确认后才提交时，复用最新权限与队列分流，换代后禁止直发和入队。
+  test("保存的正文提交回调按调用时的会话状态分流", async () => {
+    const events: string[] = [];
+    const slots: ChatBodyRenderProps[] = [];
+    const renderer: ChatBodyRenderer = (props) => {
+      slots.push(props);
+      return null;
+    };
+    const show = async (historyScopeKey: string, state: Partial<ChatInterfaceProps> = {}) => {
+      await act(async () =>
+        root.render(
+          <ChatHarness
+            renderBody={renderer}
+            historyScopeKey={historyScopeKey}
+            overrides={{
+              supportsUserInputQueue: true,
+              userInputQueue: { enabled: true, generation: "g", revision: 1, activeRequestId: null, items: [] },
+              onSendPrompt: async () => {
+                events.push("send");
+              },
+              onEnqueueUserInput: ({ originalDraft }) => {
+                events.push(`queue ${originalDraft}`);
+                return true;
+              },
+              ...state,
+            }}
+          />,
+        ),
+      );
+      return slots.at(-1)!.onSubmitText!;
+    };
+
+    const idle = await show("A");
+    const ready = session!.sessionState;
+    const running = { ...ready, loading: { kind: "session/respond" as const, since: 1 } };
+    await show("A", { readonly: true });
+    await act(async () => idle("readonly"));
+    await show("A", { sessionState: { ...ready, sessionStatus: "initializing" } });
+    await act(async () => idle("initializing"));
+    const busy = await show("A", { sessionState: running });
+    await act(async () => idle("running"));
+    await show("A");
+    await act(async () => busy("idle"));
+    await show("B", { sessionState: running });
+    await act(async () => busy("stale"));
+    await show("A");
+    await act(async () => idle("stale"));
+    expect(events).toEqual(["queue running", "send"]);
+  });
+
+  // 换代后仅当前正文能修改草稿。
   test("旧正文回调在换代后不能修改新会话草稿或追加引用", async () => {
     const slot = new Map<string, ChatBodyRenderProps>();
     const renderer: ChatBodyRenderer = (props) => {

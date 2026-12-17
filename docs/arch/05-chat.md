@@ -50,6 +50,8 @@
 5. 切换视图或 `renderBodyKey` 时外壳自动捕获/恢复滚动锚点；原版消息/回合根节点与自定义回合根节点标注 `data-chat-anchor={entryId}`（常量 `CHAT_SCROLL_ANCHOR_ATTR`）。自定义视图应为与原版同源的每个条目（含助手回复）标注同名锚点；仅按回合标注时，若原版捕获的是助手回复锚点会找不到匹配节点，退化为 `scrollTop`。活动链内部被独立滚动容器裁剪的条目不作为外层锚点。
 6. 自定义 renderer 应传入稳定引用；同步抛错时在同一外壳内回退原版正文（含提示词导航与选区动作）。诊断记录只含 `chat_body_renderer_error` 与换代键；React 默认的边界错误报告仍可能输出错误 message（浏览器控制台，仅当前用户可见），壳不额外记录正文或入参；会话/投影换代或更换 renderer 后自动恢复。
 7. 原版正文由独立 `DefaultChatBody`（`React.memo`）承载且不接收 `sessionState`；未启用插槽时 `sessionState` 更新不得触发正文重渲染。
+8. `ChatView` 以 `historyScopeKey ?? sessionId ?? null` 统一标识消息窗口、正文、故障回退与滚动锚点。换代键和 `renderBodyKey` 分别参与正文身份判断，任一变化都重挂载自定义正文。
+9. 会话换代或 `ChatView` 卸载后，旧正文的引用、建议提示词、文本提交、历史加载和滚动操作均失效，即使切回同名会话也不恢复。同一代的 `onSubmitText` 调用时使用最新已提交的发送入口，按当前运行和队列状态分流。只读、尚未就绪或撤销发送入口时不提交。
 
 ## 会话分组
 

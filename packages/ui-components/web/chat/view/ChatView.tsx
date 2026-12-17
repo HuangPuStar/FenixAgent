@@ -55,7 +55,7 @@ interface ChatViewProps {
   renderBodyKey?: string;
   /** 与原版正文共用的会话状态；未传入或未连接时为 null。 */
   sessionState?: SessionStateSnapshot | null;
-  /** 滚动锚点所属的会话/投影换代键。 */
+  /** 会话/投影换代键，未指定时使用 sessionId。 */
   historyScopeKey?: string | null;
   /** 只读模式；自定义正文的 onSubmitText 在此模式下为空操作。 */
   readonly?: boolean;
@@ -114,22 +114,16 @@ export const ChatView = React.memo(
     const { t } = useTranslation(UI_COMPONENTS_NS);
     const finalEmptyTitle = emptyTitle ?? t("chat.components.chatView.startConversation");
     const finalEmptyDescription = emptyDescription ?? t("chat.components.chatView.startConversationDesc");
+    const effectiveHistoryScopeKey = historyScopeKey ?? sessionId ?? null;
     // 大基线只挂载最近 100 条，避免单次提交 >500ms；更早消息由用户显式加载。
     const {
       visible: visibleEntries,
       hiddenCount,
       loadEarlier,
-    } = useChatRenderWindow(entries, historyScopeKey ?? sessionId, !preWindowed);
+    } = useChatRenderWindow(entries, effectiveHistoryScopeKey ?? undefined, !preWindowed);
     // 数据层已经截到 100 条时，ChatView 自身 hiddenCount 为 0；协议层还剩更早历史时仍要保留入口。
     const earlierCount = Math.max(hiddenCount, earlierMessageCount);
     const showEarlier = earlierCount > 0 || hasEarlierHistory;
-    const handleLoadEarlier = useCallback(() => {
-      if (hiddenCount > 0) {
-        loadEarlier();
-        return;
-      }
-      onLoadEarlierHistory?.();
-    }, [hiddenCount, loadEarlier, onLoadEarlierHistory]);
     // 滚动按钮只关心是否存在用户消息，memo 化避免每次渲染全量扫描
     const hasUserMessages = useMemo(() => visibleEntries.some((e) => e.type === "user_message"), [visibleEntries]);
     const userEntries = useMemo(
@@ -140,27 +134,42 @@ export const ChatView = React.memo(
       [visibleEntries],
     );
     // 用已提交的换代身份撤销旧回调，避免 A→B→A 时第一次 A 的回调复活。
-    const draftScope = useMemo(() => ({ key: historyScopeKey, active: false }), [historyScopeKey]);
+    const actionScope = useMemo(
+      () => ({ key: effectiveHistoryScopeKey, active: false, submit: undefined as ChatViewProps["onSubmitText"] }),
+      [effectiveHistoryScopeKey],
+    );
+    // 只发布已提交的发送入口，异步卡片保存的回调也必须遵守当前只读状态和队列分流。
     useInsertionEffect(() => {
-      draftScope.active = true;
+      actionScope.active = true;
+      actionScope.submit = renderBody && !readonly && sessionReady ? onSubmitText : undefined;
       return () => {
-        draftScope.active = false;
+        actionScope.active = false;
+        actionScope.submit = undefined;
       };
-    }, [draftScope]);
+    }, [actionScope, renderBody, readonly, sessionReady, onSubmitText]);
+    const isScopeActive = useCallback(() => actionScope.active, [actionScope]);
+    const handleLoadEarlier = useCallback(() => {
+      if (!actionScope.active) return;
+      if (hiddenCount > 0) {
+        loadEarlier();
+        return;
+      }
+      onLoadEarlierHistory?.();
+    }, [actionScope, hiddenCount, loadEarlier, onLoadEarlierHistory]);
     const draftActions = useMemo(
       () => ({
         quote: onQuote
           ? (text: string, id?: string) => {
-              if (draftScope.active) onQuote(text, id);
+              if (actionScope.active) onQuote(text, id);
             }
           : undefined,
         suggest: onApplySuggestedPrompt
           ? (prompt: string) => {
-              if (draftScope.active) onApplySuggestedPrompt(prompt);
+              if (actionScope.active) onApplySuggestedPrompt(prompt);
             }
           : undefined,
       }),
-      [draftScope, onQuote, onApplySuggestedPrompt],
+      [actionScope, onQuote, onApplySuggestedPrompt],
     );
     // 原版正文 props 对象保持引用稳定，renderDefault 只创建元素、不执行 Hooks。
     const defaultBodyProps = useMemo<DefaultChatBodyProps>(
@@ -203,12 +212,7 @@ export const ChatView = React.memo(
       ],
     );
     const renderDefault = useCallback(() => <DefaultChatBody {...defaultBodyProps} />, [defaultBodyProps]);
-    // 直接使用 ChatView 时同样遵守插槽契约：只读或会话未就绪时调用为空操作；未注入时保持 undefined。
-    const guardedSubmitText = useMemo(() => {
-      if (!onSubmitText) return;
-      if (readonly || !sessionReady) return () => {};
-      return onSubmitText;
-    }, [onSubmitText, readonly, sessionReady]);
+    const submitText = useCallback((text: string) => actionScope.submit?.(text), [actionScope]);
 
     return (
       <SubAgentToolCallGroupContext.Provider value={renderSubAgentToolGroup}>
@@ -218,7 +222,8 @@ export const ChatView = React.memo(
             renderBodyKey={renderBodyKey}
             entries={visibleEntries}
             sessionState={sessionState ?? null}
-            historyScopeKey={historyScopeKey ?? null}
+            historyScopeKey={effectiveHistoryScopeKey}
+            isScopeActive={isScopeActive}
             isLoading={isLoading}
             readonly={readonly}
             sessionReady={sessionReady}
@@ -233,7 +238,7 @@ export const ChatView = React.memo(
             onQuote={draftActions.quote}
             onApplySuggestedPrompt={draftActions.suggest}
             onOpenWorkspaceFile={onOpenWorkspaceFile}
-            onSubmitText={guardedSubmitText}
+            onSubmitText={onSubmitText ? submitText : undefined}
             hasUserMessages={hasUserMessages}
             userEntries={userEntries}
             renderDefault={renderDefault}

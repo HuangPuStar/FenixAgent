@@ -149,7 +149,8 @@ function CustomBodyHost({
 ### 3. 会话切换与卸载
 
 - `ChatInterface` 将统一的 `effectiveHistoryScopeKey`（`historyScopeKey ?? rcsSessionId ?? detailSessionId ?? activeSessionId ?? null`）透传给 `ChatView`。
-- `<CustomBodyHost key={`${effectiveHistoryScopeKey ?? "none"}:${renderBodyKey ?? "default"}`} />` 在会话或投影换代时强制卸载重建，旧渲染器内部状态立刻释放，不串会话。
+- `ChatView` 未收到换代键时使用 `sessionId ?? null`。错误边界以 `JSON.stringify([effectiveHistoryScopeKey, renderBodyKey])` 为键，任一维度变化时重建自定义正文。
+- 换代或 `ChatView` 卸载时撤销旧正文的引用、建议提示词、文本提交、历史加载和滚动操作。同一代的 `onSubmitText` 在调用时遵守最新已提交的只读、就绪与队列状态。
 - 使用方不得跨 `historyScopeKey` 缓存旧 `entries`，且异步回调在触发宿主动作前应自行核对当前 `sessionId` / `historyScopeKey`。
 
 ### 4. 自动滚动锚点捕获与恢复

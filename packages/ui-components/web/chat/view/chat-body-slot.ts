@@ -41,7 +41,7 @@ export interface ChatBodyRenderProps {
   readonly entries: readonly ThreadEntry[];
   /** 当前会话快照；初始化、未连接或无会话时为 null。 */
   readonly sessionState: SessionStateSnapshot | null;
-  /** 会话/投影换代键（与 ChatInterface 窗口归属同源）。 */
+  /** 会话/投影换代键（独立使用 ChatView 时默认取 sessionId）。 */
   readonly historyScopeKey: string | null;
   readonly isLoading: boolean;
   readonly readonly: boolean;
@@ -64,7 +64,7 @@ export interface ChatBodyRenderProps {
   /**
    * 可选：经 ChatInterface 完整提交链路发送纯文本消息
    * （自动复用无会话懒创建、运行中 peri steer 入队与 flushContext）。
-   * readonly 或 !sessionReady 时调用为空操作。
+   * 调用时使用本代最新提交入口，换代、卸载、只读或会话未就绪时为空操作。
    */
   readonly onSubmitText?: (text: string) => Promise<void> | void;
   /**

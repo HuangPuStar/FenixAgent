@@ -129,80 +129,79 @@ describe("ChatView 正文替换端口", () => {
     expect(host.querySelector('[data-testid="custom-body"]')?.textContent).toContain("classic hello");
   });
 
-  // 会话/投影换代必须重建正文 renderer，不能把上一代的组件状态带进新会话。
-  test("remounts the custom body when the history scope changes", async () => {
+  // 换代键和视图键各自决定正文身份，缺省值或分隔符不得与业务字符串碰撞。
+  test.each([
+    ["scope", "A", "board", "B", "board"],
+    ["view", "A", "timeline", "A", "board"],
+    ["missing view", "A", undefined, "A", "default"],
+    ["missing scope", undefined, "board", "none", "board"],
+    ["delimiter", "s:t", "v", "s", "t:v"],
+  ] as const)("remounts the custom body on %s changes", async (_, scope, view, nextScope, nextView) => {
     let mounts = 0;
-    function StatefulBody() {
+    const renderer: ChatBodyRenderer = () => {
       useEffect(() => {
         mounts += 1;
       }, []);
-      return <div data-testid="stateful-body">stateful</div>;
-    }
-    const renderer: ChatBodyRenderer = () => <StatefulBody />;
+      return null;
+    };
+    const show = (historyScopeKey?: string, renderBodyKey?: string) =>
+      act(async () =>
+        root.render(
+          <ChatView
+            entries={ENTRIES}
+            historyScopeKey={historyScopeKey}
+            renderBody={renderer}
+            renderBodyKey={renderBodyKey}
+          />,
+        ),
+      );
 
-    await act(async () =>
-      root.render(
-        <ChatView
-          entries={ENTRIES}
-          preWindowed
-          sessionState={SESSION}
-          historyScopeKey="scope-a"
-          renderBody={renderer}
-        />,
-      ),
-    );
-    expect(mounts).toBe(1);
-    await act(async () =>
-      root.render(
-        <ChatView
-          entries={ENTRIES}
-          preWindowed
-          sessionState={SESSION}
-          historyScopeKey="scope-b"
-          renderBody={renderer}
-        />,
-      ),
-    );
+    await show(scope, view);
+    await show(nextScope, nextView);
     expect(mounts).toBe(2);
   });
 
-  // 同一 renderer 函数内切换子视图时，renderBodyKey 必须重挂载自定义正文。
-  test("remounts the custom body when renderBodyKey changes", async () => {
-    let mounts = 0;
-    function StatefulBody() {
-      useEffect(() => {
-        mounts += 1;
-      }, []);
-      return <div data-testid="stateful-body">stateful</div>;
+  // 独立使用时仅传 sessionId 也要隔离正文状态与操作，回到同名会话不能复活第一次的回调。
+  test("isolates custom body actions across A → B → A with only sessionId", async () => {
+    const events: string[] = [];
+    const record = (text: string) => {
+      events.push(text);
+    };
+    const slots: ChatBodyRenderProps[] = [];
+    const renderer: ChatBodyRenderer = (props) => {
+      const [initial] = useState(props.sessionId);
+      slots.push(props);
+      return <div>{initial}</div>;
+    };
+    const show = async (sessionId: string) => {
+      await act(async () =>
+        root.render(
+          <ChatView
+            entries={ENTRIES}
+            sessionId={sessionId}
+            renderBody={renderer}
+            onQuote={record}
+            onApplySuggestedPrompt={record}
+            onSubmitText={record}
+          />,
+        ),
+      );
+      const slot = slots.at(-1)!;
+      expect(slot.historyScopeKey).toBe(sessionId);
+      expect(host.textContent).toBe(sessionId);
+      return slot;
+    };
+    const first = await show("A");
+    for (const id of ["B", "A"]) {
+      const current = await show(id);
+      first.onQuote?.("stale quote");
+      first.onApplySuggestedPrompt?.("stale prompt");
+      await first.onSubmitText?.("stale submit");
+      current.onQuote?.(id);
+      current.onApplySuggestedPrompt?.(id);
+      await current.onSubmitText?.(id);
     }
-    const renderer: ChatBodyRenderer = () => <StatefulBody />;
-
-    await act(async () =>
-      root.render(
-        <ChatView
-          entries={ENTRIES}
-          preWindowed
-          sessionState={SESSION}
-          historyScopeKey="scope-a"
-          renderBody={renderer}
-          renderBodyKey="timeline"
-        />,
-      ),
-    );
-    expect(mounts).toBe(1);
-    await act(async () =>
-      root.render(
-        <ChatView
-          entries={ENTRIES}
-          preWindowed
-          sessionState={SESSION}
-          historyScopeKey="scope-a"
-          renderBody={renderer}
-          renderBodyKey="board"
-        />,
-      ),
-    );
-    expect(mounts).toBe(2);
+    expect(events).toEqual(["B", "B", "B", "A", "A", "A"]);
   });
 
   // 自定义正文必须解除原版窄栏并隐藏提示词导航；原版路径保持窄栏与导航轨。
@@ -389,6 +388,33 @@ describe("ChatView 正文替换端口", () => {
     await renderAt({ ...SESSION, status: "running" }, () => {});
     await renderAt({ ...SESSION, status: "idle" }, () => {});
     expect(entryLengthReads).toBe(baseline);
+  });
+
+  // 宿主撤销或替换发送入口后，异步确认不能再调用旧入口，卸载后也不得提交。
+  test("resolves the latest submit handler until the view unmounts", async () => {
+    const events: string[] = [];
+    const slots: ChatBodyRenderProps[] = [];
+    const renderer: ChatBodyRenderer = (props) => {
+      slots.push(props);
+      return null;
+    };
+    const show = (onSubmitText?: ChatBodyRenderProps["onSubmitText"]) =>
+      act(async () => root.render(<ChatView entries={ENTRIES} renderBody={renderer} onSubmitText={onSubmitText} />));
+
+    await show(() => {
+      events.push("old");
+    });
+    const saved = slots.at(-1)!.onSubmitText!;
+    await show();
+    expect(slots.at(-1)!.onSubmitText).toBeUndefined();
+    await saved("disabled");
+    await show((text) => {
+      events.push(text);
+    });
+    await saved("current");
+    await act(async () => root.render(null));
+    await saved("unmounted");
+    expect(events).toEqual(["current"]);
   });
 
   // 直接使用 ChatView 时也遵守提交契约：只读或会话未就绪时 onSubmitText 为空操作。
