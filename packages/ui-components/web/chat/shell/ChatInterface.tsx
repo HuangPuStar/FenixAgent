@@ -115,8 +115,6 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
     return projectEntries(timelineWindow.visible);
   }, [timelineWindow.visible, projectEntries]);
 
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const errorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // 追踪用户主动取消操作，避免取消后触发错误提示
   const userCancelledRef = useRef(false);
   // ACP 返回的真实 token 用量（prompt/complete 响应），供输入岛上下文计展示
@@ -133,11 +131,6 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
   }, [activeSessionId, onSessionCreated]);
 
   const resetThreadState = useCallback(() => {
-    setErrorMessage(null);
-    if (errorTimerRef.current) {
-      clearTimeout(errorTimerRef.current);
-      errorTimerRef.current = null;
-    }
     userCancelledRef.current = false;
     setPromptUsage(null);
   }, []);
@@ -167,30 +160,33 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
     [emitComposerInput],
   );
 
-  // 取回只向输入岛追加，队列状态以 Session Doc 为准。
+  const restoreDraft = useCallback(
+    (text: string) => emitComposerInput({ type: "restore-draft", prompt: text }),
+    [emitComposerInput],
+  );
   const queue = useUserInputQueueActions({
     supportsUserInputQueue,
     queue: userInputQueue,
     onEnqueueUserInput,
     onDispatchUserInputs,
     onTakebackUserInput,
-    restoreDraft: useCallback(
-      (text: string) => emitComposerInput({ type: "restore-draft", prompt: text }),
-      [emitComposerInput],
-    ),
+    restoreDraft,
     actionFailedMessage: t("chat.components.userInputQueue.actionFailed"),
   });
 
-  // 提交分流（peri steer 交互 1）：队列可用且（turn 运行中 或 队列非空）时，提交入队而不是直发——
-  // 运行中提交不打断当前执行；队列非空时也不越过队首直接插队。
+  // 运行中提交不打断当前执行，队列非空时也不越过队首。
   const queueSubmitActive = queue.enabled && (isLoading || queue.hasItems);
 
-  // 提交链路（归一化 ContentBlock[] + 无会话时缓存 prompt 并等待就绪）
-  const handleChatInputSubmit = useChatInputSubmit({
+  const pendingEnabled = !readonly && sessionReady && !mismatched;
+  const {
+    submit: handleChatInputSubmit,
+    draft,
+    dismissDraft,
+  } = useChatInputSubmit({
     isLoading,
     activeSessionId,
     pendingScopeKey: JSON.stringify([agentId, rcsSessionId, detailSessionId, contextKey]),
-    pendingEnabled: !readonly && sessionReady && !mismatched,
+    pendingEnabled,
     queueSubmitActive,
     onEnqueuePrompt: queue.enqueue,
     scenePrompt,
@@ -329,7 +325,7 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
       pendingQuestions,
       renderEntries,
       promptUsage,
-      errorMessage,
+      hasUnsentDraft: Boolean(draft),
     },
     chatState,
     sessionState,
@@ -430,20 +426,26 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
               </div>
             )}
 
-            {/* Error banner */}
-            {errorMessage && (
-              <div className="mx-auto max-w-3xl w-full px-4 sm:px-8 pb-1">
-                <div className="rounded-lg bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 px-3 py-2 text-sm text-red-700 dark:text-red-300 flex items-center justify-between">
-                  <span>{errorMessage}</span>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    onClick={() => setErrorMessage(null)}
-                    className="ml-2 h-6 w-6 text-red-500 hover:text-red-700 dark:text-red-400 dark:hover:text-red-200 flex-shrink-0"
-                  >
-                    {"\u00D7"}
-                  </Button>
-                </div>
+            {draft && (
+              <div role="alert" className="mx-auto flex max-w-3xl flex-wrap items-center gap-2 px-4 pb-1 text-sm">
+                <span>
+                  {draft.confirmed
+                    ? t("chat.components.chatInterface.createdNotSent")
+                    : t("chat.components.chatInterface.creationUnconfirmed")}
+                </span>
+                <Button
+                  size="sm"
+                  disabled={!pendingEnabled}
+                  onClick={() => {
+                    restoreDraft(draft.text);
+                    dismissDraft();
+                  }}
+                >
+                  {t("chat.components.chatInterface.restoreDraft")}
+                </Button>
+                <Button size="sm" variant="ghost" onClick={dismissDraft}>
+                  {t("chat.components.chatInterface.discardDraft")}
+                </Button>
               </div>
             )}
 

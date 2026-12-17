@@ -47,7 +47,7 @@ function Harness({ options }: { options: Partial<ChatInputSubmitOptions> }) {
     sessionCreateFailedMessage: "session-failed",
     sendPromptFailedMessage: "send-failed",
     ...options,
-  });
+  }).submit;
   return null;
 }
 

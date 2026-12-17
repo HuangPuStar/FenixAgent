@@ -137,6 +137,10 @@
       },
       "chatInterface": {
         "agentPlaceholder": "给智能体发送消息…",
+        "createdNotSent": "会话已创建，消息尚未发送。",
+        "creationUnconfirmed": "未能确认会话是否已创建，消息尚未发送。",
+        "restoreDraft": "取回到输入框",
+        "discardDraft": "丢弃草稿",
         "readonlyMode": "只读模式 — 无法发送消息",
         "sendPromptFailed": "消息发送失败，请重试",
         "sessionCreateFailed": "创建会话失败，消息未发送",

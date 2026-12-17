@@ -294,7 +294,7 @@ function SubmitHarness({
   options: Partial<ChatInputSubmitOptions>;
   capture: (submit: (message: ChatInputMessage) => Promise<void>) => void;
 }) {
-  const submit = useChatInputSubmit({ ...BASE_SUBMIT_OPTIONS, ...options });
+  const { submit } = useChatInputSubmit({ ...BASE_SUBMIT_OPTIONS, ...options });
   capture(submit);
   return null;
 }

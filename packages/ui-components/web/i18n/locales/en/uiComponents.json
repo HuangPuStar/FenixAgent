@@ -137,6 +137,10 @@
       },
       "chatInterface": {
         "agentPlaceholder": "Send a message to the agent...",
+        "createdNotSent": "The session was created, but the message was not sent.",
+        "creationUnconfirmed": "Session creation could not be confirmed. The message was not sent.",
+        "restoreDraft": "Restore to input",
+        "discardDraft": "Discard draft",
         "readonlyMode": "Read-only mode — cannot send messages",
         "sendPromptFailed": "The message could not be sent. Please try again.",
         "sessionCreateFailed": "The session could not be created; the message was not sent.",

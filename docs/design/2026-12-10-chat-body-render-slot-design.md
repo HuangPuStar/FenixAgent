@@ -149,7 +149,7 @@ function CustomBodyHost({
 ### 3. 会话切换与卸载
 
 - `ChatPanel` 等待 Session Doc 的绑定键与当前投影换代键一致后才挂载自定义正文，防止首帧用上一会话的快照初始化局部状态。
-- `ChatInterface` 让数据窗口和正文共用宿主的 `historyScopeKey`。缺省时使用 `JSON.stringify([agentId, rcsSessionId, detailSessionId, activeSessionId, snapshot?.acpSessionId])`，同一实例内切换 ACP 会话也会换代。自定义正文接入时，缺失的快照按空 ID 处理。两份快照的会话 ID 不一致时，暂停正文挂载与提交，双空仍可懒创建。正文触发的首条消息只向本次创建回执确认的会话补发，须等待活跃会话与快照对齐且可写。无回执、实例或业务上下文变化时不补发。
+- `ChatInterface` 让数据窗口和正文共用宿主的 `historyScopeKey`。缺省时使用 `JSON.stringify([agentId, rcsSessionId, detailSessionId, activeSessionId, snapshot?.acpSessionId])`，同一实例内切换 ACP 会话也会换代。自定义正文接入时，缺失的快照按空 ID 处理。两份快照的会话 ID 不一致时，暂停正文挂载与提交，双空仍可懒创建。正文触发的首条消息只向本次创建回执确认的会话补发，须等待活跃会话与快照对齐且可写。如有在途直发，待其结束后按最新提交的权限和会话归属重新检查。外壳等待回执最多 20 秒，覆盖 ChatPanel 的 15 秒回执期限。收到回执后另等最多 20 秒。未确认创建或已创建但未能派发时，分别提示并停止自动补发，用户可取回原始正文追加到输入框或丢弃。切换实例、业务上下文或卸载外壳时清除待发内容与未取回的草稿。
 - `ChatView` 未收到换代键时使用 `sessionId ?? null`。错误边界以 `JSON.stringify([effectiveHistoryScopeKey, renderBodyKey])` 为键，任一维度变化时重建自定义正文。
 - 换代或 `ChatView` 卸载时撤销旧正文的引用、建议提示词、文本提交、历史加载和滚动操作。换代或发送入口变化时，在旧正文布局清理前撤销旧绑定。同一代的 `onSubmitText` 在调用时遵守最新已提交的只读、就绪与队列状态。
 - 使用方不得跨 `historyScopeKey` 缓存旧 `entries`，且异步回调在触发宿主动作前应自行核对当前 `sessionId` / `historyScopeKey`。

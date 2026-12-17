@@ -1,0 +1,217 @@
+import { afterEach, beforeEach, expect, jest, test } from "bun:test";
+import { initializeHappyDomWindow } from "@fenix/ui-components/testing";
+import { Window } from "happy-dom";
+import { createInstance } from "i18next";
+import { act, useLayoutEffect } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { initReactI18next } from "react-i18next/initReactI18next";
+import { useMockChatSession } from "../chat/mocks/mock-chat-store";
+import { ChatInterface } from "../chat/shell/ChatInterface";
+import type { ChatBodyRenderer, ChatBodyRenderProps } from "../chat/types";
+import en from "../i18n/locales/en/uiComponents.json";
+import { UI_COMPONENTS_NS } from "../i18n/namespace";
+
+const win = initializeHappyDomWindow(new Window());
+Object.assign(globalThis, {
+  window: win,
+  document: win.document,
+  navigator: win.navigator,
+  HTMLElement: win.HTMLElement,
+  customElements: win.customElements,
+  ResizeObserver: win.ResizeObserver,
+  getComputedStyle: win.getComputedStyle.bind(win),
+  requestAnimationFrame: win.requestAnimationFrame.bind(win),
+  cancelAnimationFrame: win.cancelAnimationFrame.bind(win),
+  IS_REACT_ACT_ENVIRONMENT: true,
+});
+void createInstance()
+  .use(initReactI18next)
+  .init({
+    lng: "en",
+    initAsync: false,
+    resources: { en: { [UI_COMPONENTS_NS]: en } },
+  });
+
+let host: HTMLDivElement;
+let root: Root;
+let body: ChatBodyRenderProps;
+let receipt: ReturnType<typeof Promise.withResolvers<string | null>>;
+let previous: ReturnType<typeof Promise.withResolvers<void>>;
+const sent: string[] = [];
+const notices: string[] = [];
+const copy = en.chat.components.chatInterface;
+const renderer: ChatBodyRenderer = (props) => {
+  body = props;
+  return null;
+};
+
+interface Frame {
+  id?: string;
+  readonly?: boolean;
+  scope?: string;
+  settle?: boolean;
+  restore?: boolean;
+  initializing?: boolean;
+}
+
+/** 在权限切换的提交阶段结束前一次发送，覆盖旧重试回调可能先于被动清理运行的窗口。 */
+function Harness({ id = "", readonly, scope = "original", settle, restore, initializing }: Frame) {
+  const mock = useMockChatSession();
+  useLayoutEffect(() => {
+    if (settle) previous.resolve();
+    if (restore) button(copy.restoreDraft).click();
+  }, [settle, restore]);
+  return (
+    <ChatInterface
+      {...mock}
+      rcsSessionId={scope}
+      readonly={readonly}
+      renderBody={renderer}
+      chatState={{ ...mock.chatState, activeSessionId: id, permissions: [] }}
+      sessionState={{
+        ...mock.sessionState,
+        acpSessionId: id,
+        sessionStatus: initializing ? "initializing" : "ready",
+        structuredMessages: [],
+        pendingQuestions: new Map(),
+      }}
+      scenePrompt="private scene"
+      flushContext={() => "private context"}
+      onCreateSession={() => receipt.promise}
+      onSendPrompt={async (blocks) => {
+        const last = blocks.at(-1);
+        sent.push(`${scope}/${id}/${last?.type === "text" ? last.text : ""}`);
+        if (id === "A") await previous.promise;
+      }}
+      onCancel={mock.cancel}
+      onSetMode={mock.setSessionMode}
+      onRespondPermission={mock.respondPermission}
+      onRespondQuestion={mock.respondQuestion}
+      onNotice={({ message }) => notices.push(message)}
+    />
+  );
+}
+
+function show(frame: Frame = {}) {
+  act(() => root.render(<Harness {...frame} />));
+}
+
+function start() {
+  show();
+  act(() => {
+    void body.onSubmitText?.("first");
+  });
+}
+
+function button(label: string) {
+  const target = [...host.querySelectorAll("button")].find((item) => item.textContent === label);
+  if (!target) throw new Error(`Missing button: ${label}`);
+  return target;
+}
+
+beforeEach(() => {
+  jest.useFakeTimers();
+  receipt = Promise.withResolvers<string | null>();
+  previous = Promise.withResolvers<void>();
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+  jest.useRealTimers();
+  sent.length = 0;
+  notices.length = 0;
+});
+
+// 14 秒的回执仍然有效，投影等待不应共用创建阶段已消耗的预算。
+test("回执与目标投影都很慢时仍恰好补发一次", async () => {
+  start();
+  act(() => jest.advanceTimersByTime(14_000));
+  await act(async () => receipt.resolve("B"));
+  show({ id: "other" });
+  act(() => jest.advanceTimersByTime(14_000));
+  expect(sent).toEqual([]);
+  expect(notices).toEqual([]);
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+  show({ id: "B" });
+  show({ id: "B" });
+  act(() => jest.advanceTimersByTime(30_000));
+  expect(sent).toEqual(["original/B/first"]);
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+});
+
+// 旧直发结束时只按新提交的权限和目标决定是否补发，恢复可写后仍能消费原消息。
+test.each([
+  { readonly: true },
+  { initializing: true },
+  { id: "C" },
+  { scope: "other" },
+])("在途直发结束时重新检查本次提交的状态 %j", async (change) => {
+  show({ id: "A" });
+  act(() => {
+    void body.onSubmitText?.("previous");
+  });
+  start();
+  await act(async () => receipt.resolve("B"));
+  show({ id: "B" });
+  expect(sent).toEqual(["original/A/previous"]);
+  await act(async () => root.render(<Harness id="B" {...change} settle />));
+  expect(sent).toEqual(["original/A/previous"]);
+  show({ id: "B" });
+  show({ id: "B" });
+  expect(sent).toEqual("scope" in change ? ["original/A/previous"] : ["original/A/previous", "original/B/first"]);
+});
+
+// 未确认和已确认未派发的提示必须可区分；手动取回不覆盖新草稿，不暴露隐藏上下文。
+test.each(["空回执", "回执超时", "投影超时"])("%s后仅归还用户原文并停止自动补发", async (scenario) => {
+  start();
+  if (scenario !== "回执超时") await act(async () => receipt.resolve(scenario === "空回执" ? null : "B"));
+  show({ readonly: true });
+  act(() => jest.advanceTimersByTime(20_000));
+  expect(host.textContent).toContain(scenario === "投影超时" ? copy.createdNotSent : copy.creationUnconfirmed);
+  expect(button(copy.restoreDraft).disabled).toBe(true);
+  if (scenario === "回执超时") await act(async () => receipt.resolve("B"));
+  show({ id: "B" });
+  act(() => body.onApplySuggestedPrompt?.("existing"));
+  act(() => button(copy.restoreDraft).click());
+  expect(host.querySelector("textarea")?.value).toBe("existing\nfirst");
+  expect(host.textContent).not.toContain(copy.restoreDraft);
+  expect(sent).toEqual([]);
+});
+
+// 已可取回的消息也属于原实例，换代后不能恢复到其他实例或再次出现。
+test("实例切换撤销草稿恢复入口", async () => {
+  start();
+  await act(async () => receipt.resolve(null));
+  expect(host.textContent).toContain(copy.restoreDraft);
+  show({ scope: "other" });
+  expect(host.textContent).not.toContain(copy.restoreDraft);
+  show();
+  expect(host.textContent).not.toContain(copy.restoreDraft);
+});
+
+// 只读解除后，取回按钮可点击的第一帧就必须有输入框接收草稿。
+test("输入框重挂载当帧可取回草稿", async () => {
+  start();
+  await act(async () => receipt.resolve(null));
+  show({ readonly: true });
+  show({ restore: true });
+  expect(host.querySelector("textarea")?.value).toBe("first");
+  expect(host.textContent).not.toContain(copy.restoreDraft);
+  expect(sent).toEqual([]);
+});
+
+// 连续失败的消息各自保留，丢弃一条不影响后一条。
+test("丢弃时只移除当前提示对应的草稿", async () => {
+  start();
+  await act(async () => receipt.resolve(null));
+  await act(async () => body.onSubmitText?.("second"));
+  act(() => button(copy.discardDraft).click());
+  act(() => button(copy.restoreDraft).click());
+  expect(host.querySelector("textarea")?.value).toBe("second");
+  expect(host.textContent).not.toContain(copy.restoreDraft);
+  expect(sent).toEqual([]);
+});
