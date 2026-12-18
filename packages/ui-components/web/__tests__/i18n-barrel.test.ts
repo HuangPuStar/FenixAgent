@@ -62,7 +62,7 @@ const PKG_ROOT = resolve(WEB_ROOT, "..");
  *   耗时 `elapsed` 与不可用时 `timeUnavailable`。
  * 2026-10-20 汇总批次（待发送队列 + 子任务区）：两批合计 21 键，实测两份字典扁平键数均为 388。
  */
-const KEY_BASELINE = 462;
+const KEY_BASELINE = 465;
 
 const EN = JSON.parse(readFileSync(join(WEB_ROOT, "i18n/locales/en/uiComponents.json"), "utf8")) as Record<
   string,

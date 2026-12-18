@@ -86,15 +86,17 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
   const activeSessionId = chatState?.activeSessionId ?? null;
   const composerContextScope = rcsSessionId ?? activeSessionId ?? undefined;
 
-  // 独立宿主可能分帧更新两份投影。归属不一致时暂停正文，避免把旧内容交给新会话的发送入口。
   const mismatched = (activeSessionId ?? "") !== (snapshot?.acpSessionId ?? "");
   const switching = Boolean(renderBody && mismatched);
   const sessionState = switching ? null : snapshot;
   const isLoading = sessionState?.loading != null;
-  // 取消能力由 turn 独立决定，流式输出期间 loading 仍可非空。
   const canCancel = sessionState?.canCancel ?? false;
-  // 无会话时仍可提交首条消息以懒创建会话。
-  const sessionReady = !switching && sessionState?.sessionStatus !== "initializing";
+  // 仅提供 Chat Doc 的宿主仍可用原版输入框。两份快照确实冲突时保持禁用。
+  const composerReady = !snapshot || (!mismatched && snapshot.sessionStatus !== "initializing");
+  const sessionReady = !switching && composerReady;
+  const instanceKey = JSON.stringify([agentId, rcsSessionId, detailSessionId]);
+  const scopeKey = JSON.stringify([instanceKey, contextKey]);
+  const writable = !readonly && composerReady;
 
   const structuredMessages = sessionState?.structuredMessages;
   // RCS 标识实例，同一实例内切换 ACP 会话也要重置窗口并撤销旧正文操作。
@@ -115,9 +117,7 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
     return projectEntries(timelineWindow.visible);
   }, [timelineWindow.visible, projectEntries]);
 
-  // 追踪用户主动取消操作，避免取消后触发错误提示
   const userCancelledRef = useRef(false);
-  // ACP 返回的真实 token 用量（prompt/complete 响应），供输入岛上下文计展示
   const [promptUsage, setPromptUsage] = useState<TokenUsage | null>(null);
 
   const notifiedSessionRef = useRef<string | null>(null);
@@ -135,7 +135,6 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
     setPromptUsage(null);
   }, []);
 
-  // 空回执或失败都没有可归属的会话 ID。
   const requestCreateSession = useCallback(async (): Promise<string | null> => {
     try {
       const receipt = await onCreateSession();
@@ -148,13 +147,11 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
   }, [onCreateSession, onNotice, t]);
   const { subscribe: composerSubscribe, emit: emitComposerInput } = useComposerInputBridge(subscribeExternal);
 
-  // 建议提示词：替换草稿正文（ChatComposer 侧语义）。
   const handleApplySuggestedPrompt = useCallback(
     (prompt: string) => emitComposerInput({ type: "suggested-prompt", prompt }),
     [emitComposerInput],
   );
 
-  // 消息引用：追加一条待发送引用（配额判断与截断在 ChatComposer 内）。
   const handleQuote = useCallback(
     (text: string) => emitComposerInput({ type: "quote", quote: { text } }),
     [emitComposerInput],
@@ -165,6 +162,10 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
     [emitComposerInput],
   );
   const queue = useUserInputQueueActions({
+    instanceKey,
+    scopeKey,
+    sessionId: activeSessionId,
+    writable,
     supportsUserInputQueue,
     queue: userInputQueue,
     onEnqueueUserInput,
@@ -177,28 +178,19 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
   // 运行中提交不打断当前执行，队列非空时也不越过队首。
   const queueSubmitActive = queue.enabled && (isLoading || queue.hasItems);
 
-  const pendingEnabled = !readonly && sessionReady && !mismatched;
-  const {
-    submit: handleChatInputSubmit,
-    draft,
-    dismissDraft,
-    canRestore,
-    takeDraft,
-    onDraftChange,
-    onDraftReplace,
-    clearDraftRef,
-  } = useChatInputSubmit({
+  const recovery = useChatInputSubmit({
+    instanceKey,
     isLoading,
     activeSessionId,
-    pendingScopeKey: JSON.stringify([agentId, rcsSessionId, detailSessionId, contextKey]),
-    pendingEnabled,
-    composerEnabled: !readonly && sessionReady,
+    pendingScopeKey: scopeKey,
+    pendingEnabled: writable && !mismatched,
+    composerEnabled: writable,
+    connected: !connectionState || connectionState === "connected",
     queueSubmitActive,
     onEnqueuePrompt: queue.enqueue,
     scenePrompt,
     contextScope: composerContextScope,
     flushContext,
-    // 输入岛与发送边界共用同一个压缩端口（缺这里发送路径就丢失 >2MiB 图片的二次压缩）
     compressImage,
     onCreateSession,
     onSendPrompt,
@@ -208,6 +200,7 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
     sendPromptFailedMessage: t("chat.components.chatInterface.sendPromptFailed"),
   });
 
+  const { submit: handleChatInputSubmit, draft, onDraftReplace } = recovery;
   const subscribeInput = useCallback<typeof composerSubscribe>(
     (handler) =>
       composerSubscribe((event) => {
@@ -217,7 +210,6 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
     [composerSubscribe, onDraftReplace],
   );
 
-  // 只读或会话未就绪时为空操作；其余交给完整提交链路（懒创建、入队、flushContext）。
   const handleSubmitText = useCallback(
     (text: string) => {
       if (readonly || !sessionReady || !text.trim()) return;
@@ -246,7 +238,6 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
   // 面板与正文共享窗口，避免把窗口外的工具调用算入当前进度。
   const todoItems = useMemo(() => deriveTodoItems(renderEntries), [renderEntries]);
 
-  // 会话内被 Agent 修改过的文件列表 — 供状态面板展示与统计摘要回调消费
   const changedFiles = useMemo(() => extractChangedFiles(renderEntries), [renderEntries]);
 
   useEffect(() => {
@@ -259,18 +250,15 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
   }, [agentId, modelName, renderEntries, changedFiles, onStatsChange, structuredMessages?.length]);
 
   const handleNewSession = useCallback(async (): Promise<string | null> => {
-    // 正在等待 agent 响应时，阻止新建会话以避免状态混乱
     if (isLoading) {
       onNotice?.({ level: "warning", message: t("chat.components.acpMain.chatBusy") });
       return null;
     }
 
     resetThreadState();
-    // Create new session — YJS will update chatState.activeSessionId
     return requestCreateSession();
   }, [isLoading, resetThreadState, requestCreateSession, t, onNotice]);
 
-  // 当 contextKey 变化时自动开始新会话（仅在 contextKey 有值且发生变化时触发）
   const contextKeyRef = useRef(contextKey);
   useEffect(() => {
     if (contextKey !== undefined && contextKeyRef.current !== undefined && contextKeyRef.current !== contextKey) {
@@ -290,7 +278,6 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
   );
 
   const handleCancel = useCallback(() => {
-    // 标记为用户主动取消，后续错误提示不弹出
     userCancelledRef.current = true;
     onCancel();
   }, [onCancel]);
@@ -304,16 +291,12 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
     [chatState?.permissions],
   );
 
-  // AskUserQuestion 待应答问题（Session Doc pendingQuestions 投影，已过滤 pending+未过期）：
-  // 依赖收窄到 Map 引用本身（快照中其他字段变化不触发重建）
   const pendingQuestions = useMemo(() => {
     const map = sessionState?.pendingQuestions;
     if (!map || map.size === 0) return [];
     return Array.from(map.values());
   }, [sessionState?.pendingQuestions]);
 
-  // 按 Ctrl + Alt + Shift + D 即时输出当前完整状态快照。对象结构全部保留，
-  // 仅递归遮蔽密钥、token、密码、cookie 等敏感字段。
   useChatDebugSnapshot(() => ({
     capturedAt: new Date(),
     props: {
@@ -353,13 +336,10 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
   return (
     <OpenUIActionProvider value={openUIAction}>
       <div className="chat-interface-root flex h-full min-w-0 min-h-0 flex-1 overflow-hidden">
-        {/* chat-interface-column 是「唯一高度链」的语义钩子：高度链的声明已随 2026-09-28「伪深层」清理
-          就近取档到本行工具类与根节点 `.chat-interface-root`（两侧同名 `chat-layout.css` 同批清空删除）。 */}
         <div className="chat-interface-column relative flex flex-1 min-h-0 min-w-0 flex-col overflow-hidden bg-white">
           {/* Peri Task 详情抽屉（宿主渲染；未注入时任务行只读） */}
           {renderPeriTaskDetail && selectedPeriTask ? renderPeriTaskDetail(selectedPeriTask, close) : null}
 
-          {/* Chat messages — unified ChatView */}
           <ChatView
             entries={renderEntries}
             isLoading={switching || (isLoading && sessionReady)}
@@ -431,36 +411,57 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
               </div>
             )}
 
-            {draft && (
+            {draft ? (
               <div role="alert" className="mx-auto flex max-w-3xl flex-wrap items-center gap-2 px-4 pb-1 text-sm">
-                <span>
-                  {draft.targetSessionId
-                    ? t("chat.components.chatInterface.createdNotSent")
-                    : t("chat.components.chatInterface.creationUnconfirmed")}
-                </span>
-                <Button size="sm" disabled={!canRestore} onClick={() => takeDraft(restoreDraft)}>
-                  {t("chat.components.chatInterface.restoreDraft")}
-                </Button>
-                <Button size="sm" variant="ghost" onClick={dismissDraft}>
+                {draft.kind !== "body" ? (
+                  <>
+                    <span>{t("chat.components.chatInterface.interrupted")}</span>
+                    <Button size="sm" disabled={!recovery.retryEnabled} onClick={recovery.retryDirect}>
+                      {t("chat.components.chatInterface.retrySend")}
+                    </Button>
+                  </>
+                ) : (
+                  <>
+                    <span>
+                      {draft.targetSessionId
+                        ? t("chat.components.chatInterface.createdNotSent")
+                        : t("chat.components.chatInterface.creationUnconfirmed")}
+                    </span>
+                    <Button size="sm" disabled={!recovery.canRestore} onClick={() => recovery.takeDraft(restoreDraft)}>
+                      {t("chat.components.chatInterface.restoreDraft")}
+                    </Button>
+                  </>
+                )}
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={draft.kind !== "body" && recovery.retryBusy}
+                  onClick={recovery.dismissDraft}
+                >
                   {t("chat.components.chatInterface.discardDraft")}
                 </Button>
               </div>
+            ) : (
+              recovery.hasOtherDraft && (
+                <div role="status" className="mx-auto max-w-3xl px-4 pb-1 text-sm">
+                  {t("chat.components.chatInterface.returnToRetry")}
+                </div>
+              )
             )}
 
-            {/* ChatComposer — 玻璃磨砂命令岛，整合输入框 + 元信息条 */}
             {!readonly && (
               <div className="flex-shrink-0">
                 <ChatComposer
                   onSubmit={(message) => handleChatInputSubmit(message, { composer: true })}
-                  clearDraftRef={clearDraftRef}
-                  onDraftChange={onDraftChange}
+                  draftEditorRef={recovery.composerRef}
+                  onDraftChange={recovery.onDraftChange}
                   isLoading={isLoading}
                   onInterrupt={handleCancel}
                   canCancel={canCancel}
                   queueSubmitEnabled={queue.enabled}
-                  disabled={!sessionReady}
+                  disabled={!composerReady}
                   placeholder={
-                    sessionReady
+                    composerReady
                       ? t("chat.components.chatInterface.agentPlaceholder")
                       : t("chat.components.chatInterface.waitingSession")
                   }

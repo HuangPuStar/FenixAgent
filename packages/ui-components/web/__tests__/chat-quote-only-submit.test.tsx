@@ -26,8 +26,13 @@ afterAll(() => {
 });
 
 let root: Root | undefined;
+let recovery: ReturnType<typeof useChatInputSubmit>;
 let submit: (message: ChatInputMessage) => Promise<void>;
 const sent: ContentBlock[][] = [];
+function textOf(block: ContentBlock | undefined): string {
+  if (block?.type !== "text") throw new Error("预期收到文本块");
+  return block.text ?? "";
+}
 const fileQuote = {
   text: "选中的正文",
   omittedCharacterCount: 0,
@@ -36,7 +41,7 @@ const fileQuote = {
 
 /** 挂载真实发送 hook，在端口边界记录实际发出的消息。 */
 function Harness({ options }: { options: Partial<ChatInputSubmitOptions> }) {
-  submit = useChatInputSubmit({
+  recovery = useChatInputSubmit({
     isLoading: false,
     activeSessionId: "session-a",
     onCreateSession: async () => "session-a",
@@ -47,7 +52,8 @@ function Harness({ options }: { options: Partial<ChatInputSubmitOptions> }) {
     sessionCreateFailedMessage: "session-failed",
     sendPromptFailedMessage: "send-failed",
     ...options,
-  }).submit;
+  });
+  submit = recovery.submit;
   return null;
 }
 
@@ -70,7 +76,7 @@ test.each([undefined, "请解释选区"])("只有文件引用也发送完整上�
   await act(async () => submit({ text: " \n ", quoteContext }));
   expect(sent).toHaveLength(1);
   expect(sent[0]).toEqual([{ type: "text", text: `<system-reminder>\n${quoteContext}\n</system-reminder>` }]);
-  expect(parseChatQuotes(sent[0]?.[0]?.text ?? "")).toEqual([quote]);
+  expect(parseChatQuotes(textOf(sent[0]?.[0]))).toEqual([quote]);
 });
 
 // 聊天消息选区与文件选区使用同一个发送契约，不能只放行文件来源。
@@ -79,7 +85,7 @@ test("只有聊天引用时也可以发送", async () => {
   const quoteContext = serializeChatQuotes([{ text: "已有回答", omittedCharacterCount: 0 }]);
   await act(async () => submit({ text: "", quoteContext }));
   expect(sent).toHaveLength(1);
-  expect(parseChatQuotes(sent[0]?.[0]?.text ?? "")[0]?.text).toBe("已有回答");
+  expect(parseChatQuotes(textOf(sent[0]?.[0]))[0]?.text).toBe("已有回答");
 });
 
 // 真正空白提交不能靠场景提示词或后台上下文触发发送，也不能提前消费它们。
@@ -113,7 +119,7 @@ test("只有引用时沿用运行中入队路径", async () => {
   expect(sent).toHaveLength(0);
   expect(enqueued).toHaveLength(1);
   expect(enqueued[0]?.draft).toBe("");
-  expect(parseChatQuotes(enqueued[0]?.blocks[0]?.text ?? "")).toEqual([fileQuote]);
+  expect(parseChatQuotes(textOf(enqueued[0]?.blocks[0]))).toEqual([fileQuote]);
 });
 
 // 首条消息只有引用时先创建会话，绑定完成后恰好发送一次。
@@ -132,7 +138,7 @@ test("只有引用时可创建会话并在就绪后补发", async () => {
   mount();
   await act(async () => {});
   expect(sent).toHaveLength(1);
-  expect(parseChatQuotes(sent[0]?.[0]?.text ?? "")).toEqual([fileQuote]);
+  expect(parseChatQuotes(textOf(sent[0]?.[0]))).toEqual([fileQuote]);
 });
 
 // 无队列能力时保持运行中的发送限制，引用不能绕过原有并发保护。
@@ -140,4 +146,23 @@ test("运行中且不能入队时仍拦截引用提交", async () => {
   mount({ isLoading: true });
   await act(async () => submit({ text: "", quoteContext: serializeChatQuotes([fileQuote]) }));
   expect(sent).toHaveLength(0);
+});
+
+// 图片准备跨越会话切换时保留原始输入，重新准备时不能把图片或引用发送给新会话。
+test("准备图片时切换目标，仅允许原会话重试整条消息", async () => {
+  mount();
+  const image = { data: "YWJj", mimeType: "image/png" };
+  const quoteContext = serializeChatQuotes([fileQuote]);
+  const pending = submit({ text: "说明", images: [image], quoteContext, mcps: ["search"] });
+  mount({ activeSessionId: "session-b" });
+  await act(async () => pending);
+  expect(sent).toHaveLength(0);
+  expect(recovery.draft).toBeUndefined();
+  mount();
+  await act(async () => recovery.retryDirect());
+  expect(sent).toHaveLength(1);
+  expect(parseChatQuotes(textOf(sent[0]?.[0]))).toEqual([fileQuote]);
+  expect(textOf(sent[0]?.[1])).toContain("search");
+  expect(textOf(sent[0]?.[1])).toContain("说明");
+  expect(sent[0]?.[2]).toEqual({ type: "image", ...image });
 });

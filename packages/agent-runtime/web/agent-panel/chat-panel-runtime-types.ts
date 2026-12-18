@@ -12,13 +12,15 @@ import type { PeriTaskViewsResult } from "./chat-panel-host-ports";
 
 /** 回执丢失时保存原始输入，不能将旧会话输入自动改投到新会话。 */
 export interface PreservedPrompt {
-  commandId: string;
+  /** 尚未取得服务端命令代次时只保留本地输入，不构造命令 ID。 */
+  commandId: string | null;
   sessionId: string | null;
   content: unknown[];
   outcomeUnknown: boolean;
 }
 /** `ACPMain` 的出站回调集合（`sessionState.acpSessionId` 变化时重建，见下）。 */ export interface ChatPanelCallbacks {
-  onSendPrompt: (contentBlocks: unknown[]) => void;
+  /** 未接手时返回 false，进入宿主回执或恢复流程后由宿主负责。 */
+  onSendPrompt: (contentBlocks: unknown[]) => boolean;
   onCancel: () => void;
   /**
    * 创建会话并等待服务端创建回执。

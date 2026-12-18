@@ -58,10 +58,26 @@ interface Frame {
   restore?: boolean;
   initializing?: boolean;
   classic?: boolean;
+  contextKey?: string;
+  missing?: boolean;
+  reject?: boolean;
+  snapshotId?: string;
 }
 
 /** 在权限切换的提交阶段结束前一次发送，覆盖旧重试回调可能先于被动清理运行的窗口。 */
-function Harness({ id = "", readonly, scope = "original", settle, restore, initializing, classic }: Frame) {
+function Harness({
+  id = "",
+  readonly,
+  scope = "original",
+  settle,
+  restore,
+  initializing,
+  classic,
+  contextKey = "one",
+  missing,
+  reject,
+  snapshotId,
+}: Frame) {
   const mock = useMockChatSession();
   useLayoutEffect(() => {
     if (settle) previous.resolve();
@@ -70,16 +86,17 @@ function Harness({ id = "", readonly, scope = "original", settle, restore, initi
   return (
     <ChatInterface
       {...mock}
+      contextKey={contextKey}
       rcsSessionId={scope}
       readonly={readonly}
       renderBody={classic ? undefined : renderer}
       chatState={{ ...mock.chatState, activeSessionId: id, permissions: [] }}
       sessionState={
-        classic
+        classic || missing
           ? undefined
           : {
               ...mock.sessionState,
-              acpSessionId: id,
+              acpSessionId: snapshotId ?? id,
               sessionStatus: initializing ? "initializing" : "ready",
               structuredMessages: [],
               pendingQuestions: new Map(),
@@ -90,6 +107,7 @@ function Harness({ id = "", readonly, scope = "original", settle, restore, initi
       onCreateSession={() => receipt.promise}
       onSendPrompt={async (blocks) => {
         payloads.push(blocks.map((block) => (block.type === "text" ? (block.text ?? "") : block.type)));
+        if (reject) throw new Error("send rejected");
         const last = blocks.at(-1);
         sent.push(`${scope}/${id}/${last?.type === "text" ? last.text : ""}`);
         if (id === "A") await previous.promise;
@@ -251,7 +269,13 @@ test.each(["B", "C"])("普通输入等慢直发落定后仅向首次就绪的会
   act(() => jest.advanceTimersByTime(11_000));
   show({ id });
   await act(async () => previous.resolve());
-  if (id === "C") expect(sent).toEqual(["original/A/previous"]);
+  if (id === "C") {
+    expect(sent).toEqual(["original/A/previous"]);
+    expect(host.textContent).toContain(copy.returnToRetry);
+    show({ id: "B" });
+    expect(sent).toEqual(["original/A/previous"]);
+    await act(async () => button(copy.retrySend).click());
+  }
   show({ id: "B" });
   show({ id: "B" });
   expect(sent).toEqual(["original/A/previous", "original/B/normal"]);
@@ -362,6 +386,107 @@ test("慢直发期间两次懒创建的消息分别等自己的目标就绪", as
   expect(sent).toEqual(["original/A/previous", "original/C/normal"]);
   show({ id: "B", readonly: true });
   expect(sent).toHaveLength(2);
+  expect(button(copy.retrySend).disabled).toBe(true);
   show({ id: "B" });
+  await act(async () => button(copy.retrySend).click());
   expect(sent).toEqual(["original/A/previous", "original/C/normal", "original/B/openui"]);
+});
+
+// 已绑定的普通消息包含一次性上下文，切换业务后必须完整保留，回原目标手动重试且只发一次。
+test("跨业务切换中断普通补发，返回原业务和会话后才能重试", async () => {
+  show({ id: "A" });
+  act(() => {
+    void body.onSubmitText?.("previous");
+  });
+  show();
+  contexts.push("private B");
+  act(() => body.onApplySuggestedPrompt?.("waiting"));
+  sendComposer();
+  show({ id: "B" });
+  show({ id: "B", contextKey: "other" });
+  await act(async () => previous.resolve());
+  act(() => jest.advanceTimersByTime(30_000));
+  expect(host.textContent).toContain(copy.returnToRetry);
+  expect(host.textContent).not.toContain(copy.retrySend);
+  expect(host.textContent).not.toContain("private B");
+  show({ id: "C" });
+  expect(host.textContent).not.toContain(copy.retrySend);
+  show({ id: "B", initializing: true });
+  expect(button(copy.retrySend).disabled).toBe(true);
+  show({ id: "B" });
+  expect(sent).toEqual(["original/A/previous"]);
+  act(() => body.onApplySuggestedPrompt?.("fresh"));
+  const retry = button(copy.retrySend);
+  await act(async () => {
+    retry.click();
+    retry.click();
+  });
+  expect(payloads).toEqual([
+    ["private context", "private scene", "previous"],
+    ["private B", "waiting"],
+  ]);
+  expect(host.querySelector("textarea")?.value).toBe("fresh");
+  expect(host.textContent).not.toContain(copy.retrySend);
+});
+
+// 输入框原文不属于恢复项，离开时只撤回追加的文字，重复取回不重复拼接。
+test.each([{ contextKey: "other" }, { id: "C" }])("离开取回目标时保留独立输入 %j", async (change) => {
+  start();
+  await act(async () => receipt.resolve(null));
+  show({ id: "B" });
+  act(() => {
+    body.onApplySuggestedPrompt?.("existing\n\n");
+    button(copy.restoreDraft).click();
+  });
+  expect(host.querySelector("textarea")?.value).toBe("existing\nfirst");
+  show({ id: "B", ...change });
+  expect(host.querySelector("textarea")?.value).toBe("existing\n\n");
+  expect(host.textContent).not.toContain(copy.restoreDraft);
+  show({ id: "B" });
+  act(() => button(copy.restoreDraft).click());
+  expect(host.querySelector("textarea")?.value).toBe("existing\nfirst");
+  await act(async () => sendComposer());
+  expect(payloads).toEqual([["private context", "private scene", "existing\nfirst"]]);
+});
+
+// 可选快照缺失只阻止正文插槽，两个真实会话 ID 不一致时仍禁止输入。
+test("仅有 Chat Doc 时保留普通输入，错位快照不放行", async () => {
+  show({ id: "B" });
+  const old = body;
+  act(() => body.onApplySuggestedPrompt?.("ordinary"));
+  show({ id: "B", snapshotId: "C" });
+  expect(host.querySelector("textarea")?.disabled).toBe(true);
+  show({ id: "B", missing: true });
+  expect(host.querySelector("textarea")?.disabled).toBe(false);
+  await act(async () => old.onSubmitText?.("stale"));
+  await act(async () => sendComposer());
+  expect(sent).toEqual(["original/B/ordinary"]);
+});
+
+// 宿主异步拒绝重试时仍允许用户再试，不能在收到成功结果前删除唯一的完整消息。
+test("手动重试被拒绝时保留内容和重试入口", async () => {
+  show({ id: "A" });
+  act(() => {
+    void body.onSubmitText?.("previous");
+  });
+  show();
+  contexts.push("hidden");
+  act(() => body.onApplySuggestedPrompt?.("normal"));
+  sendComposer();
+  show({ id: "B" });
+  show({ id: "C" });
+  show({ id: "B", reject: true });
+  expect(button(copy.retrySend).disabled).toBe(true);
+  await act(async () => previous.resolve());
+  await act(async () => button(copy.retrySend).click());
+  expect(notices).toEqual([copy.sendPromptFailed]);
+  expect(button(copy.retrySend).disabled).toBe(false);
+  show({ id: "B" });
+  await act(async () => button(copy.retrySend).click());
+  expect(sent).toEqual(["original/A/previous", "original/B/normal"]);
+  expect(payloads.slice(1)).toEqual([
+    ["hidden", "normal"],
+    ["hidden", "normal"],
+  ]);
+  expect(host.textContent).not.toContain(copy.retrySend);
 });

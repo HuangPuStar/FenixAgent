@@ -63,7 +63,11 @@ export function useChatPanelActions({
   const [preservedPrompts, setPreservedPrompts] = useState<PreservedPrompt[]>([]);
   const preservedPrompt = preservedPrompts[0] ?? null;
   const preserve = useCallback((prompt: PreservedPrompt) => {
-    setPreservedPrompts((current) => [...current.filter((item) => item.commandId !== prompt.commandId), prompt]);
+    setPreservedPrompts((current) => {
+      const retained =
+        prompt.commandId === null ? current : current.filter((item) => item.commandId !== prompt.commandId);
+      return [...retained, prompt];
+    });
   }, []);
   const commandKey = useCallback((data: Record<string, unknown>) => {
     const { commandId: _ignored, ...intent } = data;
@@ -210,25 +214,43 @@ export function useChatPanelActions({
   }, []);
   const sendPrompt = useCallback(
     (content: unknown[]) => {
-      if (syncDegradedBlocked) return;
+      if (syncDegradedBlocked) {
+        toast.error(t("wsSendFailed"));
+        return false;
+      }
+      // 断线会卸载输入框。代次已清空但界面尚能点击时，由仍挂载的宿主接管未写入的消息。
+      if (!wsRef.current?.getCommandEpoch()) {
+        preserve({ commandId: null, sessionId, content: structuredClone(content), outcomeUnknown: false });
+        toast.error(t("wsSendFailed"));
+        return true;
+      }
       returnToLatestHistory?.().catch(() => false);
       sendAction({ action: "send_prompt", content, sessionId: sessionId ?? undefined });
+      // 写入失败时 sendViaWs 也已接管完整消息，由宿主恢复。
+      return true;
     },
-    [syncDegradedBlocked, returnToLatestHistory, sendAction, sessionId],
+    [syncDegradedBlocked, returnToLatestHistory, sendAction, sessionId, wsRef, t, preserve],
   );
   const retryPreservedPrompt = useCallback(() => {
     if (!preservedPrompt || preservedPrompt.outcomeUnknown || syncDegradedBlocked || !sessionId) return;
     // 用户显式确认当前目标后才建立新意图，旧输入的文本、图片与附件保持原样。
     const prompt = preservedPrompt;
-    setPreservedPrompts((current) => current.filter((item) => item.commandId !== prompt.commandId));
-    sendPrompt(prompt.content);
-  }, [preservedPrompt, syncDegradedBlocked, sessionId, sendPrompt]);
+    if (!wsRef.current?.getCommandEpoch()) {
+      toast.error(t("wsSendFailed"));
+      return;
+    }
+    if (sendPrompt(prompt.content)) {
+      setPreservedPrompts((current) => current.filter((item) => item !== prompt));
+    }
+  }, [preservedPrompt, syncDegradedBlocked, sessionId, sendPrompt, wsRef, t]);
   const dismissPreservedPrompt = useCallback(() => {
     if (!preservedPrompt) return;
     const dismissedId = preservedPrompt.commandId;
-    releaseCommandId(dismissedId);
-    settleNoticeScope(dismissedId);
-    setPreservedPrompts((current) => current.filter((prompt) => prompt.commandId !== dismissedId));
+    if (dismissedId !== null) {
+      releaseCommandId(dismissedId);
+      settleNoticeScope(dismissedId);
+    }
+    setPreservedPrompts((current) => current.filter((prompt) => prompt !== preservedPrompt));
   }, [preservedPrompt, releaseCommandId, settleNoticeScope]);
   const callbacks = useMemo(
     (): ChatPanelCallbacks => ({

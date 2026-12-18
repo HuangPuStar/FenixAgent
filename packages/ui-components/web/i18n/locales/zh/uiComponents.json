@@ -137,6 +137,9 @@
       },
       "chatInterface": {
         "agentPlaceholder": "给智能体发送消息…",
+        "interrupted": "这条消息尚未发送。",
+        "retrySend": "重新发送",
+        "returnToRetry": "有消息未发送。请返回原业务上下文和会话重试。",
         "createdNotSent": "会话已创建，消息尚未发送。",
         "creationUnconfirmed": "未能确认会话是否已创建，消息尚未发送。",
         "restoreDraft": "取回到输入框",

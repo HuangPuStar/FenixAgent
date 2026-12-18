@@ -151,3 +151,22 @@ describe("正文滚动锚点", () => {
     });
   });
 });
+
+// CSS 字符串转义必须同时保留换行后的十六进制数字，找不到时仍可回到像素位置。
+test.each(["\n", "\r", "\f"])("含换行 %j 的锚点通过 DOM 选择器恢复", async (separator) => {
+  const { Window } = await import("happy-dom");
+  const win = new Window();
+  try {
+    const content = win.document.createElement("div");
+    const row = win.document.createElement("div");
+    row.setAttribute(CHAT_SCROLL_ANCHOR_ATTR, `row${separator}1a`);
+    content.append(row);
+    const scroller = scrollerAt(70);
+    const anchor = captureChatScrollAnchor({ scroller, content, historyScopeKey: SCOPE, atBottom: false });
+    expect(resolveChatScrollRestore({ scroller, content, anchor }).type).toBe("offset");
+    row.remove();
+    expect(resolveChatScrollRestore({ scroller, content, anchor })).toEqual({ type: "scroll-top", top: 70 });
+  } finally {
+    await win.happyDOM.close();
+  }
+});

@@ -137,6 +137,9 @@
       },
       "chatInterface": {
         "agentPlaceholder": "Send a message to the agent...",
+        "interrupted": "This message has not been sent.",
+        "retrySend": "Send again",
+        "returnToRetry": "A message is unsent. Return to the original context and conversation to retry.",
         "createdNotSent": "The session was created, but the message was not sent.",
         "creationUnconfirmed": "Session creation could not be confirmed. The message was not sent.",
         "restoreDraft": "Restore to input",

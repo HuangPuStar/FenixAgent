@@ -99,7 +99,7 @@ export function resolveChatScrollRestore({
   return { type: "none" };
 }
 
-/** 只转义属性选择器中的反斜杠与双引号，避免锚点值破坏选择器。 */
+/** CSS 字符串不能含原始换行，十六进制转义后的空格防止吞掉紧邻的数字。 */
 function escapeAnchorValue(value: string): string {
-  return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  return value.replace(/[\\"]/g, "\\$&").replace(/[\n\r\f]/g, (ch) => `\\${ch.charCodeAt(0).toString(16)} `);
 }

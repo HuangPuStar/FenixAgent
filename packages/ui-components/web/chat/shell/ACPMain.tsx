@@ -10,7 +10,6 @@ import type { CompressImage, UploadComposerFiles } from "../composer/composer-fi
 import type {
   AvailableCommand,
   ChatStateSnapshot,
-  ContentBlock,
   PeriTaskViewProjection,
   SessionMode,
   SessionStateSnapshot,
@@ -22,6 +21,7 @@ import { ChatHeader } from "./ChatHeader";
 import { ChatInterface, type ChatInterfaceHandle } from "./ChatInterface";
 import type {
   BoundMcpOption,
+  ChatInterfaceProps,
   ChatNotice,
   ChatSpaceItem,
   ChatStatsSummary,
@@ -34,12 +34,6 @@ import { useAcpSessionBootstrap } from "./internal/use-acp-session-bootstrap";
 import { useSpaceActionRunner } from "./internal/use-space-action-runner";
 import { SessionSelectFallbackProvider, SidebarSessionList } from "./sidebar-session-list";
 
-/**
- * ACPMain 属性。复制自 `packages/chat-channel/web/components/ACPMain.tsx`（旧路径，已于 2026-09-21 由 8f364c109 删除）。
- * 纯化改动点：`sidebarOpen` / `onSidebarOpenChange` 取代 localStorage `acp-sidebar-open`；
- * `onNotice` 取代 sonner toast；并把宿主端口（`boundMcps` / `projectEntries` / `flushContext` /
- * Composer 上传相关回调 / `onStatsChange` / `onOpenWorkspaceFile`）透传给 ChatInterface。
- */
 interface ACPMainProps {
   agentId?: string;
   readonly?: boolean;
@@ -58,8 +52,7 @@ interface ACPMainProps {
   renderBodyKey?: string;
   connectionState?: string;
 
-  // ── 出站操作回调（替代 client 方法）──
-  onSendPrompt: (contentBlocks: ContentBlock[]) => Promise<void> | void;
+  onSendPrompt: ChatInterfaceProps["onSendPrompt"];
   onCancel: () => void;
   onCreateSession: () => SessionCreateReceipt | Promise<SessionCreateReceipt>;
   /** 返回操作是否发出；false 时会话引导与侧栏高亮必须保留失败状态。 */
@@ -72,7 +65,6 @@ interface ACPMainProps {
   /** AskUserQuestion 答案回传（按问题顺序；多选题答案为 string[]） */
   onRespondQuestion: (questionId: string, answers: Array<string | string[]>) => void;
 
-  // ── 状态 props（替代 client.state / client.xxx 读取）──
   supportsImages?: boolean;
   supportsLoadSession?: boolean;
   supportsResumeSession?: boolean;
@@ -84,7 +76,6 @@ interface ACPMainProps {
   modelName?: string;
   tokenUsage?: { totalTokens?: number; inputTokens?: number; outputTokens?: number; contextWindow?: number } | null;
 
-  // ── Peri Task 视图（切片 2，会话活动面板）──
   /** Session Doc tasks/taskOrder 派生任务视图（非终态在前排序，引用稳定） */
   periTasks?: readonly PeriTaskViewProjection[];
   /** tasks/taskOrder 子树是否已同步（未同步时任务面板显示加载态） */
@@ -92,7 +83,6 @@ interface ACPMainProps {
   /** Peri Task 详情抽屉注入槽（透传给 ChatInterface，见 `chat-interface-types`） */
   renderPeriTaskDetail?: (task: PeriTaskViewProjection, close: () => void) => ReactNode;
 
-  // ── 纯化新增端口 ──
   /**
    * 桌面侧边栏展开状态（受控）。不传时为非受控、默认展开。
    * 源实现把该状态持久化在 localStorage 键 `acp-sidebar-open`，持久化已移交宿主。
@@ -125,7 +115,6 @@ interface ACPMainProps {
   /** 运行时提示出口（透传给 ChatInterface，替代 sonner toast） */
   onNotice?: (notice: ChatNotice) => void;
 
-  // ── 待发送队列（peri steer，透传给 ChatInterface；语义见 chat-interface-types）──
   /** 能力位 `capabilities['peri.userInputQueue']` */
   supportsUserInputQueue?: boolean;
   /** Session Doc `userInputQueue` 投影 */
@@ -144,7 +133,6 @@ interface ACPMainProps {
   /** 会话统计摘要出口（透传给 ChatInterface，替代 window `chat:stats` 事件） */
   onStatsChange?: (stats: ChatStatsSummary) => void;
 
-  // ── space 分组（会话空间树）──
   /**
    * 空间列表（顺序即侧栏分组顺序）。**未注入时侧栏保持「今天/昨天/更早」时间分组**；
    * 注入后第一组固定为「默认」（未归属会话），`[]` 与 `undefined` 语义不同（未接入 vs 已加载为空）。
@@ -259,17 +247,6 @@ export function ACPMain({
   const chatRef = useRef<ChatInterfaceHandle>(null);
   const runSpaceAction = useSpaceActionRunner(onNotice);
 
-  // 侧边栏状态的持久化（源为 localStorage `acp-sidebar-open`）已移交宿主：见 `onSidebarOpenChange`。
-
-  // ── Callbacks（直接调用 props 回调）──
-  const handleSendPrompt = useCallback(
-    async (contentBlocks: ContentBlock[]) => {
-      const result = onSendPrompt(contentBlocks);
-      if (result instanceof Promise) await result;
-    },
-    [onSendPrompt],
-  );
-
   const handleCancel = useCallback(() => {
     onCancel();
   }, [onCancel]);
@@ -291,7 +268,6 @@ export function ACPMain({
   // 用户主动切换会话时收起移动端抽屉（自动恢复不动它）
   const closeMobileSidebar = useCallback(() => setMobileSidebarOpen(false), []);
 
-  // ── 会话引导与切换编排（300ms 防抖选最近会话 / 延迟 activeSessionId / 失败高亮回退）──
   const { sessions, initialActiveSessionId, setInitialActiveSessionId, sessionSelectFallback, handleSelectSession } =
     useAcpSessionBootstrap({
       connectionState,
@@ -306,7 +282,6 @@ export function ACPMain({
       onUserSessionSelected: closeMobileSidebar,
     });
 
-  // ── 组内新建会话：等 ChatInterface 的创建回执，拿到 session id 后才写归属 ──
   const handleCreateSessionInSpace = useCallback(
     async (spaceId: string | null) => {
       const chat = chatRef.current;
@@ -469,7 +444,7 @@ export function ACPMain({
               renderBody={renderBody}
               renderBodyKey={renderBodyKey}
               chatState={chatState}
-              onSendPrompt={handleSendPrompt}
+              onSendPrompt={onSendPrompt}
               onCancel={handleCancel}
               onCreateSession={handleCreateSession}
               onRespondPermission={handleRespondPermission}

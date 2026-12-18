@@ -6,11 +6,10 @@
  * 「队列只有 Session Doc 一份事实源」这条约束。
  *
  * 队列状态一律来自 `queue` 投影（Y.Doc），本 hook 不持有任何条目副本：三个操作只发出控制面
- * action，界面等 Y.Doc 回推后自然收敛（与用户消息由服务端写 Chat Doc 同一口径）。本地 state 只有
- * 一个**瞬时**失败条目——它不是队列状态，不参与渲染条目，仅承载「这次操作没送达 + 重试入口」。
+ * action，界面等 Y.Doc 回推后自然收敛（与用户消息由服务端写 Chat Doc 同一口径）。本地仅保存尚未交给 socket 的动作，按会话提供重试。
  */
 
-import { useCallback, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ContentBlock } from "../../types";
 import type { UserInputQueueEnqueueRequest, UserInputQueueItemView, UserInputQueueView } from "../chat-interface-types";
 
@@ -26,8 +25,33 @@ type FailedAction =
   | { kind: "dispatch"; inputIds: string[] }
   | { kind: "takeback"; inputId: string };
 
+/** 同一实例内的业务上下文和 ACP 会话共同确定重试目标。 */
+interface QueueTarget {
+  instanceKey: string;
+  scopeKey: string;
+  sessionId: string | null;
+}
+
+interface QueueFailure extends QueueTarget {
+  action: FailedAction;
+}
+
+/** 入队即使同文也是独立提交，派发和取回则由已有队列项确定意图。 */
+function sameOperation(a: FailedAction, b: FailedAction): boolean {
+  if (a.kind === "takeback" && b.kind === "takeback") return a.inputId === b.inputId;
+  if (a.kind === "dispatch" && b.kind === "dispatch") {
+    return a.inputIds.length === b.inputIds.length && a.inputIds.every((id, index) => id === b.inputIds[index]);
+  }
+  return a === b;
+}
+
+function sameTarget(a: QueueTarget, b: QueueTarget): boolean {
+  return a.instanceKey === b.instanceKey && a.scopeKey === b.scopeKey && a.sessionId === b.sessionId;
+}
+
 /** useUserInputQueueActions 选项。 */
-export interface UserInputQueueActionsOptions {
+export interface UserInputQueueActionsOptions extends QueueTarget {
+  writable: boolean;
   /** 能力位 `capabilities['peri.userInputQueue']`（宿主从 Session Doc agent.capabilities 派生） */
   supportsUserInputQueue?: boolean;
   /** Session Doc `userInputQueue` 投影；未注入时视为未启用 */
@@ -96,6 +120,10 @@ function toEnqueueRequest(content: ContentBlock[], originalDraft: string): UserI
  * 不给用户一个点了没反应的按钮。
  */
 export function useUserInputQueueActions({
+  instanceKey,
+  scopeKey,
+  sessionId,
+  writable,
   supportsUserInputQueue,
   queue,
   onEnqueueUserInput,
@@ -108,83 +136,106 @@ export function useUserInputQueueActions({
   // （直发 send_prompt）。把端口也算进来是防线——缺端口而仍把提交改道入队，用户的提交会被静默丢弃。
   const enabled = Boolean(supportsUserInputQueue) && queue?.enabled === true && Boolean(onEnqueueUserInput);
   const items = enabled ? (queue?.items ?? EMPTY_ITEMS) : EMPTY_ITEMS;
-  const canDispatch = enabled && Boolean(onDispatchUserInputs);
-  const canTakeback = enabled && Boolean(onTakebackUserInput);
+  const canDispatch = enabled && writable && Boolean(sessionId) && Boolean(onDispatchUserInputs);
+  const canTakeback = enabled && writable && Boolean(sessionId) && Boolean(onTakebackUserInput);
   const queuedIds: readonly string[] = enabled
     ? items.filter((item) => item.state === "queued").map((item) => item.inputId)
     : EMPTY_IDS;
 
-  /** 未送达的动作（重试入口按它重放，不靠递归闭包） */
-  const [failedAction, setFailedAction] = useState<FailedAction | null>(null);
+  // WebSocket 按当前绑定路由，重试必须同时核对来源和此刻已提交的发送端口。
+  const [failures, setFailures] = useState<QueueFailure[]>([]);
+  const target = useMemo(
+    () => ({ instanceKey, scopeKey, sessionId, writable, enabled }),
+    [instanceKey, scopeKey, sessionId, writable, enabled],
+  );
+  const current = useRef<typeof target | null>(null);
+  useLayoutEffect(() => {
+    current.current = target;
+    return () => {
+      current.current = null;
+    };
+  }, [target]);
+  useLayoutEffect(() => {
+    setFailures((entries) =>
+      entries.some((entry) => entry.instanceKey !== instanceKey)
+        ? entries.filter((entry) => entry.instanceKey === instanceKey)
+        : entries,
+    );
+  }, [instanceKey]);
 
-  const dismissFailure = useCallback(() => setFailedAction(null), []);
+  const failed = failures.find((entry) => sameTarget(entry, target));
+  const retry = useRef<QueueFailure | undefined>(undefined);
+  const dismissFailure = useCallback(() => {
+    setFailures((entries) => entries.filter((entry) => entry !== failed));
+  }, [failed]);
 
   const run = useCallback(
     (action: FailedAction): boolean => {
+      if (current.current !== target || !target.writable || !target.enabled || !target.sessionId) return false;
       switch (action.kind) {
         case "enqueue":
           return onEnqueueUserInput?.(toEnqueueRequest(action.content, action.originalDraft)) ?? false;
         case "dispatch":
+          if (!action.inputIds.every((id) => items.some((item) => item.inputId === id && item.state === "queued")))
+            return false;
           return onDispatchUserInputs?.(action.inputIds) ?? false;
-        case "takeback":
-          return onTakebackUserInput?.(action.inputId) ?? false;
+        case "takeback": {
+          const item = items.find((candidate) => candidate.inputId === action.inputId);
+          if (item?.state !== "queued" || !onTakebackUserInput?.(action.inputId)) return false;
+          restoreDraft(resolveTakebackDraft(item));
+          return true;
+        }
       }
     },
-    [onEnqueueUserInput, onDispatchUserInputs, onTakebackUserInput],
+    [target, items, onEnqueueUserInput, onDispatchUserInputs, onTakebackUserInput, restoreDraft],
   );
 
-  /**
-   * 统一出口：端口返回 false（未写入 socket）时留下可重试提示。
-   *
-   * 这里不自动重试也不吞掉失败——发送失败意味着这次操作对服务端**完全没发生**，
-   * 静默丢弃会让用户以为草稿已入队。
-   */
   const execute = useCallback(
     (action: FailedAction): boolean => {
-      if (run(action)) {
-        setFailedAction(null);
-        return true;
+      if (current.current !== target || !target.sessionId) return false;
+      const sent = run(action);
+      const matches = (entry: QueueFailure) => sameTarget(entry, target) && sameOperation(entry.action, action);
+      if (sent) {
+        if (retry.current && matches(retry.current)) retry.current = undefined;
+        setFailures((entries) => (entries.some(matches) ? entries.filter((entry) => !matches(entry)) : entries));
+      } else {
+        const failure = { instanceKey, scopeKey, sessionId: target.sessionId, action };
+        setFailures((entries) => (entries.some(matches) ? entries : [...entries, failure]));
       }
-      setFailedAction(action);
-      return false;
+      return sent;
     },
-    [run],
+    [run, target, instanceKey, scopeKey],
   );
 
   const enqueue = useCallback(
     (content: ContentBlock[], originalDraft: string) => execute({ kind: "enqueue", content, originalDraft }),
     [execute],
   );
-
   const dispatch = useCallback(
     (inputIds: string[]) => {
-      if (inputIds.length === 0) return;
-      execute({ kind: "dispatch", inputIds });
+      if (inputIds.length) execute({ kind: "dispatch", inputIds });
+    },
+    [execute],
+  );
+  const takeback = useCallback(
+    (inputId: string) => {
+      execute({ kind: "takeback", inputId });
     },
     [execute],
   );
 
-  const takeback = useCallback(
-    (inputId: string) => {
-      const item = items.find((candidate) => candidate.inputId === inputId);
-      const delivered = execute({ kind: "takeback", inputId });
-      // 只有真正发出取回才回填：未送达时该项仍在队列里，回填会让同一条草稿出现两份
-      if (delivered && item) restoreDraft(resolveTakebackDraft(item));
-    },
-    [execute, items, restoreDraft],
-  );
-
-  // 重试重放同一动作（走公开出口，因此取回的重试同样会回填草稿）
-  const retryFailedAction = useCallback(() => {
-    if (!failedAction) return;
-    if (failedAction.kind === "enqueue") enqueue(failedAction.content, failedAction.originalDraft);
-    else if (failedAction.kind === "dispatch") dispatch(failedAction.inputIds);
-    else takeback(failedAction.inputId);
-  }, [failedAction, enqueue, dispatch, takeback]);
-
-  const failure: UserInputQueueFailure | null = failedAction
-    ? { message: actionFailedMessage, retry: retryFailedAction }
-    : null;
+  // 同一条失败动作只能成功一次，旧视图的回调和快速双击都不能重放。
+  useLayoutEffect(() => {
+    retry.current = failed;
+    return () => {
+      retry.current = undefined;
+    };
+  }, [failed]);
+  const retryFailedAction = () => {
+    if (!failed || retry.current !== failed || current.current !== target) return;
+    execute(failed.action);
+  };
+  const failure = failed && enabled && writable ? { message: actionFailedMessage, retry: retryFailedAction } : null;
 
   return {
     enabled,

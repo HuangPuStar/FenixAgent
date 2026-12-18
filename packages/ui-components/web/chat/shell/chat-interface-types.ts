@@ -163,7 +163,8 @@ export interface ChatInterfaceProps {
   /** 同一 renderBody 引用下的视图标识；变化时重挂载自定义正文并恢复滚动锚点。 */
   renderBodyKey?: string;
   chatState?: ChatStateSnapshot;
-  onSendPrompt: (contentBlocks: ContentBlock[]) => Promise<void>;
+  /** false 表示宿主没有接手消息，不能移除恢复记录。 */
+  onSendPrompt: (contentBlocks: ContentBlock[]) => Promise<void> | Promise<boolean | undefined> | boolean | void;
   onCancel: () => void;
   /**
    * 创建会话。返回服务端的**创建回执**：Agent 实际创建出的 ACP session id；
