@@ -270,8 +270,8 @@ restart 对相同 uid singleflight，先 strict stop，再以同一 uid 和新 g
 
 ## 10. 安全、故障与观测
 
-Agent 子进程按白名单继承启动进程的环境变量。运维可通过 `RCS_AGENT_INHERITED_ENV_PREFIXES`
-为该启动进程追加继承前缀，作用域覆盖该进程通过白名单启动的所有 Agent。
+Agent 子进程按白名单继承启动进程的环境变量。运维可通过 `RCS_AGENT_INHERITED_ENV_PATTERNS`
+为该启动进程追加变量名匹配模式，作用域覆盖该进程通过白名单启动的所有 Agent。
 内置的 `LC_*` 始终放行，启动配置里的同名变量优先。部署细节见 [acp-link](../../packages/acp-link/README.md#agent-子进程环境)。
 
 - `instanceUid` 只是资源定位符，不是授权凭据；每次操作必须从 DB 恢复 owner、Environment 和组织上下文后重新授权。

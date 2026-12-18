@@ -117,8 +117,9 @@ export const HOST_ENV_NOTES: Readonly<Record<string, { readonly description: str
     description: `本地执行的默认引擎类型；可选：${ENGINE_TYPES.join("、")}；未设置时按 peri。`,
   },
   RCS_DISABLE_LOCAL_EXECUTION: { description: "禁用 local-default 本地节点；true 后所有实例必须路由到远端 machine。" },
-  RCS_AGENT_INHERITED_ENV_PREFIXES: {
-    description: "Agent 子进程额外继承的变量前缀，逗号分隔、区分大小写。匹配的值对该进程启动的所有相关 Agent 可见。",
+  RCS_AGENT_INHERITED_ENV_PATTERNS: {
+    description:
+      "Agent 子进程额外继承的变量名模式，逗号分隔、区分大小写，支持 * 和 ?。匹配的值对该进程启动的所有相关 Agent 可见。",
   },
   RCS_REDIS_URL: { description: "Redis 连接串；未设置时缓存回退为进程内 Map。", secret: true },
   RCS_REDIS_PASSWORD: { description: "Redis 密码。", secret: true },

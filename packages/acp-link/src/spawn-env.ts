@@ -33,8 +33,8 @@ export const AGENT_PROCESS_ENV_KEYS: readonly string[] = [
   "LANG",
 ];
 
-/** Locale 是默认允许按前缀继承的变量。 */
-export const AGENT_PROCESS_ENV_PREFIXES: readonly string[] = ["LC_"];
+/** Locale 始终允许继承。 */
+export const AGENT_PROCESS_ENV_PATTERNS: readonly string[] = ["LC_*"];
 
 const AGENT_PROCESS_ENV_KEY_SET: ReadonlySet<string> = new Set(AGENT_PROCESS_ENV_KEYS);
 
@@ -48,15 +48,22 @@ export function buildAgentProcessEnv(
   launchSpecEnv?: Record<string, string>,
   base: NodeJS.ProcessEnv = process.env,
 ): Record<string, string> {
-  const configuredPrefixes = (base.RCS_AGENT_INHERITED_ENV_PREFIXES ?? "")
+  const configuredPatterns = (base.RCS_AGENT_INHERITED_ENV_PATTERNS ?? "")
     .split(",")
-    .map((prefix) => prefix.trim())
+    .map((pattern) => pattern.trim())
     .filter(Boolean);
-  const prefixes = [...AGENT_PROCESS_ENV_PREFIXES, ...configuredPrefixes];
+  const patterns = [...AGENT_PROCESS_ENV_PATTERNS, ...configuredPatterns].map((pattern) => {
+    const source = pattern.replace(/[.*+?^${}()|[\]\\]/g, (character) => {
+      if (character === "*") return ".*";
+      if (character === "?") return ".";
+      return "\\" + character;
+    });
+    return new RegExp(`^${source}$`, "s");
+  });
   const inherited: Record<string, string> = Object.create(null);
   for (const [key, value] of Object.entries(base)) {
     if (value === undefined) continue;
-    if (AGENT_PROCESS_ENV_KEY_SET.has(key) || prefixes.some((prefix) => key.startsWith(prefix))) {
+    if (AGENT_PROCESS_ENV_KEY_SET.has(key) || patterns.some((pattern) => pattern.test(key))) {
       inherited[key] = value;
     }
   }

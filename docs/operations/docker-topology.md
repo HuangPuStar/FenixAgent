@@ -735,18 +735,20 @@ docker compose up -d
 （见 `docs/operations/deployment.md` 与各 sandbox 目录 README）。
 
 如需让 Agent 继承部署方提供的运行变量，在实际启动 Agent 的进程上配置
-`RCS_AGENT_INHERITED_ENV_PREFIXES`。本地执行时使用仓库根 `.env`（开发）或
+`RCS_AGENT_INHERITED_ENV_PATTERNS`。本地执行时使用仓库根 `.env`（开发）或
 `docker/main/.env`（生产）。远程执行时，通过节点 Compose 服务的 `environment`
-或 `env_file` 将前缀配置和匹配的变量一起传给节点容器，修改后重建对应容器。
+或 `env_file` 将模式配置和匹配的变量一起传给节点容器，修改后重建对应容器。
 
-例如，以下配置让该进程启动的 Agent 继承 `INTEGRATION_` 和 `tool_` 开头的变量。
+下面用两组自定义变量演示。两个变量名各自匹配一条规则。
 
 ```dotenv
-RCS_AGENT_INHERITED_ENV_PREFIXES=INTEGRATION_,tool_
-INTEGRATION_BASE_URL=https://example.com
+RCS_AGENT_INHERITED_ENV_PATTERNS=MYTEAM_*,MYTOOL_?_MODE
+MYTEAM_DEMO=hello
+MYTOOL_A_MODE=demo
 ```
 
-前缀区分大小写，默认没有额外前缀。`LC_*` 始终放行。匹配的值对该进程通过
+模式匹配完整变量名并区分大小写。`*` 匹配零个或多个字符，`?` 匹配一个字符。
+默认没有额外模式，`LC_*` 始终放行。匹配的值对该进程通过
 白名单启动的所有 Agent 及其执行的代码可见。
 
 ## 12. 退役与迁移

@@ -133,7 +133,7 @@ const envSchema = databaseConnectionPoolSchema.extend(telemetryEnvSchema.shape).
     .string()
     .default("false")
     .transform((v) => v === "true"),
-  RCS_AGENT_INHERITED_ENV_PREFIXES: z.string().default(""),
+  RCS_AGENT_INHERITED_ENV_PATTERNS: z.string().default(""),
 
   // ccb 槽位的引擎命令（原 `RCS_CCB_COMMAND` / `RCS_CCB_ARGS`）不在本 schema 声明：它们是 daemon /
   // 容器侧部署配置——唯一读取点是容器内的 `acp-runtime-cli`，宿主进程内零消费者，声明在这里既不被读取

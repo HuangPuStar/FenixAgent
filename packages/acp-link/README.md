@@ -4,12 +4,13 @@ ACP stdio-to-WebSocket bridge — spawns an ACP agent and exposes it via WebSock
 
 ## Agent 子进程环境
 
-在实际启动 Agent 的进程上设置 `RCS_AGENT_INHERITED_ENV_PREFIXES`，例如 `INTEGRATION_,tool_`。
-前缀按字面匹配、区分大小写，忽略逗号之间的空项和首尾空白。默认无额外前缀，`LC_*`
-始终继承。启动配置显式传入的变量优先于同名继承值。
+在实际启动 Agent 的进程上设置 `RCS_AGENT_INHERITED_ENV_PATTERNS`，例如 `MYTEAM_*,MYTOOL_?_MODE`。
+模式匹配完整变量名，区分大小写，忽略逗号之间的空项和首尾空白。`*` 匹配零个或多个字符，
+`?` 匹配一个字符，其余字符按字面匹配。默认无额外模式，`LC_*` 始终继承。
+启动配置显式传入的变量优先于同名继承值。
 
 远程执行时，在对应 machine 的启动环境内设置。该进程通过此白名单启动的所有 Agent
-及其执行的代码都能读取匹配值，包括同一前缀下后来添加的凭据。
+及其执行的代码都能读取匹配值，包括后来添加的凭据。避免使用会匹配整个进程环境的 `*`。
 
 ## Workspace 内部使用
 

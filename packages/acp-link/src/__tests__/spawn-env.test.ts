@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { AGENT_PROCESS_ENV_KEYS, AGENT_PROCESS_ENV_PREFIXES, buildAgentProcessEnv } from "../spawn-env";
+import { AGENT_PROCESS_ENV_KEYS, AGENT_PROCESS_ENV_PATTERNS, buildAgentProcessEnv } from "../spawn-env";
 
 /** 模拟宿主环境：既有必需的基础变量，也有必须拦下的宿主密钥。 */
 function hostEnv(): NodeJS.ProcessEnv {
@@ -30,34 +30,54 @@ describe("buildAgentProcessEnv 环境白名单", () => {
   });
 
   test("默认只允许按 locale 前缀继承", () => {
-    expect(AGENT_PROCESS_ENV_PREFIXES).toEqual(["LC_"]);
+    expect(AGENT_PROCESS_ENV_PATTERNS).toEqual(["LC_*"]);
     const env = buildAgentProcessEnv({ RCS_SECRET_EXTRA: "declared" }, hostEnv());
 
     expect(env).toMatchObject({ RCS_SECRET_EXTRA: "declared" });
     expect(env).not.toHaveProperty("RCS_SECRET_PROVIDER");
   });
 
-  test("追加多个前缀并保留 locale，下发值仍优先", () => {
+  test("追加多个通配符模式并保留 locale，下发值仍优先", () => {
     const base = {
       ...hostEnv(),
-      RCS_AGENT_INHERITED_ENV_PREFIXES: " INTEGRATION_, , tool_ ",
+      RCS_AGENT_INHERITED_ENV_PATTERNS: " INTEGRATION_*, , tool_?_URL, *_DEMO_FLAG ",
       INTEGRATION_TOKEN: "host",
-      tool_URL: "https://example.com",
-      TOOL_URL: "different case",
+      tool_a_URL: "https://example.com",
+      TOOL_a_URL: "different case",
+      tool_aa_URL: "too many characters",
+      tool__URL: "too few characters",
+      MY_DEMO_FLAG: "suffix match",
+      MY_DEMO_FLAG_EXTRA: "trailing characters",
     };
     const env = buildAgentProcessEnv({ INTEGRATION_TOKEN: "declared" }, base);
 
     expect(env).toMatchObject({
       LC_ALL: "zh_CN.UTF-8",
       INTEGRATION_TOKEN: "declared",
-      tool_URL: "https://example.com",
+      tool_a_URL: "https://example.com",
+      MY_DEMO_FLAG: "suffix match",
     });
-    expect(env).not.toHaveProperty("TOOL_URL");
+    expect(env).not.toHaveProperty("TOOL_a_URL");
+    expect(env).not.toHaveProperty("tool_aa_URL");
+    expect(env).not.toHaveProperty("tool__URL");
+    expect(env).not.toHaveProperty("MY_DEMO_FLAG_EXTRA");
     expect(env).not.toHaveProperty("DATABASE_URL");
   });
 
-  test.each(["", " , , "])("空前缀配置保留默认继承行为 (%j)", (config) => {
-    const base = { ...hostEnv(), RCS_AGENT_INHERITED_ENV_PREFIXES: config };
+  test("没有通配符时精确匹配，其余字符按字面处理", () => {
+    const env = buildAgentProcessEnv(undefined, {
+      RCS_AGENT_INHERITED_ENV_PATTERNS: "EXACT,APP.MODE*",
+      EXACT: "include",
+      EXACT_EXTRA: "exclude",
+      "APP.MODE": "include",
+      APP_MODE: "exclude",
+    });
+
+    expect(env).toEqual({ EXACT: "include", "APP.MODE": "include" });
+  });
+
+  test.each(["", " , , "])("空模式配置保留默认继承行为 (%j)", (config) => {
+    const base = { ...hostEnv(), RCS_AGENT_INHERITED_ENV_PATTERNS: config };
     expect(buildAgentProcessEnv(undefined, base)).toEqual(buildAgentProcessEnv(undefined, hostEnv()));
   });
 
