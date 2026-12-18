@@ -9,8 +9,10 @@ ACP stdio-to-WebSocket bridge — spawns an ACP agent and exposes it via WebSock
 `?` 匹配一个字符，其余字符按字面匹配。默认无额外模式，`LC_*` 始终继承。
 启动配置显式传入的变量优先于同名继承值。
 
-远程执行时，在对应 machine 的启动环境内设置。该进程通过此白名单启动的所有 Agent
-及其执行的代码都能读取匹配值，包括后来添加的凭据。避免使用会匹配整个进程环境的 `*`。
+远程执行时，在对应 machine 的启动环境内设置。配置模式即授权该进程通过此白名单启动的所有 Agent
+及其执行的代码读取匹配值，包括后来添加的变量。请使用专供 Agent 的业务变量名或前缀。
+`*`、`RCS_*` 等宽泛模式也可能匹配平台凭据，例如节点的 registry 共享凭据
+`RCS_SECRET` 或主服务的 Skill 下载签名密钥 `RCS_API_KEYS`。
 
 ## Workspace 内部使用
 
