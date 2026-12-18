@@ -76,6 +76,18 @@ describe("buildAgentProcessEnv 环境白名单", () => {
     expect(env).toEqual({ EXACT: "include", "APP.MODE": "include" });
   });
 
+  test("多个 * 可以跨过重复片段并匹配完整变量名", () => {
+    const prefix = `MY${"_A".repeat(45)}`;
+    const matchingKey = `${prefix}_TOKEN`;
+    const env = buildAgentProcessEnv(undefined, {
+      RCS_AGENT_INHERITED_ENV_PATTERNS: "*_*_*_*_*_*_*_*_*_TOKEN",
+      [`${prefix}_URL`]: "exclude",
+      [matchingKey]: "include",
+    });
+
+    expect(env).toEqual({ [matchingKey]: "include" });
+  });
+
   test.each(["", " , , "])("空模式配置保留默认继承行为 (%j)", (config) => {
     const base = { ...hostEnv(), RCS_AGENT_INHERITED_ENV_PATTERNS: config };
     expect(buildAgentProcessEnv(undefined, base)).toEqual(buildAgentProcessEnv(undefined, hostEnv()));

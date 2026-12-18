@@ -38,6 +38,33 @@ export const AGENT_PROCESS_ENV_PATTERNS: readonly string[] = ["LC_*"];
 
 const AGENT_PROCESS_ENV_KEY_SET: ReadonlySet<string> = new Set(AGENT_PROCESS_ENV_KEYS);
 
+function matchesEnvPattern(key: string, pattern: string): boolean {
+  let keyIndex = 0;
+  let patternIndex = 0;
+  let starIndex = -1;
+  let starEnd = 0;
+
+  while (keyIndex < key.length) {
+    const token = pattern[patternIndex];
+    if (token === "*") {
+      starIndex = patternIndex++;
+      starEnd = keyIndex;
+    } else if (token === "?" || token === key[keyIndex]) {
+      keyIndex++;
+      patternIndex++;
+    } else if (starIndex >= 0) {
+      // 只扩大最近的 *，避免枚举多个 * 之间的字符分配组合。
+      keyIndex = ++starEnd;
+      patternIndex = starIndex + 1;
+    } else {
+      return false;
+    }
+  }
+
+  while (pattern[patternIndex] === "*") patternIndex++;
+  return patternIndex === pattern.length;
+}
+
 /**
  * 按白名单构造 Agent 子进程环境，`launchSpecEnv` 覆盖同名继承值。
  *
@@ -52,18 +79,11 @@ export function buildAgentProcessEnv(
     .split(",")
     .map((pattern) => pattern.trim())
     .filter(Boolean);
-  const patterns = [...AGENT_PROCESS_ENV_PATTERNS, ...configuredPatterns].map((pattern) => {
-    const source = pattern.replace(/[.*+?^${}()|[\]\\]/g, (character) => {
-      if (character === "*") return ".*";
-      if (character === "?") return ".";
-      return "\\" + character;
-    });
-    return new RegExp(`^${source}$`, "s");
-  });
+  const patterns = [...AGENT_PROCESS_ENV_PATTERNS, ...configuredPatterns];
   const inherited: Record<string, string> = Object.create(null);
   for (const [key, value] of Object.entries(base)) {
     if (value === undefined) continue;
-    if (AGENT_PROCESS_ENV_KEY_SET.has(key) || patterns.some((pattern) => pattern.test(key))) {
+    if (AGENT_PROCESS_ENV_KEY_SET.has(key) || patterns.some((pattern) => matchesEnvPattern(key, pattern))) {
       inherited[key] = value;
     }
   }
