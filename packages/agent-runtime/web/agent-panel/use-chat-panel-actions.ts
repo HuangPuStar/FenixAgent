@@ -38,6 +38,7 @@ export function useChatPanelActions({
   const { t } = useTranslation(AGENT_CHAT_NS);
   const commandIds = useRef(new Map<string, { id: string; connectionScoped: boolean }>());
   const pendingCreates = useRef(new Map<string, (id: string | null) => void>());
+  const enqueueConflicts = useRef(new Map<string, () => void>());
   const pendingPrompts = useRef(new Map<string, PreservedPrompt>());
   const noticeScopes = useRef(new Map<string, string>());
   const settledNoticeScopes = useRef(new Map<string, string>());
@@ -98,6 +99,7 @@ export function useChatPanelActions({
       settleNoticeScope(ack.commandId);
       clearActionError(ack.commandId);
       releaseCommandId(ack.commandId);
+      enqueueConflicts.current.delete(ack.commandId);
       pendingPrompts.current.delete(ack.commandId);
       setPreservedPrompts((current) => current.filter((item) => item.commandId !== ack.commandId));
       settleCreate(ack.commandId, ack.sessionId ?? null);
@@ -113,6 +115,10 @@ export function useChatPanelActions({
         releaseCommandId(error.commandId);
         settleNoticeScope(error.commandId);
       }
+      const onConflict = enqueueConflicts.current.get(error.commandId);
+      enqueueConflicts.current.delete(error.commandId);
+      // 只有明确的版本冲突证明尚未入队，未知结果不生成可重放的操作。
+      if (error.error.type === "ACTION.VERSION_CONFLICT") onConflict?.();
       const prompt = pendingPrompts.current.get(error.commandId);
       if (prompt) {
         pendingPrompts.current.delete(error.commandId);
@@ -135,6 +141,7 @@ export function useChatPanelActions({
     }
     for (const prompt of pendingPrompts.current.values()) preserve({ ...prompt, outcomeUnknown: true });
     pendingPrompts.current.clear();
+    enqueueConflicts.current.clear();
     // 断线后 create 回执不会到达：撤销归属，避免重连后的远端 load 被误认成新建。
     if (pendingCreates.current.size > 0) {
       localCreateEpochRef.current = 0;
@@ -146,7 +153,7 @@ export function useChatPanelActions({
     return epoch ? `${epoch}.${randomUUID()}` : null;
   }, [wsRef]);
   const sendViaWs = useCallback(
-    (data: Record<string, unknown>): boolean => {
+    (data: Record<string, unknown>, onConflict?: () => void): boolean => {
       const key = commandKey(data);
       const explicitId = typeof data.commandId === "string" ? data.commandId : null;
       const id = explicitId ?? commandIds.current.get(key)?.id ?? allocateCommandId();
@@ -166,8 +173,10 @@ export function useChatPanelActions({
           outcomeUnknown: false,
         });
       }
+      if (onConflict) enqueueConflicts.current.set(id, onConflict);
       const sent = wsRef.current?.isConnected() === true && wsRef.current.send({ ...data, commandId: id });
       if (!sent) {
+        enqueueConflicts.current.delete(id);
         const prompt = pendingPrompts.current.get(id);
         if (prompt) {
           pendingPrompts.current.delete(id);
@@ -179,8 +188,8 @@ export function useChatPanelActions({
     [commandKey, wsRef, preserve, allocateCommandId, rememberNoticeScope],
   );
   const sendAction = useCallback(
-    (data: Record<string, unknown>) => {
-      const ok = sendViaWs(data);
+    (data: Record<string, unknown>, onConflict?: () => void) => {
+      const ok = sendViaWs(data, onConflict);
       if (!ok) toast.error(t("wsSendFailed"));
       return ok;
     },

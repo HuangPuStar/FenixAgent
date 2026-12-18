@@ -6,7 +6,7 @@
  * 「队列只有 Session Doc 一份事实源」这条约束。
  *
  * 队列状态一律来自 `queue` 投影（Y.Doc），本 hook 不持有任何条目副本：三个操作只发出控制面
- * action，界面等 Y.Doc 回推后自然收敛（与用户消息由服务端写 Chat Doc 同一口径）。本地仅保存尚未交给 socket 的动作，按会话提供重试。
+ * action，界面等 Y.Doc 回推后自然收敛（与用户消息由服务端写 Chat Doc 同一口径）。本地仅保存尚未交给 socket 或被明确拒绝的动作，按会话提供重试。
  */
 
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -16,7 +16,7 @@ import type { UserInputQueueEnqueueRequest, UserInputQueueItemView, UserInputQue
 /** 动作未送达时的可重试提示（`retry` 重放同一动作）。 */
 export interface UserInputQueueFailure {
   message: string;
-  retry: () => void;
+  retry?: () => void;
 }
 
 /** 未送达的动作（按描述重放，避免在 useCallback 里写自引用闭包）。 */
@@ -52,6 +52,7 @@ function sameTarget(a: QueueTarget, b: QueueTarget): boolean {
 /** useUserInputQueueActions 选项。 */
 export interface UserInputQueueActionsOptions extends QueueTarget {
   writable: boolean;
+  connected: boolean;
   /** 能力位 `capabilities['peri.userInputQueue']`（宿主从 Session Doc agent.capabilities 派生） */
   supportsUserInputQueue?: boolean;
   /** Session Doc `userInputQueue` 投影；未注入时视为未启用 */
@@ -84,6 +85,7 @@ export interface UserInputQueueActions {
   canDispatch: boolean;
   canTakeback: boolean;
   failure: UserInputQueueFailure | null;
+  hasOtherFailure: boolean;
   dismissFailure: () => void;
   /**
    * 入队：`content` 为本次提交归一化后的内容块，`originalDraft` 为用户原始草稿正文。
@@ -111,8 +113,18 @@ export function resolveTakebackDraft(item: UserInputQueueItemView): string {
  * 「没有草稿」（纯图片/附件提交）与「空白草稿」对取回是同一件事——回填时都该退回可展示文本，
  * 因此不把空串写进请求（`UserInputQueueEnqueueRequest.originalDraft` 的可选语义即此）。
  */
-function toEnqueueRequest(content: ContentBlock[], originalDraft: string): UserInputQueueEnqueueRequest {
-  return { content, originalDraft: originalDraft.length > 0 ? originalDraft : undefined };
+function toEnqueueRequest(
+  expectedSessionId: string,
+  content: ContentBlock[],
+  originalDraft: string,
+  onConflict: () => void,
+): UserInputQueueEnqueueRequest {
+  return {
+    expectedSessionId,
+    onConflict,
+    content,
+    originalDraft: originalDraft.length > 0 ? originalDraft : undefined,
+  };
 }
 
 /**
@@ -124,6 +136,7 @@ export function useUserInputQueueActions({
   scopeKey,
   sessionId,
   writable,
+  connected,
   supportsUserInputQueue,
   queue,
   onEnqueueUserInput,
@@ -136,17 +149,19 @@ export function useUserInputQueueActions({
   // （直发 send_prompt）。把端口也算进来是防线——缺端口而仍把提交改道入队，用户的提交会被静默丢弃。
   const enabled = Boolean(supportsUserInputQueue) && queue?.enabled === true && Boolean(onEnqueueUserInput);
   const items = enabled ? (queue?.items ?? EMPTY_ITEMS) : EMPTY_ITEMS;
-  const canDispatch = enabled && writable && Boolean(sessionId) && Boolean(onDispatchUserInputs);
-  const canTakeback = enabled && writable && Boolean(sessionId) && Boolean(onTakebackUserInput);
+  const canDispatch = enabled && connected && writable && Boolean(sessionId) && Boolean(onDispatchUserInputs);
+  const canTakeback = enabled && connected && writable && Boolean(sessionId) && Boolean(onTakebackUserInput);
   const queuedIds: readonly string[] = enabled
     ? items.filter((item) => item.state === "queued").map((item) => item.inputId)
     : EMPTY_IDS;
 
   // WebSocket 按当前绑定路由，重试必须同时核对来源和此刻已提交的发送端口。
   const [failures, setFailures] = useState<QueueFailure[]>([]);
+  // 跨实例再切回时键相同，旧命令的冲突回执仍属于已结束的实例生命周期。
+  const lifetime = useMemo(() => ({ instanceKey }), [instanceKey]);
   const target = useMemo(
-    () => ({ instanceKey, scopeKey, sessionId, writable, enabled }),
-    [instanceKey, scopeKey, sessionId, writable, enabled],
+    () => ({ lifetime, instanceKey, scopeKey, sessionId, writable, enabled, connected }),
+    [lifetime, instanceKey, scopeKey, sessionId, writable, enabled, connected],
   );
   const current = useRef<typeof target | null>(null);
   useLayoutEffect(() => {
@@ -169,12 +184,30 @@ export function useUserInputQueueActions({
     setFailures((entries) => entries.filter((entry) => entry !== failed));
   }, [failed]);
 
+  const retain = useCallback(
+    (entry: QueueFailure) => {
+      if (current.current?.lifetime !== lifetime) return;
+      setFailures((entries) =>
+        entries.some((item) => sameTarget(item, entry) && sameOperation(item.action, entry.action))
+          ? entries
+          : [...entries, entry],
+      );
+    },
+    [lifetime],
+  );
+
   const run = useCallback(
     (action: FailedAction): boolean => {
-      if (current.current !== target || !target.writable || !target.enabled || !target.sessionId) return false;
+      if (current.current !== target || !target.writable || !target.connected || !target.enabled || !target.sessionId)
+        return false;
       switch (action.kind) {
-        case "enqueue":
-          return onEnqueueUserInput?.(toEnqueueRequest(action.content, action.originalDraft)) ?? false;
+        case "enqueue": {
+          const { instanceKey, scopeKey, sessionId } = target;
+          const onConflict = () => retain({ instanceKey, scopeKey, sessionId, action });
+          return (
+            onEnqueueUserInput?.(toEnqueueRequest(sessionId, action.content, action.originalDraft, onConflict)) ?? false
+          );
+        }
         case "dispatch":
           if (!action.inputIds.every((id) => items.some((item) => item.inputId === id && item.state === "queued")))
             return false;
@@ -187,7 +220,7 @@ export function useUserInputQueueActions({
         }
       }
     },
-    [target, items, onEnqueueUserInput, onDispatchUserInputs, onTakebackUserInput, restoreDraft],
+    [target, items, retain, onEnqueueUserInput, onDispatchUserInputs, onTakebackUserInput, restoreDraft],
   );
 
   const execute = useCallback(
@@ -199,12 +232,11 @@ export function useUserInputQueueActions({
         if (retry.current && matches(retry.current)) retry.current = undefined;
         setFailures((entries) => (entries.some(matches) ? entries.filter((entry) => !matches(entry)) : entries));
       } else {
-        const failure = { instanceKey, scopeKey, sessionId: target.sessionId, action };
-        setFailures((entries) => (entries.some(matches) ? entries : [...entries, failure]));
+        retain({ instanceKey, scopeKey, sessionId: target.sessionId, action });
       }
       return sent;
     },
-    [run, target, instanceKey, scopeKey],
+    [run, retain, target, instanceKey, scopeKey],
   );
 
   const enqueue = useCallback(
@@ -232,10 +264,14 @@ export function useUserInputQueueActions({
     };
   }, [failed]);
   const retryFailedAction = () => {
-    if (!failed || retry.current !== failed || current.current !== target) return;
+    if (!failed || retry.current !== failed || current.current !== target || !enabled || !connected || !writable)
+      return;
     execute(failed.action);
   };
-  const failure = failed && enabled && writable ? { message: actionFailedMessage, retry: retryFailedAction } : null;
+  const failure =
+    failed && writable
+      ? { message: actionFailedMessage, retry: enabled && connected ? retryFailedAction : undefined }
+      : null;
 
   return {
     enabled,
@@ -246,6 +282,7 @@ export function useUserInputQueueActions({
     canDispatch,
     canTakeback,
     failure,
+    hasOtherFailure: failures.some((entry) => entry.instanceKey === instanceKey && !sameTarget(entry, target)),
     dismissFailure,
     enqueue,
     dispatch,

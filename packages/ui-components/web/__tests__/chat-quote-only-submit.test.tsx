@@ -1,4 +1,4 @@
-import { afterAll, afterEach, expect, test } from "bun:test";
+import { afterAll, afterEach, expect, jest, test } from "bun:test";
 import { initializeHappyDomWindow } from "@fenix/ui-components/testing";
 import { Window } from "happy-dom";
 import { act } from "react";
@@ -44,12 +44,13 @@ function Harness({ options }: { options: Partial<ChatInputSubmitOptions> }) {
   recovery = useChatInputSubmit({
     isLoading: false,
     activeSessionId: "session-a",
+    instanceKey: "instance",
+    pendingScopeKey: "work",
     onCreateSession: async () => "session-a",
     onSendPrompt: async (blocks) => {
       sent.push(blocks);
     },
     imagePrepareFailedMessage: "image-failed",
-    sessionCreateFailedMessage: "session-failed",
     sendPromptFailedMessage: "send-failed",
     ...options,
   });
@@ -165,4 +166,56 @@ test("准备图片时切换目标，仅允许原会话重试整条消息", async
   expect(textOf(sent[0]?.[1])).toContain("search");
   expect(textOf(sent[0]?.[1])).toContain("说明");
   expect(sent[0]?.[2]).toEqual({ type: "image", ...image });
+});
+
+// 目标就绪但上一条直发仍在等待时，超时预算从回执算起，旧请求结束不能重新触发发送。
+test.each([false, true])("回执后超时，目标是否已就绪 %p", async (ready) => {
+  jest.useFakeTimers();
+  const slow = Promise.withResolvers<void>();
+  try {
+    mount({ onSendPrompt: () => slow.promise });
+    const previous = submit({ text: "previous" });
+    mount({ activeSessionId: null });
+    await act(async () => submit({ text: "next" }));
+    act(() => jest.advanceTimersByTime(15000));
+    mount({ activeSessionId: ready ? "session-a" : "session-b" });
+    act(() => jest.advanceTimersByTime(5100));
+    expect(recovery.hasOtherDraft).toBe(!ready);
+    expect(recovery.canRestore).toBe(ready);
+    await act(async () => {
+      slow.resolve();
+      await previous;
+    });
+    mount();
+    expect(sent).toEqual([]);
+    expect(recovery.draft).toMatchObject({ text: "next", targetSessionId: "session-a" });
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+// 异步图片准备期间连接换代，旧入队回调不能吞掉输入或消耗下一次可用的上下文。
+test.each([false, true])("图片入队期间断线，准备完成前重连 %p", async (reconnect) => {
+  let flushed = 0;
+  let queued = 0;
+  const options = {
+    queueSubmitActive: true,
+    onEnqueuePrompt: () => {
+      queued++;
+      return true;
+    },
+    flushContext: () => {
+      flushed++;
+      return "context";
+    },
+  };
+  mount(options);
+  const message = { text: "说明", images: [{ data: "YWJj", mimeType: "image/png" }] };
+  const pending = submit(message);
+  mount({ ...options, connected: false });
+  if (reconnect) mount(options);
+  await act(async () => pending);
+  expect(queued).toBe(0);
+  expect(flushed).toBe(0);
+  expect(recovery.draft).toMatchObject({ kind: "input", message, targetSessionId: "session-a" });
 });

@@ -449,3 +449,37 @@ test("代次轮换和重连不改写未知命令身份", async () => {
     unmount();
   }
 });
+
+// 入队绑定冲突按命令 ID 退回原提交。确认成功、未知结果和重复回执不能产生第二条可重试消息。
+test.each(["conflict", "committed", "unknown"])("入队冲突只恢复对应请求 %s", (outcome) => {
+  const { latest, socket, unmount } = connect();
+  let conflicts = 0;
+  try {
+    const sent = latest.current?.callbacks.onEnqueueUserInput({
+      expectedSessionId: "ses-a",
+      content: [{ type: "text", text: "first" }],
+      onConflict: () => conflicts++,
+    });
+    expect(sent).toBe(true);
+    const frame = JSON.parse(socket.sent.at(-1)!);
+    expect(frame).toMatchObject({ action: "enqueue_user_input", expectedSessionId: "ses-a" });
+    expect(frame).not.toHaveProperty("onConflict");
+    const commandId = frame.commandId;
+    const conflict = { type: "action_error", commandId, error: createPublicError("ACTION.VERSION_CONFLICT") };
+    act(() => {
+      socket.receiveFromServer({ ...conflict, commandId: "other" });
+      socket.receiveFromServer({ type: "action_ack", commandId, status: "accepted" });
+    });
+    expect(conflicts).toBe(0);
+    act(() => {
+      if (outcome === "committed") socket.receiveFromServer({ type: "action_ack", commandId, status: "committed" });
+      if (outcome === "unknown")
+        socket.receiveFromServer({ ...conflict, error: createPublicError("ACTION.OUTCOME_UNKNOWN") });
+      socket.receiveFromServer(conflict);
+      socket.receiveFromServer(conflict);
+    });
+    expect(conflicts).toBe(outcome === "conflict" ? 1 : 0);
+  } finally {
+    unmount();
+  }
+});

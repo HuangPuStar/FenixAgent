@@ -38,6 +38,7 @@ export class SessionChannel {
     {
       connection: SessionConnection;
       origin: SessionConnection;
+      client: boolean;
       binding: SessionBinding;
       generation: number;
       loading: boolean;
@@ -133,6 +134,7 @@ export class SessionChannel {
     this.contexts.set(command, {
       connection: { ...connection },
       origin: connection,
+      client,
       binding,
       generation: binding.generation,
       loading: binding.loading,
@@ -277,6 +279,11 @@ export class SessionChannel {
       if (!this.respondQuestionViaCas(connection, command.payload)) return {};
     }
 
+    // 入队在到达频道前也可能已换会话。网络命令必须声明目标，可信内部操作可直接使用绑定。
+    if (command.type === "enqueue_user_input" && (context.client || command.payload.expectedSessionId !== undefined)) {
+      if (!binding.confirmed || command.payload.expectedSessionId !== binding.sessionId)
+        throw new CommandExecutionError("ACTION.VERSION_CONFLICT");
+    }
     // steer 三类 Action 走独立执行器（sessionId / generation / commandId 全部服务端权威，
     // 自带 rpcId 与登记，故必须在通用 rpcId 分配之前返回；本路径不写 Chat Doc）
     if (isUserInputQueueAction(command.type)) {

@@ -279,10 +279,11 @@ function createDeferred(): { promise: Promise<void>; resolve: () => void } {
 const BASE_SUBMIT_OPTIONS: ChatInputSubmitOptions = {
   isLoading: false,
   activeSessionId: "session-a",
+  instanceKey: "instance",
+  pendingScopeKey: "work",
   onCreateSession: async () => "session-a",
   onSendPrompt: async () => {},
   imagePrepareFailedMessage: "image-failed",
-  sessionCreateFailedMessage: "session-failed",
   sendPromptFailedMessage: "send-failed",
 };
 
