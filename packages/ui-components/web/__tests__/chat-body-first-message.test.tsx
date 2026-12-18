@@ -256,8 +256,8 @@ function sendComposer() {
   });
 }
 
-// 会话在 10 秒内已就绪，上一条直发慢不能导致普通输入丢失或在途换会话时误发。
-test.each(["B", "C"])("普通输入等慢直发落定后仅向首次就绪的会话补发，当前为 %s", async (id) => {
+// 创建回执已确认目标，上一条直发慢不能导致普通输入丢失或在途换会话时误发。
+test.each(["B", "C"])("普通输入等慢直发落定后仅向回执确认的会话补发，当前为 %s", async (id) => {
   show({ id: "A" });
   act(() => {
     void body.onSubmitText?.("previous");
@@ -265,6 +265,7 @@ test.each(["B", "C"])("普通输入等慢直发落定后仅向首次就绪的会
   show();
   act(() => body.onApplySuggestedPrompt?.("normal"));
   sendComposer();
+  await act(async () => receipt.resolve("B"));
   show({ id: "B" });
   act(() => jest.advanceTimersByTime(11_000));
   show({ id });
@@ -376,10 +377,15 @@ test("慢直发期间两次懒创建的消息分别等自己的目标就绪", as
   });
   show();
   act(() => openUI?.send({ type: "continue_conversation", params: {}, humanFriendlyMessage: "openui" }));
+  show({ id: "other" });
+  expect(sent).toEqual(["original/A/previous"]);
+  await act(async () => receipt.resolve("B"));
   show({ id: "B" });
+  receipt = Promise.withResolvers<string | null>();
   show();
   act(() => body.onApplySuggestedPrompt?.("normal"));
   sendComposer();
+  await act(async () => receipt.resolve("C"));
   show({ id: "C", classic: true });
   act(() => jest.advanceTimersByTime(11_000));
   await act(async () => previous.resolve());
@@ -402,6 +408,7 @@ test("跨业务切换中断普通补发，返回原业务和会话后才能重�
   contexts.push("private B");
   act(() => body.onApplySuggestedPrompt?.("waiting"));
   sendComposer();
+  await act(async () => receipt.resolve("B"));
   show({ id: "B" });
   show({ id: "B", contextKey: "other" });
   await act(async () => previous.resolve());
@@ -473,6 +480,7 @@ test("手动重试被拒绝时保留内容和重试入口", async () => {
   contexts.push("hidden");
   act(() => body.onApplySuggestedPrompt?.("normal"));
   sendComposer();
+  await act(async () => receipt.resolve("B"));
   show({ id: "B" });
   show({ id: "C" });
   show({ id: "B", reject: true });

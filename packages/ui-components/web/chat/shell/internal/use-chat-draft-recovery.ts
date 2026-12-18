@@ -172,6 +172,6 @@ export function useChatDraftRecovery(
     recover,
     recoverInput,
     editing,
-    hasOtherDraft: unsent.some((item) => item.kind !== "body" && !matchesSession(item)),
+    hasOtherDraft: unsent.some((item) => !matchesSession(item)),
   };
 }

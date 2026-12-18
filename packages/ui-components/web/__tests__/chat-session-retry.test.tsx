@@ -42,6 +42,7 @@ let inject: (event: ComposerExternalEvent) => void;
 const copy = en.chat.components.chatInterface;
 const contexts: string[] = [];
 const attempts: string[][] = [];
+let conflict: (() => void) | undefined;
 const renderer: ChatBodyRenderer = function Renderer(props) {
   body = props;
   return null;
@@ -61,19 +62,9 @@ interface Frame {
   classic?: boolean;
 }
 
-function Harness({
-  id = "",
-  scope = "work",
-  instance = "original",
-  readonly,
-  queue,
-  withItem,
-  refuse,
-  missing,
-  snapshotId,
-  disconnected,
-  classic,
-}: Frame) {
+function Harness(frame: Frame) {
+  const { id = "", scope = "work", instance = "original", readonly, queue, withItem, refuse } = frame;
+  const { missing, snapshotId, disconnected, classic } = frame;
   const mock = useMockChatSession();
   return (
     <ChatInterface
@@ -110,7 +101,9 @@ function Harness({
         activeRequestId: null,
         items: withItem ? [{ inputId: "one", content: "queued", state: "queued" }] : [],
       }}
-      onEnqueueUserInput={({ content, originalDraft }) => {
+      onEnqueueUserInput={({ expectedSessionId, content, originalDraft, onConflict }) => {
+        expect(expectedSessionId).toBe(id);
+        conflict = onConflict;
         attempts.push([id, originalDraft ?? "", ...content.map((b) => (b.type === "text" ? (b.text ?? "") : b.type))]);
         return !refuse;
       }}
@@ -181,6 +174,7 @@ afterEach(() => {
   jest.useRealTimers();
   contexts.length = 0;
   attempts.length = 0;
+  conflict = undefined;
 });
 
 // 切换会话和业务上下文都不能带走含一次性上下文的待入队动作。
@@ -270,6 +264,7 @@ test("上一条慢直发结束后未被接手的自动派发仍可重试", async
   contexts.push("hidden");
   act(() => inject({ type: "suggested-prompt", prompt: "next" }));
   send();
+  await act(async () => receipt.resolve("A"));
   show({ id: "A", refuse: true });
   await act(async () => previous.resolve());
   show({ id: "A", disconnected: true });
@@ -382,4 +377,121 @@ test.each(["takeback", "dispatch-one"])("重复失败的 %s 直接成功后清�
   expect(queueButton("retry")).toBeNull();
   expect(attempts).toHaveLength(3);
   expect(box().value).toBe(action === "takeback" ? "queued" : "");
+});
+
+function submitFirst(queue: boolean) {
+  show({ queue, classic: true });
+  act(() => inject({ type: "suggested-prompt", prompt: "normal" }));
+  send();
+  expect(contexts).toEqual([]);
+  expect(attempts).toEqual([]);
+}
+
+for (const queue of [false, true]) {
+  const action = queue ? "入队" : "直发";
+
+  // 其他标签页先切换会话时，首条消息及其隐藏上下文必须等待本次点击的目标。
+  test.each([true, false])(`普通输入${action}只认创建回执，回执先到 %p`, async (first) => {
+    submitFirst(queue);
+    if (first) await act(async () => receipt.resolve("A"));
+    show({ id: "B", queue });
+    expect(attempts).toEqual([]);
+    show({ id: "A", queue, snapshotId: "B" });
+    if (!first) await act(async () => receipt.resolve("A"));
+    expect(attempts).toEqual([]);
+    show({ id: "A", queue, readonly: true });
+    expect(attempts).toEqual([]);
+    show({ id: "A", queue, disconnected: true });
+    expect(attempts).toEqual([]);
+    if (queue) {
+      show({ id: "A", queue: false });
+      expect(attempts).toEqual([]);
+    }
+    show({ id: "A", queue, classic: true, missing: true });
+    show({ id: "A", queue });
+    act(() => jest.advanceTimersByTime(30000));
+    expect(attempts).toEqual([["A", ...(queue ? ["normal"] : []), "private", "scene", "normal"]]);
+  });
+
+  // 即使新实例恰好激活同名会话，切回和迟到的回执也不能恢复自动派发。
+  test.each([true, false])(`切换实例撤销普通输入${action}，回执先到 %p`, async (first) => {
+    submitFirst(queue);
+    if (first) await act(async () => receipt.resolve("A"));
+    show({ id: "B", instance: "next", queue });
+    show({ id: "A", instance: "next", queue });
+    show({ id: "A", queue });
+    if (!first) await act(async () => receipt.resolve("A"));
+    show({ id: "A", queue });
+    expect(attempts).toEqual([]);
+    expect(host.textContent).not.toContain(copy.restoreDraft);
+  });
+
+  // 业务切换只保留原目标下的恢复项，不能在新业务或切回时自动派发。
+  test(`切换业务中断普通输入${action}`, async () => {
+    submitFirst(queue);
+    show({ id: "A", scope: "other", queue });
+    await act(async () => receipt.resolve("A"));
+    expect(host.textContent).not.toContain(copy.restoreDraft);
+    show({ id: "B", queue });
+    expect(host.textContent).not.toContain(copy.restoreDraft);
+    show({ id: "A", queue });
+    expect(attempts).toEqual([]);
+    expect(button(copy.restoreDraft).disabled).toBe(false);
+  });
+}
+
+// 创建失败或超时后晚到的会话不应触发补发，用户仍可以取回可见原文。
+test.each(["空回执", "超时"])("普通输入收到%s后停止自动发送", async (scenario) => {
+  submitFirst(false);
+  if (scenario === "超时") act(() => jest.advanceTimersByTime(21000));
+  await act(async () => receipt.resolve(scenario === "超时" ? "A" : null));
+  show({ id: "A" });
+  expect(attempts).toEqual([]);
+  act(() => button(copy.restoreDraft).click());
+  expect(box().value).toBe("normal");
+});
+
+// 直发结束只唤醒当前待发消息，已离开的实例不能在切回时重放。
+test("上一次直发跨实例结束时不重放已确认的首条消息", async () => {
+  show({ id: "slow" });
+  act(() => {
+    void body.onSubmitText?.("previous");
+  });
+  show();
+  act(() => inject({ type: "suggested-prompt", prompt: "normal" }));
+  send();
+  await act(async () => receipt.resolve("A"));
+  show({ id: "A" });
+  show({ id: "A", instance: "next" });
+  await act(async () => previous.resolve());
+  show({ id: "A" });
+  expect(attempts).toEqual([["slow", "private", "scene", "previous"]]);
+  expect(host.textContent).not.toContain(copy.retrySend);
+});
+
+// 服务端在切换完成后才收到入队操作时，冲突回执只能在原目标恢复相同内容。
+test("入队冲突切回原会话后手动重试", async () => {
+  submitFirst(true);
+  await act(async () => receipt.resolve("A"));
+  show({ id: "A", queue: true });
+  show({ id: "B", queue: true });
+  act(() => conflict?.());
+  expect(queueButton("retry")).toBeNull();
+  expect(host.textContent).toContain(copy.returnToRetry);
+  for (const state of [{ queue: false }, { queue: true, disconnected: true }]) {
+    show({ id: "A", ...state });
+    expect(queueButton("retry")?.disabled).toBe(true);
+    expect(queueButton("dismiss")).not.toBeNull();
+    act(() => queueButton("retry")?.click());
+  }
+  show({ id: "A", queue: true });
+  expect(attempts).toHaveLength(1);
+  act(() => queueButton("retry")?.click());
+  expect(attempts).toHaveLength(2);
+  expect(attempts[1]).toEqual(attempts[0]);
+  expect(queueButton("retry")).toBeNull();
+  show({ id: "A", instance: "other", queue: true });
+  show({ id: "A", queue: true });
+  act(() => conflict?.());
+  expect(queueButton("retry")).toBeNull();
 });

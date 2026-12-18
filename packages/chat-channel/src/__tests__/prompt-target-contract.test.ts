@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { setUserInputQueueState } from "../state/chat-writer";
 import { createHarness, submit } from "./session-channel-round27-test-helpers";
 
 const content = [{ type: "text", text: "属于旧会话的草稿" }];
@@ -37,4 +38,38 @@ describe("浏览器 prompt 会话前置条件", () => {
     expect(h.sent).toEqual([]);
     expect(h.manager.getChatYdoc("rcs-1")?.toJSON()).toEqual(before);
   });
+});
+
+// 网络命令的目标只能作为前置条件，切换后迟到的旧消息不能借用新绑定入队。
+test.each([
+  undefined,
+  "",
+  "ses-1",
+  "ses-b",
+])("入队校验浏览器预期会话 %p，按服务端绑定路由", async (expectedSessionId) => {
+  const h = await createHarness({
+    awaitUserInputRequest: () => ({ completed: Promise.resolve({ ok: true }), cancel: () => {} }),
+  });
+  await submit(h, { action: "load_session", commandId: "load-b", sessionId: "ses-b" });
+  setUserInputQueueState(h.manager.getSessionYdoc("rcs-1")!, { generation: "gen-b", revision: 1 });
+  const before = h.sent.length;
+  const commandId = `${h.channel.getCommandEpoch()}.${crypto.randomUUID()}`;
+  await h.channel.handleClientAction(
+    h.connection,
+    { action: "enqueue_user_input", commandId, inputId: "in-1", expectedSessionId, sessionId: "forged", content },
+    { sendAck: (ack) => h.acks.push(ack), sendError: (error) => h.errors.push(error) },
+  );
+  if (expectedSessionId !== "ses-b") {
+    expect(h.errors).toMatchObject([{ commandId, error: { type: "ACTION.VERSION_CONFLICT" } }]);
+    expect(h.sent).toHaveLength(before);
+    return;
+  }
+  expect(h.errors).toEqual([]);
+  expect(h.acks.at(-1)?.status).toBe("committed");
+  expect(h.sent).toHaveLength(before + 1);
+  expect(h.sent.at(-1)).toMatchObject({
+    method: "session/input/enqueue",
+    params: { sessionId: "ses-b", generation: "gen-b" },
+  });
+  expect(h.sent.at(-1)?.params).not.toHaveProperty("expectedSessionId");
 });

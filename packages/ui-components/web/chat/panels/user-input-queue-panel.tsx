@@ -35,7 +35,7 @@ interface UserInputQueuePanelProps {
   /** 单发（传一个 id）与全发（传全部 queued id）共用同一出口 */
   onDispatch: (inputIds: string[]) => void;
   onTakeback: (inputId: string) => void;
-  failure: { message: string; retry: () => void } | null;
+  failure: { message: string; retry?: () => void } | null;
   onDismissFailure: () => void;
 }
 
@@ -165,6 +165,7 @@ export function UserInputQueuePanel({
             variant="ghost"
             size="sm"
             className="h-6 gap-1 px-1.5 text-3xs text-red-700 hover:bg-red-100 hover:text-red-800"
+            disabled={!failure.retry}
             onClick={failure.retry}
             aria-label={t("chat.components.userInputQueue.retry")}
             data-slot="user-input-queue-retry"

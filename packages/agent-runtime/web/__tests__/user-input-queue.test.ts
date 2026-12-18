@@ -77,6 +77,7 @@ describe("待发送队列出站端口", () => {
 
     expect(
       ports.onEnqueueUserInput({
+        expectedSessionId: "ses-1",
         content: [{ type: "text", text: "你好" }],
         originalDraft: "你好",
       }),
@@ -89,11 +90,12 @@ describe("待发送队列出站端口", () => {
     expect(action?.originalDraft).toBe("你好");
     expect(typeof action?.inputId).toBe("string");
     // 每条入队都必须是新的 UUID（同一 id 会被服务端按幂等判重，第二条提交直接消失）
-    ports.onEnqueueUserInput({ content: [], originalDraft: undefined });
+    ports.onEnqueueUserInput({ expectedSessionId: "ses-1", content: [], originalDraft: undefined });
     expect(sent[1]?.inputId).not.toBe(sent[0]?.inputId);
     expect(sent).toHaveLength(2);
     // 契约口径：队列控制面按连接会话路由，不携带 sessionId
     expect(action?.sessionId).toBeUndefined();
+    expect(action?.expectedSessionId).toBe("ses-1");
   });
 
   // 单发与全发是同一个 action：一个 id 即单发，全部 queued id 即全发

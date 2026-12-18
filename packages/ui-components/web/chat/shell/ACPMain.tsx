@@ -32,7 +32,14 @@ import type {
 import { AcpMainMobileSidebar } from "./internal/acp-main-mobile-sidebar";
 import { useAcpSessionBootstrap } from "./internal/use-acp-session-bootstrap";
 import { useSpaceActionRunner } from "./internal/use-space-action-runner";
+import { UserInputQueueRecoveryContext, useUserInputQueueRecovery } from "./internal/use-user-input-queue-actions";
 import { SessionSelectFallbackProvider, SidebarSessionList } from "./sidebar-session-list";
+
+/** 在宿主的连接状态分支之外挂载，断线时保留手动重试入口。 */
+export function UserInputQueueRecoveryProvider({ children }: { children: ReactNode }) {
+  const recovery = useUserInputQueueRecovery();
+  return <UserInputQueueRecoveryContext.Provider value={recovery}>{children}</UserInputQueueRecoveryContext.Provider>;
+}
 
 interface ACPMainProps {
   agentId?: string;

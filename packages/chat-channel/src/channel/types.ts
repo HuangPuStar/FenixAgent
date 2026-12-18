@@ -46,6 +46,8 @@ export function isUserInputQueueAction(action: unknown): action is UserInputQueu
  * MessageContent（见 protocol/translator.ts 的 toPeriMessageContent）。
  */
 export interface EnqueueUserInputPayload {
+  /** 浏览器看到的 ACP 目标，只用于比较服务端绑定。 */
+  expectedSessionId: string;
   /** 队列项标识（前端生成的 UUID，同时是 peri 侧的项键） */
   inputId: string;
   /** 聊天区内容块（ACP ContentBlock[]，图片为 {type:'image', mimeType, data}） */

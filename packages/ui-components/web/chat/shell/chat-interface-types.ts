@@ -88,6 +88,10 @@ export interface UserInputQueueView {
  * 界面通过 Y.Doc 回推的队列项拿到标识。
  */
 export interface UserInputQueueEnqueueRequest {
+  /** 仅用于检查服务端绑定是否已经变化，不能指定路由。 */
+  expectedSessionId: string;
+  /** 仅在服务端明确拒绝时恢复原目标的重试操作，不能写入协议帧。 */
+  onConflict?: () => void;
   /** 本次提交归一化后的 ACP 内容块（正文 + 附件引用 + 图片 + 引用/上下文注入） */
   content: ContentBlock[];
   /** 用户原始草稿正文（取回时回填输入框） */

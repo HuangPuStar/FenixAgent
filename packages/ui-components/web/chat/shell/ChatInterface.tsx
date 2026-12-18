@@ -97,7 +97,7 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
   const instanceKey = JSON.stringify([agentId, rcsSessionId, detailSessionId]);
   const scopeKey = JSON.stringify([instanceKey, contextKey]);
   const writable = !readonly && composerReady;
-
+  const connected = !connectionState || connectionState === "connected";
   const structuredMessages = sessionState?.structuredMessages;
   // RCS 标识实例，同一实例内切换 ACP 会话也要重置窗口并撤销旧正文操作。
   const effectiveHistoryScopeKey =
@@ -166,6 +166,7 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
     scopeKey,
     sessionId: activeSessionId,
     writable,
+    connected,
     supportsUserInputQueue,
     queue: userInputQueue,
     onEnqueueUserInput,
@@ -183,11 +184,11 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
     isLoading,
     activeSessionId,
     pendingScopeKey: scopeKey,
-    pendingEnabled: writable && !mismatched,
+    bodySessionReady: !mismatched,
     composerEnabled: writable,
-    connected: !connectionState || connectionState === "connected",
+    connected,
     queueSubmitActive,
-    onEnqueuePrompt: queue.enqueue,
+    onEnqueuePrompt: queue.enabled ? queue.enqueue : undefined,
     scenePrompt,
     contextScope: composerContextScope,
     flushContext,
@@ -196,7 +197,6 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
     onSendPrompt,
     onNotice,
     imagePrepareFailedMessage: t("chat.components.composerAssets.prepareImageFailed"),
-    sessionCreateFailedMessage: t("chat.components.chatInterface.sessionCreateFailed"),
     sendPromptFailedMessage: t("chat.components.chatInterface.sendPromptFailed"),
   });
 
@@ -213,7 +213,7 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
   const handleSubmitText = useCallback(
     (text: string) => {
       if (readonly || !sessionReady || !text.trim()) return;
-      return handleChatInputSubmit({ text }, { requireCreateReceipt: true });
+      return handleChatInputSubmit({ text }, { fromBody: true });
     },
     [readonly, sessionReady, handleChatInputSubmit],
   );
@@ -381,7 +381,7 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
                     todos={todoItems}
                     tasks={periTasks}
                     tasksLoaded={periTasksLoaded}
-                    reconnecting={Boolean(connectionState && connectionState !== "connected")}
+                    reconnecting={!connected}
                     changedFiles={changedFiles}
                     onOpenTask={renderPeriTaskDetail ? select : undefined}
                     onPreviewFile={
@@ -394,7 +394,7 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
 
             {/* 待发送队列（peri steer）：贴在输入岛上方，与状态面板同宽同台阶。
               有失败提示时即使队列为空也要渲染——否则「第一次入队就没送达」的提示无处可见。 */}
-            {queue.enabled && (queue.hasItems || queue.failure) && (
+            {(queue.hasItems || queue.failure) && (
               <div className={CHAT_COMPOSER_WIDTH_CLASS}>
                 <div className={CHAT_COMPOSER_TOP_CARD_INSET_CLASS}>
                   <UserInputQueuePanel
@@ -442,7 +442,7 @@ export const ChatInterface = forwardRef<ChatInterfaceHandle, ChatInterfaceProps>
                 </Button>
               </div>
             ) : (
-              recovery.hasOtherDraft && (
+              (recovery.hasOtherDraft || queue.hasOtherFailure) && (
                 <div role="status" className="mx-auto max-w-3xl px-4 pb-1 text-sm">
                   {t("chat.components.chatInterface.returnToRetry")}
                 </div>
