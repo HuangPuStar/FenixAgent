@@ -2,6 +2,18 @@
 
 ACP stdio-to-WebSocket bridge — spawns an ACP agent and exposes it via WebSocket.
 
+## Agent 子进程环境
+
+在实际启动 Agent 的进程上设置 `RCS_AGENT_INHERITED_ENV_PATTERNS`，例如 `MYTEAM_*,MYTOOL_?_MODE`。
+模式匹配完整变量名，区分大小写，忽略逗号之间的空项和首尾空白。`*` 匹配零个或多个字符，
+`?` 匹配一个字符，其余字符按字面匹配。默认无额外模式，`LC_*` 始终继承。
+启动配置显式传入的变量优先于同名继承值。
+
+远程执行时，在对应 machine 的启动环境内设置。配置模式即授权该进程通过此白名单启动的所有 Agent
+及其执行的代码读取匹配值，包括后来添加的变量。请使用专供 Agent 的业务变量名或前缀。
+`*`、`RCS_*` 等宽泛模式也可能匹配平台凭据，例如节点的 registry 共享凭据
+`RCS_SECRET` 或主服务的 Skill 下载签名密钥 `RCS_API_KEYS`。
+
 ## Workspace 内部使用
 
 当前 `acp-link` 为 `private: true` 的 workspace 内部包，不再作为公开 npm 包发布；npm 上历史发布的 `1.1.0` 不代表当前源码。在本仓库的消费方 `package.json` 中声明依赖，并在仓库根目录运行 `bun install`：

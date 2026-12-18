@@ -4,6 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentLaunchSpec } from "@fenix/plugin-sdk";
+import { buildAgentProcessEnv } from "acp-link/spawn-env";
 import { createClaudeCodeRuntime } from "../runtime/claude-code-runtime";
 
 /** 最小 LaunchSpec；workspace 由注入的根目录与组织/用户/环境三段拼出。 */
@@ -37,11 +38,18 @@ afterEach(() => {
 
 describe("Claude Code runtime spawn 环境白名单", () => {
   // 宿主密钥不得随 acp-link 子进程外传；ACP_ENGINE_TYPE 必须保留以选中 claude-bridge。
-  test("spawn acp-link 只传白名单与 ACP_ENGINE_TYPE", async () => {
+  test("匹配变量经过两级白名单后进入 Agent 环境", async () => {
     const root = await mkdtemp(join(tmpdir(), "claude-code-runtime-env-"));
-    const previous = { DATABASE_URL: process.env.DATABASE_URL, RCS_API_KEYS: process.env.RCS_API_KEYS };
+    const previous = {
+      DATABASE_URL: process.env.DATABASE_URL,
+      RCS_API_KEYS: process.env.RCS_API_KEYS,
+      RCS_AGENT_INHERITED_ENV_PATTERNS: process.env.RCS_AGENT_INHERITED_ENV_PATTERNS,
+      MYTEAM_DEMO: process.env.MYTEAM_DEMO,
+    };
     process.env.DATABASE_URL = "postgres://host/leak";
     process.env.RCS_API_KEYS = "host-api-keys";
+    process.env.RCS_AGENT_INHERITED_ENV_PATTERNS = "MYTEAM_*";
+    process.env.MYTEAM_DEMO = "hello";
     const options: childProcess.SpawnOptions[] = [];
     spyOn(childProcess, "spawn").mockImplementation((_executable, _args, spawnOptions) => {
       options.push(spawnOptions ?? {});
@@ -56,8 +64,15 @@ describe("Claude Code runtime spawn 环境白名单", () => {
 
       expect(options[0]?.cwd).toBe(join(root, "org-test", "user-test", "env-test"));
       expect(env.ACP_ENGINE_TYPE).toBe("claude-code");
+      expect(env.RCS_AGENT_INHERITED_ENV_PATTERNS).toBe("MYTEAM_*");
       expect(env).not.toHaveProperty("DATABASE_URL");
       expect(env).not.toHaveProperty("RCS_API_KEYS");
+
+      const agentEnv = buildAgentProcessEnv(undefined, env);
+      expect(agentEnv.MYTEAM_DEMO).toBe("hello");
+      expect(agentEnv).not.toHaveProperty("DATABASE_URL");
+      expect(agentEnv).not.toHaveProperty("RCS_API_KEYS");
+      expect(agentEnv).not.toHaveProperty("RCS_AGENT_INHERITED_ENV_PATTERNS");
     } finally {
       for (const [key, value] of Object.entries(previous)) {
         if (value === undefined) delete process.env[key];

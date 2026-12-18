@@ -734,6 +734,25 @@ docker compose up -d
 `RCS_MACHINE_ID` 与 `RCS_DEFAULT_MACHINE_ID` 的对应关系、以及「替代本机节点」的语义不变
 （见 `docs/operations/deployment.md` 与各 sandbox 目录 README）。
 
+如需让 Agent 继承部署方提供的运行变量，在实际启动 Agent 的进程上配置
+`RCS_AGENT_INHERITED_ENV_PATTERNS`。本地执行时使用仓库根 `.env`（开发）或
+`docker/main/.env`（生产）。远程执行时，通过节点 Compose 服务的 `environment`
+或 `env_file` 将模式配置和匹配的变量一起传给节点容器，修改后重建对应容器。
+
+下面用两组自定义变量演示。两个变量名各自匹配一条规则。
+
+```dotenv
+RCS_AGENT_INHERITED_ENV_PATTERNS=MYTEAM_*,MYTOOL_?_MODE
+MYTEAM_DEMO=hello
+MYTOOL_A_MODE=demo
+```
+
+模式匹配完整变量名并区分大小写。`*` 匹配零个或多个字符，`?` 匹配一个字符。
+默认没有额外模式，`LC_*` 始终放行。配置模式即授权该进程通过白名单启动的所有 Agent
+及其执行的代码读取匹配值，包括后来添加的变量。请使用专供 Agent 的业务变量名或前缀。
+`*`、`RCS_*` 等宽泛模式可能把 registry 共享凭据和 Skill 下载签名密钥一并传给 Agent。
+详见 [Agent 子进程环境](../../packages/acp-link/README.md#agent-子进程环境)。
+
 ## 12. 退役与迁移
 
 ### 12.1 资产映射

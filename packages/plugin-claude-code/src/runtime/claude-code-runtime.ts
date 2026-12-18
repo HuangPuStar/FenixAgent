@@ -104,11 +104,12 @@ export function createClaudeCodeRuntime(dependencies: ClaudeCodeRuntimeDependenc
         cwd: state.workspace,
         stdio: ["pipe", "pipe", "inherit"],
         // acp-link 子进程同样只吃白名单：宿主密钥不经继承透传。
-        // acp-link 进程内直读的两个配置键由本调用点显式补齐（理由见 pickDefinedHostEnv）。
+        // acp-link 还会过滤一次 Agent 环境，因此也需要继承规则本身。
         env: buildAgentProcessEnv({
           ACP_ENGINE_TYPE: "claude-code",
           ...pickDefinedHostEnv("ANTHROPIC_MODEL"),
           ...pickDefinedHostEnv("CLAUDE_CODE_CLI_PATH"),
+          ...pickDefinedHostEnv("RCS_AGENT_INHERITED_ENV_PATTERNS"),
         }),
       });
 
