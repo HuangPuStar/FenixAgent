@@ -316,6 +316,10 @@
       "types": "./web/chat/view/ChatQuoteMessage.tsx",
       "default": "./web/chat/view/ChatQuoteMessage.tsx"
     },
+    "./chat/view/chat-body-slot": {
+      "types": "./web/chat/view/chat-body-slot.ts",
+      "default": "./web/chat/view/chat-body-slot.ts"
+    },
     "./chat/view/ChatView": {
       "types": "./web/chat/view/ChatView.tsx",
       "default": "./web/chat/view/ChatView.tsx"

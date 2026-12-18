@@ -325,7 +325,7 @@ describe("旧目标输入恢复", () => {
         error: createPublicError("ACTION.OUTCOME_UNKNOWN"),
       }),
     );
-    expect(latest.current?.preservedPrompt?.commandId).toBe(original.commandId);
+    expect(latest.current?.preservedPrompt).toMatchObject({ commandId: original.commandId });
     const dismiss = container.querySelector("button");
     expect(dismiss?.textContent).toBe("promptRecoveryDiscard");
     act(() => dismiss?.click());
@@ -361,6 +361,35 @@ describe("旧目标输入恢复", () => {
     expect(lastPrompt(socket).commandId).toBe(original.commandId);
     unmount();
   });
+});
+
+// 断线时旧界面仍可能收到重试点击，输入框卸载后宿主应保留完整消息，且不能凭空创建命令。
+test("命令代次缺失时由宿主逐条保留输入，恢复后显式重发", () => {
+  const { latest, socket, unmount } = connect(false);
+  try {
+    setProjectedSession("ses-a");
+    const first = [{ type: "text", text: "第一条" }];
+    const second = [
+      { type: "text", text: "第二条" },
+      { type: "image", data: "YWJj", mimeType: "image/png" },
+    ];
+    act(() => {
+      expect(latest.current?.callbacks.onSendPrompt(first)).toBe(true);
+      expect(latest.current?.callbacks.onSendPrompt(second)).toBe(true);
+    });
+    expect(latest.current?.preservedPrompt).toMatchObject({ commandId: null, content: first, outcomeUnknown: false });
+    act(() => latest.current?.retryPreservedPrompt());
+    act(() => latest.current?.dismissPreservedPrompt());
+    expect(latest.current?.preservedPrompt?.content).toEqual(second);
+    const epoch = "22222222-2222-4222-8222-222222222222";
+    act(() => socket.receiveFromServer({ type: "yjs:command-epoch", epoch }));
+    expect(socket.sent.some((frame) => JSON.parse(frame).action === "send_prompt")).toBe(false);
+    act(() => latest.current?.retryPreservedPrompt());
+    expect(lastPrompt(socket)).toMatchObject({ sessionId: "ses-a", content: second });
+    expect(latest.current?.preservedPrompt).toBeNull();
+  } finally {
+    unmount();
+  }
 });
 
 // 尚未收到服务端命令代次时不能先生成裸 UUID，握手完成后新建命令才可真正写入 socket。

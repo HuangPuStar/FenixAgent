@@ -25,3 +25,11 @@
 export type * from "./internal/types-acp-protocol";
 export type * from "./internal/types-chat-model";
 export type * from "./internal/types-chat-projection";
+export type {
+  ChatBodyRenderer,
+  ChatBodyRenderProps,
+  TimelineScrollAnchor,
+  TimelineScrollAnchorHandle,
+} from "./view/chat-body-slot";
+// 正文渲染插槽契约（设计见 `docs/design/2026-12-10-chat-body-render-slot-design.md`）。
+export { CHAT_SCROLL_ANCHOR_ATTR } from "./view/chat-body-slot";

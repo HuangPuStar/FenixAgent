@@ -28,6 +28,7 @@ import type {
   ThreadEntry,
   TokenUsage,
 } from "../types";
+import type { ChatBodyRenderer } from "../view/chat-body-slot";
 
 /**
  * 会话可用的 MCP 选项（结构等同源 `@/components/chat/CommandMenu` 的 `McpOption`）。
@@ -157,8 +158,13 @@ export interface ChatInterfaceProps {
   onPromptComplete?: () => void;
   contextKey?: string;
   sessionState?: SessionStateSnapshot | null;
+  /** 可选：整段替换正文；引用应保持稳定，未传入时保持原版正文。 */
+  renderBody?: ChatBodyRenderer;
+  /** 同一 renderBody 引用下的视图标识；变化时重挂载自定义正文并恢复滚动锚点。 */
+  renderBodyKey?: string;
   chatState?: ChatStateSnapshot;
-  onSendPrompt: (contentBlocks: ContentBlock[]) => Promise<void>;
+  /** false 表示宿主没有接手消息，不能移除恢复记录。 */
+  onSendPrompt: (contentBlocks: ContentBlock[]) => Promise<void> | Promise<boolean | undefined> | boolean | void;
   onCancel: () => void;
   /**
    * 创建会话。返回服务端的**创建回执**：Agent 实际创建出的 ACP session id；

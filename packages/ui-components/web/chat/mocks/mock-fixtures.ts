@@ -91,7 +91,7 @@ export function createMockSessionSummaries(): SessionSummary[] {
   const now = Date.now();
   return [
     {
-      sessionId: MOCK_RCS_SESSION_ID,
+      sessionId: "ses_demo_ui_components_1",
       title: "把会话投影改成纯函数",
       preview: "按 context-queue 的既有风格把会话状态投影成纯函数…",
       status: "active",
@@ -100,7 +100,7 @@ export function createMockSessionSummaries(): SessionSummary[] {
       updatedAt: new Date(now - 60_000 * 3).toISOString(),
     },
     {
-      sessionId: "rcs_demo_ui_components_2",
+      sessionId: "ses_demo_ui_components_2",
       title: "多标签页状态隔离排查",
       preview: "确认 rcsSessionId 的确定性生成不会跨标签页串号。",
       status: "idle",
@@ -109,7 +109,7 @@ export function createMockSessionSummaries(): SessionSummary[] {
       updatedAt: new Date(now - 60_000 * 90).toISOString(),
     },
     {
-      sessionId: "rcs_demo_ui_components_3",
+      sessionId: "ses_demo_ui_components_3",
       title: "补 precheck 的失败用例",
       preview: "把 precheck 里遗漏的边界用例补上。",
       status: "done",

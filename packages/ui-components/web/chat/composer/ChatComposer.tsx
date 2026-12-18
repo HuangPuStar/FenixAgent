@@ -1,6 +1,6 @@
 import "./ChatComposer.css";
 
-import { lazy, type ReactNode, Suspense, useRef } from "react";
+import { lazy, type ReactNode, type Ref, Suspense, useImperativeHandle, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { RemovableChip } from "../../components/RemovableChip";
 import { UI_COMPONENTS_NS } from "../../i18n/namespace";
@@ -10,7 +10,7 @@ import { ComposerAssets } from "./composer-assets";
 import type { ComposerExternalSubscribe } from "./composer-effects";
 import type { ComposerFileInfo, CompressImage, UploadComposerFiles } from "./composer-file-processing";
 import { type ComposerNoticeHandler, useComposerHandlers } from "./composer-handlers";
-import { type ComposerState, type ComposerStateOptions, useComposerState } from "./composer-state";
+import { type ComposerState, type ComposerStateOptions, type DraftEditor, useComposerState } from "./composer-state";
 import { ComposerToolbar } from "./composer-toolbar";
 import { removeSlashCommand } from "./internal/remove-slash-command";
 import { useDragUpload } from "./useDragUpload";
@@ -79,6 +79,8 @@ export const CHAT_COMPOSER_TOP_CARD_INSET_CLASS = "px-5";
 
 /** ChatComposer 属性 — 新玻璃磨砂命令岛输入组件 */
 export interface ChatComposerProps extends ComposerStateOptions {
+  /** 外壳在取回草稿离开目标会话时仅撤回正文，保留输入岛其他状态。 */
+  draftEditorRef?: Ref<DraftEditor>;
   onSubmit: (message: ChatInputMessage) => void;
   isLoading?: boolean;
   onInterrupt?: () => void;
@@ -140,6 +142,7 @@ import { useFileQuotes } from "./use-file-quotes";
 
 export function ChatComposer({
   onSubmit,
+  draftEditorRef,
   isLoading = false,
   onInterrupt,
   canCancel = false,
@@ -203,6 +206,8 @@ export function ChatComposer({
   });
   const {
     text,
+    readText,
+    retract,
     setText,
     images,
     attachments,
@@ -225,6 +230,15 @@ export function ChatComposer({
   // ---------------------------------------------------------------------------
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  useImperativeHandle(
+    draftEditorRef,
+    () => ({
+      readText,
+      retract,
+      caret: () => textareaRef.current?.selectionStart,
+    }),
+    [readText, retract],
+  );
 
   // ---------------------------------------------------------------------------
   // Handlers / 外部输入 — 见 ./composer-handlers.ts

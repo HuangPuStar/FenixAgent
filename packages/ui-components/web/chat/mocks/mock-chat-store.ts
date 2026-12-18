@@ -161,7 +161,7 @@ export function useMockChatSession(options: UseMockChatSessionOptions = {}): Moc
 
   const sessionState = useMemo<SessionStateSnapshot>(
     () => ({
-      acpSessionId: active?.acpSessionId ?? "",
+      acpSessionId: active?.summary.sessionId ?? "",
       sessionStatus: active?.sessionStatus ?? null,
       status: active?.status ?? "idle",
       loading: active?.loading ?? null,

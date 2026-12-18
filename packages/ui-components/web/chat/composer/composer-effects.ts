@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 import type { FileQuoteInput } from "../lib/file-quotes";
 
 /**
@@ -57,11 +57,12 @@ export function useComposerExternalInput(
 ): void {
   const handlersRef = useRef(handlers);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     handlersRef.current = handlers;
   }, [handlers]);
 
-  useEffect(() => {
+  // 只读解除会重挂输入框，取回按钮可用的同一次提交就必须能接收草稿。
+  useLayoutEffect(() => {
     if (!subscribe) return;
     return subscribe((event) => {
       const current = handlersRef.current;

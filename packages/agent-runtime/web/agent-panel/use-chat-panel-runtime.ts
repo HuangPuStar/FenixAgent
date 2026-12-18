@@ -486,6 +486,7 @@ export function useChatPanelRuntime({
     terminalUiCode,
     rcsSessionKey,
     historyScopeKey: mergeScope,
+    sessionScopeBound: legacyScopeReady,
     chatState,
     sessionState,
     syncChat,

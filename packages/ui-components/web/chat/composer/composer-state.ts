@@ -72,9 +72,19 @@ export interface ComposerStateOptions {
   onCommandPanelOpenChange?: (open: boolean) => void;
 }
 
+/** 外壳只撤回本次取回的文字，输入岛保留独立输入与自动附件引用。 */
+export interface DraftEditor {
+  readText: () => string;
+  caret: () => number | undefined;
+  retract: (original: string, start: number) => string;
+}
+
 /** `useComposerState` 的返回值：输入岛的全部输入状态与状态迁移。 */
 export interface ComposerState {
   text: string;
+  /** 同批次注入和取回可能先于渲染，必须读取最后一次写入的文本。 */
+  readText: () => string;
+  retract: DraftEditor["retract"];
   setText: (next: string | ((current: string) => string)) => void;
   images: UserMessageImage[];
   addImages: (images: UserMessageImage[]) => void;
@@ -152,6 +162,27 @@ export function useComposerState({
     },
     [readText, setDraftText],
   );
+  // 自动生成的引用跟随附件芯片。撤回正文时迁移仍未编辑的引用位置，用户手写的同名文字不参与。
+  const retract = useCallback(
+    (original: string, start: number) => {
+      const text = readText();
+      let retained = original;
+      let withdrawn = "";
+      let offset = start;
+      for (const mention of Array.from(autoMentions.current.values()).sort((a, b) => a.start - b.start)) {
+        if (mention.start < start || text.slice(mention.start, mention.end) !== mention.value) continue;
+        withdrawn += text.slice(offset, mention.start);
+        offset = mention.end;
+        mention.start = retained.length;
+        retained += mention.value;
+        mention.end = retained.length;
+      }
+      setDraftText(retained);
+      return withdrawn + text.slice(offset);
+    },
+    [readText, setDraftText],
+  );
+
   const [images, setImages] = useState<UserMessageImage[]>([]);
   const [attachments, setAttachments, readAttachments] = useSemiControlledState<FileAttachment[]>(
     controlledAttachments,
@@ -285,6 +316,8 @@ export function useComposerState({
 
   return {
     text,
+    readText,
+    retract,
     setText,
     images,
     addImages,
