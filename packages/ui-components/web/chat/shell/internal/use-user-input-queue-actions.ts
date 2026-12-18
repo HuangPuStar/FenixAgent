@@ -9,7 +9,7 @@
  * action，界面等 Y.Doc 回推后自然收敛（与用户消息由服务端写 Chat Doc 同一口径）。本地仅保存尚未交给 socket 或被明确拒绝的动作，按会话提供重试。
  */
 
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ContentBlock } from "../../types";
 import type { UserInputQueueEnqueueRequest, UserInputQueueItemView, UserInputQueueView } from "../chat-interface-types";
 
@@ -34,6 +34,14 @@ interface QueueTarget {
 
 interface QueueFailure extends QueueTarget {
   action: FailedAction;
+}
+
+/** 恢复项只保存在面板内存中，不能随 Y.Doc 同步到其他标签页。 */
+export const UserInputQueueRecoveryContext = createContext<ReturnType<typeof useUserInputQueueRecovery> | null>(null);
+
+/** 持有失败操作的组件应比连接状态界面存活更久。 */
+export function useUserInputQueueRecovery() {
+  return useState<QueueFailure[]>([]);
 }
 
 /** 入队即使同文也是独立提交，派发和取回则由已有队列项确定意图。 */
@@ -156,7 +164,9 @@ export function useUserInputQueueActions({
     : EMPTY_IDS;
 
   // WebSocket 按当前绑定路由，重试必须同时核对来源和此刻已提交的发送端口。
-  const [failures, setFailures] = useState<QueueFailure[]>([]);
+  const panelRecovery = useContext(UserInputQueueRecoveryContext);
+  const localRecovery = useUserInputQueueRecovery();
+  const [failures, setFailures] = panelRecovery ?? localRecovery;
   // 跨实例再切回时键相同，旧命令的冲突回执仍属于已结束的实例生命周期。
   const lifetime = useMemo(() => ({ instanceKey }), [instanceKey]);
   const target = useMemo(
@@ -176,13 +186,13 @@ export function useUserInputQueueActions({
         ? entries.filter((entry) => entry.instanceKey === instanceKey)
         : entries,
     );
-  }, [instanceKey]);
+  }, [instanceKey, setFailures]);
 
   const failed = failures.find((entry) => sameTarget(entry, target));
   const retry = useRef<QueueFailure | undefined>(undefined);
   const dismissFailure = useCallback(() => {
     setFailures((entries) => entries.filter((entry) => entry !== failed));
-  }, [failed]);
+  }, [failed, setFailures]);
 
   const retain = useCallback(
     (entry: QueueFailure) => {
@@ -193,7 +203,7 @@ export function useUserInputQueueActions({
           : [...entries, entry],
       );
     },
-    [lifetime],
+    [lifetime, setFailures],
   );
 
   const run = useCallback(
@@ -236,7 +246,7 @@ export function useUserInputQueueActions({
       }
       return sent;
     },
-    [run, retain, target, instanceKey, scopeKey],
+    [run, retain, target, instanceKey, scopeKey, setFailures],
   );
 
   const enqueue = useCallback(

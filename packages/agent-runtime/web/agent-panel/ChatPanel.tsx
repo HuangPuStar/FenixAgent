@@ -13,7 +13,7 @@
 // 包不得依赖 apps（`web-package-not-to-app`）：宿主保留的槽位/keep-alive 装配在
 // `apps/web/src/pages/agent-panel/ChatArea.tsx`，它经包出口 `@fenix/agent-runtime/web` 取本组件。
 
-import { ACPMain } from "@fenix/ui-components/chat/shell/ACPMain";
+import { ACPMain, UserInputQueueRecoveryProvider } from "@fenix/ui-components/chat/shell/ACPMain";
 import type { ChatBodyRenderer } from "@fenix/ui-components/chat/types";
 import { PublicErrorCard } from "@fenix/ui-components/chat/view/PublicErrorCard";
 import { UI_COMPONENTS_NS } from "@fenix/ui-components/i18n/namespace";
@@ -25,6 +25,7 @@ import { type ReactNode, useCallback, useRef } from "react";
 import { ErrorBoundary } from "react-error-boundary";
 import { useTranslation } from "react-i18next";
 import { AGENT_CHAT_NS } from "../i18n/namespace";
+import { readSyncChatOrganizationId } from "../yjs/yjs-ws";
 import { selectChatErrorNotices } from "./chat-error-presentation";
 import type { ChatPanelHostPorts } from "./chat-panel-host-ports";
 import { useChatPanelPorts } from "./chat-panel-ports";
@@ -114,8 +115,18 @@ export function ChatPanel(props: ChatPanelProps) {
       FallbackComponent={ErrorFallback}
       onError={(error, info) => console.error("[ChatPanel] 渲染失败", error, info)}
     >
-      <ChatPanelView {...props} />
+      <ChatPanelInstance {...props} />
     </ErrorBoundary>
+  );
+}
+
+function ChatPanelInstance(props: ChatPanelProps) {
+  // 连接重建保留恢复项。组织、用户或实例切换时，即使聊天界面已卸载也要撤销旧操作。
+  const owner = JSON.stringify([readSyncChatOrganizationId(), props.hostPorts.userId, props.agentId, props.sessionId]);
+  return (
+    <UserInputQueueRecoveryProvider key={owner}>
+      <ChatPanelView {...props} />
+    </UserInputQueueRecoveryProvider>
   );
 }
 

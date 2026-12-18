@@ -8,9 +8,15 @@ import {
   getAgentStatus,
   initChatDocStructure,
   initSessionDocStructure,
+  PERI_USER_INPUT_QUEUE_CAPABILITY,
+  replaceUserInputQueueItems,
+  setAgentStatus,
   setSessionInfo,
+  setUserInputQueueState,
 } from "@fenix/chat-channel";
 import { UI_COMPONENTS_NS, uiComponentsResources } from "@fenix/ui-components/i18n";
+import { pushContext, removeContext } from "@fenix/web-runtime/chat/context-queue";
+import { ChatPageVisibleContext } from "@fenix/web-runtime/hooks/use-page-visible";
 import { createInstance } from "i18next";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
@@ -44,27 +50,36 @@ async function renderPanel() {
     initAsync: false,
     resources: { en: { [AGENT_CHAT_NS]: agentChatResources.en, [UI_COMPONENTS_NS]: uiComponentsResources.en } },
   });
-  const fetch = spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ success: true, data: { spaces: [] } }));
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(async () =>
+    Response.json({ success: true, data: { spaces: [] } }),
+  );
   const container = win.document.createElement("div");
   const root = createRoot(container as unknown as HTMLElement);
-  await act(async () =>
-    root.render(
-      createElement(
-        I18nextProvider,
-        { i18n },
-        createElement(ChatPanel, {
-          agentId: "env-notices",
-          sessionId: "inst-notices",
-          hideSidebar: true,
-          hostPorts: {
-            authState: "ready",
-            userId: "user-notices",
-            usePeriTaskViews: () => ({ state: { tasks: [], loaded: true } }),
-          },
-        }),
+  const show = (contextKey = "work", sessionId = "inst-notices", visible = true) =>
+    act(async () =>
+      root.render(
+        createElement(
+          I18nextProvider,
+          { i18n },
+          createElement(
+            ChatPageVisibleContext.Provider,
+            { value: visible },
+            createElement(ChatPanel, {
+              agentId: "env-notices",
+              sessionId,
+              contextKey,
+              hideSidebar: true,
+              hostPorts: {
+                authState: "ready",
+                userId: "user-notices",
+                usePeriTaskViews: () => ({ state: { tasks: [], loaded: true } }),
+              },
+            }),
+          ),
+        ),
       ),
-    ),
-  );
+    );
+  await show();
   const socket = legacySockets()[0]!;
   const key = createDeterministicRcsSessionId("env-notices", "user-notices", "inst-notices");
   act(() => socket.open());
@@ -72,6 +87,7 @@ async function renderPanel() {
     act(() => socket.onmessage?.({ data: JSON.stringify(frame) } as MessageEvent));
   return {
     container,
+    show,
     socket,
     key,
     receive,
@@ -258,5 +274,127 @@ test("尚未恢复的同步故障持续保留可见反馈", async () => {
   } finally {
     timeout.mockRestore();
     h.cleanup();
+  }
+});
+
+/** 仅记录写入动作连接的入队命令，避免把状态投影当作发送证据。 */
+function enqueues(socket: FakeWebSocket) {
+  return socket.sent.flatMap((raw) => {
+    if (typeof raw !== "string") return [];
+    const frame = JSON.parse(raw) as Record<string, unknown>;
+    return frame.action === "enqueue_user_input" ? [frame] : [];
+  });
+}
+
+/** 重新进入会立即重建已断开的连接，跳过自动重连的随机退避。 */
+function reconnect() {
+  act(() => {
+    win.dispatchEvent(
+      new win.CustomEvent("agent:entered", {
+        detail: { envId: "env-notices", instanceUid: "inst-notices" },
+      }),
+    );
+  });
+  const socket = legacySockets().at(-1)!;
+  act(() => socket.open());
+  return socket;
+}
+
+// 服务端明确拒绝后，断线卸载聊天界面不能丢掉附件和已消费的上下文，也不能自动重放。
+test.each(["retry", "dismiss", "switch", "org", "limited"])("面板重连后按原归属处理被拒的入队消息 %s", async (mode) => {
+  const h = await renderPanel();
+  const chat = new Y.Doc();
+  const session = new Y.Doc();
+  const button = (name: string) =>
+    h.container.querySelector<HTMLButtonElement>(`[data-slot="user-input-queue-${name}"]`);
+  const bind = async (socket: FakeWebSocket) => {
+    update(socket, `chat:${h.key}`, chat);
+    update(socket, `session:${h.key}`, session);
+    const deadline = Date.now() + 1500;
+    while (!button("item") && Date.now() < deadline)
+      await act(async () => {
+        await Bun.sleep(15);
+      });
+    expect(button("item")?.textContent).toContain("previous");
+  };
+  try {
+    act(() => syncSockets()[0]!.closeFromServer(1011, "closed"));
+    initChatDocStructure(chat);
+    initSessionDocStructure(session);
+    setSessionInfo(session, { sessionId: "ses-notices", status: "ready", replayState: "complete" });
+    setAgentStatus(session, { capabilities: { [PERI_USER_INPUT_QUEUE_CAPABILITY]: true } });
+    setUserInputQueueState(session, { enabled: true, generation: "queue-1" });
+    replaceUserInputQueueItems(session, [
+      { inputId: "existing", state: "queued", content: "previous", originalDraft: "" },
+    ]);
+    await bind(h.socket);
+    pushContext("private", "original context", h.key);
+    act(() => {
+      win.dispatchEvent(
+        new win.CustomEvent("file-tree:reference", {
+          detail: { envId: "env-notices", name: "report.pdf", path: "report.pdf" },
+        }),
+      );
+    });
+    act(() => h.container.querySelector<HTMLButtonElement>('[data-slot="chat-composer-send"]')!.click());
+    const original = enqueues(h.socket)[0]!;
+    expect(original).toMatchObject({ expectedSessionId: "ses-notices" });
+    expect(JSON.stringify(original.content)).toContain("original context");
+    expect(JSON.stringify(original.content)).toContain("report.pdf");
+    h.receive({
+      type: "action_error",
+      commandId: original.commandId,
+      error: createPublicError(mode === "limited" ? "ACTION.RATE_LIMITED" : "ACTION.VERSION_CONFLICT"),
+    });
+    expect(button("retry")).not.toBeNull();
+    act(() => h.socket.closeFromServer(1006, "lost"));
+    expect(h.container.querySelector("textarea")).toBeNull();
+    if (mode === "switch" || mode === "org") {
+      if (mode === "org") win.localStorage.setItem("active_org_id", "other-org");
+      await h.show("work", mode === "switch" ? "another-instance" : "inst-notices");
+      win.localStorage.setItem("active_org_id", "org-notices");
+      await h.show();
+      const returned = legacySockets().at(-1)!;
+      expect(returned).not.toBe(h.socket);
+      act(() => returned.open());
+      await bind(returned);
+      expect(enqueues(returned)).toEqual([]);
+      expect(button("retry")).toBeNull();
+      return;
+    }
+    // keep-alive 只隐藏原槽位，其实例身份与恢复记录保持不变。
+    await h.show("work", "inst-notices", false);
+    await h.show();
+    const socket = reconnect();
+    expect(socket).not.toBe(h.socket);
+    expect(enqueues(socket)).toEqual([]);
+    expect(button("retry")).not.toBeNull();
+    await h.show("other");
+    expect(button("retry")).toBeNull();
+    await h.show();
+    expect(button("retry")).not.toBeNull();
+    const retry = mode !== "dismiss";
+    const action = button(retry ? "retry" : "dismiss")!;
+    act(() => {
+      action.click();
+      action.click();
+    });
+    expect(button("retry")).toBeNull();
+    const sent = enqueues(socket);
+    expect(sent).toHaveLength(retry ? 1 : 0);
+    if (retry) {
+      expect(sent[0]?.expectedSessionId).toBe("ses-notices");
+      expect(sent[0]?.content).toEqual(original.content);
+      expect(sent[0]?.originalDraft).toEqual(original.originalDraft);
+      expect(sent[0]?.commandId).not.toBe(original.commandId);
+    }
+    act(() => socket.closeFromServer(1006, "lost"));
+    reconnect();
+    expect(button("retry")).toBeNull();
+  } finally {
+    removeContext("private", h.key);
+    h.cleanup();
+    chat.destroy();
+    session.destroy();
   }
 });

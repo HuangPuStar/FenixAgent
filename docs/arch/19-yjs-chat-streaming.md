@@ -803,7 +803,7 @@ interface ActionError {
 | `dispatch_user_inputs` | `inputIds[]` | `session/input/dispatch` | 同上 |
 | `takeback_user_input` | `inputId` | `session/input/takeback` | 同上 |
 
-浏览器入队必须携带提交时看到的 ACP 会话 `expectedSessionId`。频道执行时与已确认绑定比较，缺失、未确认或不一致均以 `ACTION.VERSION_CONFLICT` 拒绝，不补拉快照也不转发。该字段只用于校验，不参与路由，不转交 Peri。可信内部操作可直接使用频道绑定。服务端明确返回版本冲突时，客户端按命令 ID 恢复原实例、原业务和原会话的入队重试入口。结果未知时禁止重放。升级服务端后，旧页面需刷新才能入队。
+浏览器入队必须携带提交时看到的 ACP 会话 `expectedSessionId`。频道执行时与已确认绑定比较，缺失、未确认或不一致均以 `ACTION.VERSION_CONFLICT` 拒绝，不补拉快照也不转发。该字段只用于校验，不参与路由，不转交 Peri。可信内部操作可直接使用频道绑定。服务端明确返回版本冲突或限流（`ACTION.RATE_LIMITED`）时，客户端按命令 ID 恢复原实例、原业务和原会话的手动入队重试入口。同一面板重连后保留入口，重试使用当前连接的新命令 ID。结果未知时禁止重放。升级服务端后，旧页面需刷新才能入队。
 
 四条约束（`channel/user-input-queue-action.ts`）：
 

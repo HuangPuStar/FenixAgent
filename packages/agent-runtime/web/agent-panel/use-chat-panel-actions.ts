@@ -117,8 +117,8 @@ export function useChatPanelActions({
       }
       const onConflict = enqueueConflicts.current.get(error.commandId);
       enqueueConflicts.current.delete(error.commandId);
-      // 只有明确的版本冲突证明尚未入队，未知结果不生成可重放的操作。
-      if (error.error.type === "ACTION.VERSION_CONFLICT") onConflict?.();
+      // 目标冲突和容量限制都明确未入队。超时、断线等未知结果不得生成可重放的操作。
+      if (error.error.type === "ACTION.VERSION_CONFLICT" || error.error.type === "ACTION.RATE_LIMITED") onConflict?.();
       const prompt = pendingPrompts.current.get(error.commandId);
       if (prompt) {
         pendingPrompts.current.delete(error.commandId);

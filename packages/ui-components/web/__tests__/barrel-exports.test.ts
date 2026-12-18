@@ -137,6 +137,7 @@ const EXPECTED_EXPORTS: Record<string, readonly string[]> = {
     "ToolOutput",
     "ToolPermissionButtons",
     "UserBubble",
+    "UserInputQueueRecoveryProvider",
     "blobToBase64",
     "buildChatRenderBlocks",
     "buildChatRenderItems",
