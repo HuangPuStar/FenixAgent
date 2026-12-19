@@ -1,7 +1,7 @@
 import { EditingError } from "../../contracts";
 import { editingError } from "./editing-errors";
 import type { EditingStore } from "./editing-store";
-import { closeOfficeBuffer, finishOfficeGuard } from "./office-operations";
+import { closeOfficeBuffer, finishOfficeGuard, type SaveResult } from "./office-operations";
 import type { EditingBuffer, EditingGuard } from "./types";
 
 type GuardAction = "keep" | "close" | "refresh";
@@ -26,7 +26,7 @@ export class BufferGuard {
   private decision: Decision | null = null;
   constructor(
     private readonly store: EditingStore,
-    private readonly operation: (path: string) => Promise<boolean> | undefined,
+    private readonly operation: (path: string) => Promise<SaveResult> | undefined,
     private readonly remove: (path: string) => void,
     private readonly publish: (guard: EditingGuard | null) => void,
   ) {}
@@ -72,8 +72,10 @@ export class BufferGuard {
         const writes = affected.filter((b) => b.kind === "office" && this.operation(b.path));
         if (writes.length) {
           const pending = writes.map((b) => this.operation(b.path));
-          const saved = pending.length === 1 ? await pending[0] : (await Promise.all(pending)).every(Boolean);
-          if (!saved || writes.some((b) => this.store.buffer(b.path)?.session?.id !== b.session?.id)) return false;
+          // Superseded saves leave the newer draft for the next decision. A failed write stops the entire action.
+          const results = pending.length === 1 ? [await pending[0]] : await Promise.all(pending);
+          if (results.includes(false) || writes.some((b) => this.store.buffer(b.path)?.session?.id !== b.session?.id))
+            return false;
           continue;
         }
       }
@@ -115,6 +117,9 @@ export class BufferGuard {
     if (choice === "cancel") return finish(false);
     this.publish({ ...guard, busy: true, error: null });
     try {
+      // A batch must not abort another guard's revocation or take over its loading state.
+      if (decision.targets.some(({ path }) => this.closures.has(path) || this.store.buffer(path)?.closing))
+        throw new EditingError("busy", "unsavedChanges");
       for (const target of decision.targets) {
         const { path } = target;
         const buffer = this.store.buffer(path);

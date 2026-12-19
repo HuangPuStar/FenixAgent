@@ -92,7 +92,9 @@ export const machineEditingClient: EditingClient = {
   async closeOffice(id, signal) {
     await call(`${sessionUrl(id)}/close`, { method: "POST", body: {}, signal, timeout: WRITE_TIMEOUT_MS });
   },
-  async discardOffice(id, signal) {
-    await call(sessionUrl(id), { method: "DELETE", signal, timeout: WRITE_TIMEOUT_MS });
+  cancelOfficeRefresh: (id, sequence, signal) =>
+    call(`${sessionUrl(id)}/cancel-refresh`, { method: "POST", body: { sequence }, signal, timeout: WRITE_TIMEOUT_MS }),
+  async discardOffice(id, signal, refreshSequence) {
+    await call(sessionUrl(id), { method: "DELETE", query: { refreshSequence }, signal, timeout: WRITE_TIMEOUT_MS });
   },
 };

@@ -109,6 +109,7 @@ beforeEach(() => {
     overwriteOffice: unavailable,
     closeOffice: unavailable,
     discardOffice: unavailable,
+    cancelOfficeRefresh: unavailable,
   };
 });
 

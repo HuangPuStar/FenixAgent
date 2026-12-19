@@ -16,7 +16,8 @@ export interface MachineFileEditingFacade {
   save(actor: MachineFileActor, id: string, opId: string): Promise<{ saveId: string }>;
   overwrite(actor: MachineFileActor, id: string): Promise<OfficeSessionStatus>;
   close(actor: MachineFileActor, id: string): Promise<void>;
-  discard(actor: MachineFileActor, id: string): Promise<void>;
+  discard(actor: MachineFileActor, id: string, refreshSequence?: number): Promise<void>;
+  cancelRefresh(actor: MachineFileActor, id: string, sequence: number): Promise<OfficeSessionStatus>;
 }
 
 /** Session controls reauthorize through the injected file adapter on every call. */
@@ -39,7 +40,8 @@ export function createMachineFileEditingFacade(
     save: (actor, id, opId) => getService().save(actor, id, opId),
     overwrite: (actor, id) => getService().overwrite(actor, id),
     close: (actor, id) => getService().close(actor, id),
-    discard: (actor, id) => getService().discard(actor, id),
+    discard: (actor, id, sequence) => getService().discard(actor, id, sequence),
+    cancelRefresh: (actor, id, sequence) => getService().cancelRefresh(actor, id, sequence),
   };
 }
 

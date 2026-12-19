@@ -102,16 +102,29 @@ export function createWebFileEditingRoutes(
       detail: { tags: ["Files"], summary: "结束编辑并等待关闭保存" },
     },
   );
+  app.post(
+    "/office-edit-sessions/:id/cancel-refresh",
+    ({ store, params, body }) =>
+      editingResponse(() => facade.cancelRefresh(editingActor(store), params.id, body.sequence)),
+    {
+      sessionAuth: true,
+      params: EditingSessionParamsSchema,
+      body: z.strictObject({ sequence: z.int().positive() }),
+      response: { 200: ok(EditingSessionStatusSchema), ...errors },
+      detail: { tags: ["Files"], summary: "取消尚未完成的 Office 刷新并核对会话" },
+    },
+  );
   app.delete(
     "/office-edit-sessions/:id",
-    ({ store, params }) =>
+    ({ store, params, query }) =>
       editingResponse(async () => {
-        await facade.discard(editingActor(store), params.id);
+        await facade.discard(editingActor(store), params.id, query.refreshSequence);
         return { ok: true as const };
       }),
     {
       sessionAuth: true,
       params: EditingSessionParamsSchema,
+      query: z.object({ refreshSequence: z.coerce.number().int().positive().optional() }),
       response: { 200: ok(z.object({ ok: z.literal(true) })), ...errors },
       detail: { tags: ["Files"], summary: "放弃编辑并撤销写回权" },
     },

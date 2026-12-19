@@ -46,7 +46,8 @@ export interface EditingService {
   save(owner: EditingOwner, id: string, opId: string): Promise<{ saveId: string }>;
   overwrite(owner: EditingOwner, id: string): Promise<OfficeSessionStatus>;
   close(owner: EditingOwner, id: string): Promise<void>;
-  discard(owner: EditingOwner, id: string): Promise<void>;
+  discard(owner: EditingOwner, id: string, refreshSequence?: number): Promise<void>;
+  cancelRefresh(owner: EditingOwner, id: string, sequence: number): Promise<OfficeSessionStatus>;
   document(token: string): Promise<BinarySnapshot>;
   callback(token: string, body: unknown): Promise<{ error: number }>;
   dispose(): Promise<void>;
@@ -222,7 +223,33 @@ class OfficeEditingService implements EditingService {
       await this.storage.put(record, lease);
     });
   }
-  async discard(owner: EditingOwner, id: string): Promise<void> {
+  async cancelRefresh(owner: EditingOwner, id: string, sequence: number): Promise<OfficeSessionStatus> {
+    return this.storage.withLease(id, async (lease) => {
+      const record = await this.owned(owner, id);
+      if (record.state === "closed") return sessionStatus(record);
+      this.active(record);
+      record.cancelledRefreshThrough = Math.max(record.cancelledRefreshThrough ?? 0, sequence);
+      await this.storage.put(record, lease);
+      return sessionStatus(record);
+    });
+  }
+  async discard(owner: EditingOwner, id: string, refreshSequence?: number): Promise<void> {
+    if (refreshSequence !== undefined) {
+      // Unlike explicit discard, a clean refresh can wait for the lease and must be cancellable.
+      return this.storage.withLease(id, async (lease) => {
+        const record = await this.owned(owner, id);
+        if (record.state === "closed") return;
+        this.active(record);
+        if (refreshSequence <= (record.cancelledRefreshThrough ?? 0))
+          throw new EditingError("busy", "Office refresh was cancelled");
+        if (record.commitOwner || record.commitUnknown || record.state === "saving")
+          throw new EditingError("busy", "Wait for the previous Office save to finish");
+        record.revoked = true;
+        record.state = "closed";
+        delete record.pending;
+        await this.storage.put(record, lease);
+      });
+    }
     await this.owned(owner, id);
     // Revocation bypasses the save lease so a result still downloading loses permission immediately.
     const committing = await this.storage.revoke(id);

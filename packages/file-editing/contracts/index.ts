@@ -110,7 +110,9 @@ export interface EditingClient {
   getSession(id: string, signal?: AbortSignal): Promise<OfficeSessionStatus>;
   overwriteOffice(id: string, signal?: AbortSignal): Promise<OfficeSessionStatus>;
   closeOffice(id: string, signal?: AbortSignal): Promise<void>;
-  discardOffice(id: string, signal?: AbortSignal): Promise<void>;
+  discardOffice(id: string, signal?: AbortSignal, refreshSequence?: number): Promise<void>;
+  /** Fence a delayed refresh before allowing new edits on the retained session. */
+  cancelOfficeRefresh(id: string, sequence: number, signal?: AbortSignal): Promise<OfficeSessionStatus>;
 }
 
 /** Snapshot of a regular file; the host rejects directories and binds the version to these bytes. */

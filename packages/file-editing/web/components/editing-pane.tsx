@@ -300,7 +300,12 @@ export function EditingPane({
         <Spinner variant="panel" label={t("loading")} />
       ) : (
         loaded && (
-          <div className="min-h-0 flex-1 overflow-auto" inert={buffer.closing}>
+          <div
+            className="min-h-0 flex-1 overflow-auto"
+            inert={
+              buffer.kind === "office" && (buffer.closing || buffer.loading || buffer.pendingRefresh !== undefined)
+            }
+          >
             {buffer.kind === "office" && buffer.session ? (
               <OfficeEditor
                 session={buffer.session}

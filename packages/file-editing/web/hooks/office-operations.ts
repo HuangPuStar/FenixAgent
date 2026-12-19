@@ -10,6 +10,9 @@ import { editingError, isExpiredOfficeBuffer } from "./editing-errors";
 import type { EditingStore } from "./editing-store";
 import type { EditingBuffer } from "./types";
 
+/** A newer edit can cancel submission without failing a workspace write. */
+export type SaveResult = boolean | "superseded";
+
 interface SaveAttempt {
   opId: string;
   generation: number;
@@ -88,7 +91,7 @@ export async function closeOfficeBuffer(
   }
 }
 
-/** Replacing the iframe is safe only after the old session has lost write access. */
+/** An explicit discard revokes immediately, including during a provider download. */
 export async function discardOfficeForReload(store: EditingStore, path: string, id: string): Promise<boolean> {
   const request = store.request(path);
   store.patch(path, { loading: true, error: null });
@@ -96,12 +99,82 @@ export async function discardOfficeForReload(store: EditingStore, path: string, 
     await store.client.discardOffice(id, request.signal);
     if (!request.valid()) return false;
     pending(store).delete(id);
-    store.patch(path, { session: undefined, dirty: false, saveFailed: false });
+    store.patch(path, { session: undefined, dirty: false, saveFailed: false, pendingRefresh: undefined });
     return true;
   } catch (error) {
     if (request.valid()) store.patch(path, { loading: false, error: editingError(error) });
     return false;
   }
+}
+
+// Status updates must preserve the mounted iframe even if an adapter returns a full session.
+function updateSession(session: OfficeSession, status: OfficeSessionStatus): OfficeSession {
+  return { ...session, ...status, initialization: session.initialization };
+}
+
+function reportStatusError(store: EditingStore, path: string, session: OfficeSession, error: unknown) {
+  const failure = editingError(error);
+  // Once termination is certain, the retained iframe must allow copying even though saving is disabled.
+  if (failure.code === "expired" || failure.code === "not-found") {
+    store.patch(path, {
+      session: { ...session, state: "expired" },
+      pendingRefresh: undefined,
+      loading: false,
+      conflict: false,
+      error: failure,
+    });
+  } else store.patch(path, { loading: false, error: failure });
+}
+
+/** A read alone could race a delayed DELETE. Cancel that sequence under the same lease before unlocking. */
+async function revokeForRefresh(
+  store: EditingStore,
+  path: string,
+  session: OfficeSession,
+  request: ReturnType<EditingStore["request"]>,
+): Promise<boolean> {
+  const sequence = store.nextRefreshSequence();
+  store.patch(path, { loading: true, pendingRefresh: sequence, error: null });
+  try {
+    await store.client.discardOffice(session.id, request.signal, sequence);
+  } catch (error) {
+    if (!request.valid()) return false;
+    const failure = editingError(error);
+    if (failure.code !== "expired" && failure.code !== "not-found") {
+      let status: OfficeSessionStatus;
+      try {
+        status = await store.client.cancelOfficeRefresh(session.id, sequence, request.signal);
+      } catch (verificationError) {
+        if (request.valid()) reportStatusError(store, path, session, verificationError);
+        return false;
+      }
+      if (!request.valid()) return false;
+      if (status.state !== "closed" && status.state !== "expired") {
+        store.patch(path, {
+          session: updateSession(session, status),
+          loading: false,
+          pendingRefresh: undefined,
+          conflict: status.conflict,
+          error: statusFailure(status) ?? failure,
+        });
+        return false;
+      }
+    }
+  }
+  if (!request.valid()) return false;
+  pending(store).delete(session.id);
+  // A delayed iframe notification can still describe input from before the editor was frozen.
+  if (store.buffer(path)?.dirty) {
+    store.patch(path, {
+      loading: false,
+      pendingRefresh: undefined,
+      session: { ...session, state: "closed" },
+      error: new EditingError("expired", "sessionExpired"),
+    });
+    return false;
+  }
+  store.patch(path, { session: undefined, pendingRefresh: undefined });
+  return true;
 }
 
 /** Refresh must still allow late provider edits to be saved before irreversible revocation. */
@@ -115,22 +188,18 @@ export async function finishOfficeGuard(
   const request = store.request(path);
   store.patch(path, { closing: true });
   try {
-    if (action !== "discard" && !isExpiredOfficeBuffer(store.buffer(path))) {
-      await store.client.closeOffice(session.id, request.signal);
-      if (!request.valid()) return false;
-      if (store.buffer(path)?.dirty) return true;
-    }
     if (action === "refresh") {
-      // Retire the clean iframe before revocation so it cannot publish edits against a revoked session.
-      store.patch(path, { session: undefined, loading: true });
+      // Let queued iframe events run after input is blocked. Closing on the server would start an irreversible deadline.
       await delay(request.signal, 0);
       if (!request.valid()) return false;
+      if (store.buffer(path)?.dirty) return true;
+      return await revokeForRefresh(store, path, session, request);
     }
-    if (action !== "close") await store.client.discardOffice(session.id, request.signal);
+    if (action === "discard") await store.client.discardOffice(session.id, request.signal);
+    else if (!isExpiredOfficeBuffer(store.buffer(path))) await store.client.closeOffice(session.id, request.signal);
     return request.valid();
   } catch (error) {
     if (!request.valid()) return false;
-    if (action === "refresh") store.patch(path, { session, loading: false });
     if (action === "discard") store.releaseCancelledOfficeSave(path);
     throw error;
   } finally {
@@ -164,7 +233,7 @@ function acknowledgeSave(store: EditingStore, path: string, session: OfficeSessi
   const generation = store.buffer(path)?.generation;
   const queued = generation !== undefined && generation === attempt?.queuedGeneration;
   store.patch(path, {
-    session: { ...session, ...status },
+    session: updateSession(session, status),
     version: status.version,
     dirty: !attempt?.saveId || status.saveId !== attempt.saveId || generation !== attempt.generation,
     saving: queued,
@@ -182,7 +251,7 @@ function acknowledgeSave(store: EditingStore, path: string, session: OfficeSessi
 }
 
 /** Waits for a matching committed save receipt; command acceptance alone never clears dirty. */
-export async function saveOfficeBuffer(store: EditingStore, path: string): Promise<boolean> {
+export async function saveOfficeBuffer(store: EditingStore, path: string): Promise<SaveResult> {
   const buffer = store.buffer(path);
   if (!buffer?.session) return false;
   const session = buffer.session;
@@ -207,7 +276,7 @@ export async function saveOfficeBuffer(store: EditingStore, path: string): Promi
     if (current !== attempt.generation) {
       if (current !== undefined && current === attempt.queuedGeneration) return saveOfficeBuffer(store, path);
       store.patch(path, { saving: false });
-      return false;
+      return "superseded";
     }
     attempt.sent = true;
     const { saveId } = await store.client.saveOffice(session.id, attempt.opId, request.signal);
@@ -219,7 +288,7 @@ export async function saveOfficeBuffer(store: EditingStore, path: string): Promi
       if (!request.valid()) return false;
       const failure = statusFailure(status);
       if (failure) {
-        store.patch(path, { session: { ...session, ...status }, conflict: status.conflict });
+        store.patch(path, { session: updateSession(session, status), conflict: status.conflict });
         throw failure;
       }
       if (
@@ -246,20 +315,24 @@ export async function refreshOfficeBuffer(store: EditingStore, path: string): Pr
   if (!buffer?.session || buffer.saving || buffer.loading || buffer.closing) return;
   const request = store.request(path);
   try {
-    const status = await store.client.getSession(buffer.session.id, request.signal);
+    const status =
+      buffer.pendingRefresh === undefined
+        ? await store.client.getSession(buffer.session.id, request.signal)
+        : await store.client.cancelOfficeRefresh(buffer.session.id, buffer.pendingRefresh, request.signal);
     if (!request.valid()) return;
     store.patch(path, {
-      session: { ...buffer.session, ...status },
+      session: updateSession(buffer.session, status),
       conflict: status.conflict,
+      pendingRefresh: undefined,
       error: statusFailure(status) ?? (buffer.saveFailed ? buffer.error : null),
     });
   } catch (error) {
-    if (request.valid()) store.patch(path, { error: editingError(error) });
+    if (request.valid()) reportStatusError(store, path, buffer.session, error);
   }
 }
 
 /** An overwrite commits only the conflicted attempt. Later edits remain dirty. */
-export async function overwriteOfficeBuffer(store: EditingStore, path: string): Promise<boolean> {
+export async function overwriteOfficeBuffer(store: EditingStore, path: string): Promise<SaveResult> {
   const session = store.buffer(path)?.session;
   if (!session) return false;
   const request = store.request(path);

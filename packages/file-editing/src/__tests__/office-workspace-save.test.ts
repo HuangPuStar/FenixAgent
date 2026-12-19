@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { type EditingClient, EditingError } from "../../contracts";
+import { EDITING_DEFAULTS, type EditingClient, EditingError } from "../../contracts";
 import { EditingStore } from "../../web/hooks/editing-store";
 import { saveCallback, scope, setup, signed, urls } from "./editing-service-fixture";
 
@@ -25,7 +25,8 @@ async function workspace() {
     saveOffice: (id, opId) => service.save(scope, id, opId),
     overwriteOffice: (id) => service.overwrite(scope, id),
     closeOffice: (id) => service.close(scope, id),
-    discardOffice: (id) => service.discard(scope, id),
+    discardOffice: (id, _signal, sequence) => service.discard(scope, id, sequence),
+    cancelOfficeRefresh: (id, sequence) => service.cancelRefresh(scope, id, sequence),
   };
   const store = new EditingStore(client);
   stores.push(store);
@@ -76,7 +77,7 @@ test.each(["close", "refresh"])("late Office edit can be explicitly committed du
   store.markOfficeDirty(first, true);
   await prompted;
   expect(store.getSnapshot().guard?.paths).toEqual([first]);
-  expect((await fixture.service.status(scope, session.id)).state).toBe("closing");
+  expect((await fixture.service.status(scope, session.id)).state).toBe(action === "close" ? "closing" : "editing");
   client.saveOffice = async (id, opId) => {
     const receipt = await fixture.service.save(scope, id, opId);
     expect(await saveCallback(fixture, session, receipt.saveId)).toEqual({ error: 0 });
@@ -252,8 +253,8 @@ test("discard cannot revoke an Office draft that was not listed", async () => {
   expect(store.buffer(first)?.dirty).toBe(true);
 });
 
-// 只有干净的编辑器退出后才发出刷新撤销命令。撤销失败时保留原会话供重试。
-test.each([true, false])("refresh retires the old editor before revocation (success=%s)", async (ok) => {
+// 刷新撤销期间冻结原编辑器，失败后即使超过关闭宽限期也能继续保存。
+test.each([true, false])("refresh keeps the editor until revocation is confirmed (success=%s)", async (ok) => {
   const { store, session, client, fixture } = await workspace();
   const started = Promise.withResolvers<void>();
   const resume = Promise.withResolvers<void>();
@@ -265,10 +266,9 @@ test.each([true, false])("refresh retires the old editor before revocation (succ
   };
   const refreshing = store.requestReload(first);
   await started.promise;
-  expect(store.buffer(first)?.session).toBeUndefined();
+  expect(store.buffer(first)?.session).toBe(session);
   expect(store.buffer(first)?.loading).toBe(true);
-  store.markOfficeDirty(first, true);
-  expect(store.buffer(first)?.dirty).toBe(false);
+  if (!ok) store.markOfficeDirty(first, true);
   resume.resolve();
   expect(await refreshing).toBe(ok);
   expect(store.getSnapshot().guard).toBeNull();
@@ -279,5 +279,219 @@ test.each([true, false])("refresh retires the old editor before revocation (succ
   } else {
     expect(store.buffer(first)).toMatchObject({ session: { id: session.id }, loading: false, closing: false });
     expect(store.buffer(first)?.error?.code).toBe("unavailable");
+    fixture.advance(EDITING_DEFAULTS.closingGraceMs + 1);
+    expect((await fixture.service.status(scope, session.id)).state).toBe("editing");
+    client.saveOffice = async (id, opId) => {
+      const receipt = await fixture.service.save(scope, id, opId);
+      await saveCallback(fixture, session, receipt.saveId);
+      return receipt;
+    };
+    expect(store.buffer(first)).toMatchObject({ dirty: true, generation: 1 });
+    expect(await store.save(first)).toBe(true);
+    expect(fixture.content()).toBe("edited");
   }
+});
+
+// 撤销已执行但响应丢失时，旧编辑器不能继续接受新输入。
+test("refresh reconciles a lost revocation response before accepting edits", async () => {
+  const { store, client, fixture, session } = await workspace();
+  client.discardOffice = async (id) => {
+    await fixture.service.discard(scope, id);
+    throw new EditingError("unavailable", "Response lost");
+  };
+  expect(await store.requestReload(first)).toBe(true);
+  await store.ensureLoaded(first, "office");
+  expect(store.buffer(first)?.session?.id).not.toBe(session.id);
+  expect(store.buffer(first)?.session?.state).toBe("editing");
+});
+
+// 断网时不能让用户在可能已撤销的会话上继续输入，恢复连接后核对原会话再解锁。
+test("refresh blocks input until the original session is verified after an outage", async () => {
+  const { store, client, fixture, session } = await workspace();
+  const offline = async (): Promise<never> => {
+    throw new EditingError("unavailable", "Offline");
+  };
+  client.discardOffice = offline;
+  client.cancelOfficeRefresh = offline;
+  expect(await store.requestReload(first)).toBe(false);
+  expect(store.buffer(first)).toMatchObject({ dirty: false, pendingRefresh: 1, error: { message: "Offline" } });
+  expect(await store.save(first)).toBe(false);
+  client.cancelOfficeRefresh = (id, sequence) => fixture.service.cancelRefresh(scope, id, sequence);
+  await store.refreshOffice(first);
+  store.markOfficeDirty(first, true);
+  expect(store.buffer(first)).toMatchObject({ session: { id: session.id }, dirty: true, pendingRefresh: undefined });
+});
+
+// 缓存同步期间的新编辑使原保存失效时，关闭、刷新和离开都要重新裁决最新草稿。
+test.each(["close", "refresh", "leave"])("%s rechecks edits that superseded the cache sync", async (action) => {
+  const { store, fixture, session } = await workspace();
+  const sync = Promise.withResolvers<boolean>();
+  store.registerOfficeSave(first, () => sync.promise);
+  store.markOfficeDirty(first, true);
+  const saving = store.save(first);
+  const leaving =
+    action === "leave"
+      ? store.beforeLeave()
+      : action === "refresh"
+        ? store.requestReload(first)
+        : store.requestClose(first);
+  expect(store.getSnapshot().guard).toBeNull();
+  store.markOfficeDirty(first, true);
+  sync.resolve(true);
+  expect(await saving).toBe(false);
+  await Bun.sleep(0);
+  expect(store.getSnapshot().guard).toMatchObject({ paths: [first], error: null });
+  expect(fixture.commands).toHaveLength(0);
+  await store.resolveGuard("cancel");
+  expect(await leaving).toBe(false);
+  expect(store.buffer(first)).toMatchObject({ session: { id: session.id }, dirty: true, generation: 2 });
+  expect((await fixture.service.status(scope, session.id)).state).toBe("editing");
+});
+
+// 已恢复的编辑器必须拒绝迟到的撤销，即使该请求在网络中停留到恢复之后才到服务端。
+test("refresh cancellation fences a delayed DELETE and allows a later refresh", async () => {
+  const { store, client, fixture, session } = await workspace();
+  const discard = client.discardOffice;
+  let delayed!: () => Promise<void>;
+  client.discardOffice = async (id, _signal, sequence) => {
+    delayed = () => fixture.service.discard(scope, id, sequence);
+    throw new EditingError("unavailable", "Timeout");
+  };
+  expect(await store.requestReload(first)).toBe(false);
+  await expect(delayed()).rejects.toMatchObject({ code: "busy" });
+  expect((await fixture.service.status(scope, session.id)).state).toBe("editing");
+  client.discardOffice = discard;
+  expect(await store.requestReload(first)).toBe(true);
+  expect((await fixture.service.status(scope, session.id)).state).toBe("closed");
+});
+
+// 服务端已经撤销时即使传输层报忙，也不能解冻旧会话。
+test("refresh checks a busy response against the actual revocation", async () => {
+  const { store, client, fixture } = await workspace();
+  client.discardOffice = async (id, _signal, sequence) => {
+    await fixture.service.discard(scope, id, sequence);
+    throw new EditingError("busy", "Busy");
+  };
+  expect(await store.requestReload(first)).toBe(true);
+  expect(store.buffer(first)).toBeUndefined();
+});
+
+// 旧会话已经撤销后才发现迟到修改时，保留原编辑器供复制，不能静默重新加载。
+test("refresh preserves a late draft even when revocation already committed", async () => {
+  const { store, client, fixture } = await workspace();
+  client.discardOffice = async (id, _signal, sequence) => {
+    await fixture.service.discard(scope, id, sequence);
+    store.markOfficeDirty(first, true);
+  };
+  expect(await store.requestReload(first)).toBe(false);
+  expect(store.buffer(first)).toMatchObject({ dirty: true, loading: false, error: { code: "expired" } });
+});
+
+// 离开确认不能接管正在刷新的文件，否则原编辑器可能永远停留在加载状态。
+test("a batch decision cannot abort an in-flight refresh", async () => {
+  const { store, client, fixture, session } = await workspace();
+  await store.ensureLoaded(second, "office");
+  store.markOfficeDirty(second, true);
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  client.discardOffice = async () => {
+    started.resolve();
+    await release.promise;
+    throw new EditingError("unavailable", "Revoke failed");
+  };
+  const refreshing = store.requestReload(first);
+  await started.promise;
+  const leaving = store.beforeLeave();
+  await store.resolveGuard("discard");
+  expect(store.getSnapshot().guard?.error?.code).toBe("busy");
+  await store.resolveGuard("cancel");
+  expect(await leaving).toBe(false);
+  release.resolve();
+  expect(await refreshing).toBe(false);
+  expect(store.buffer(first)).toMatchObject({ loading: false, closing: false, error: { code: "unavailable" } });
+  expect(store.buffer(second)?.dirty).toBe(true);
+  expect((await fixture.service.status(scope, session.id)).state).toBe("editing");
+});
+
+// 撤销持有会话租约时，取消必须等它完成才能报告终态，不能提前放行编辑。
+test("refresh cancellation waits for an authorized revocation already in progress", async () => {
+  const { store, client, fixture, session } = await workspace();
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const authorize = fixture.files.authorize;
+  fixture.files.authorize = async (owner) => {
+    fixture.files.authorize = authorize;
+    started.resolve();
+    await release.promise;
+    await authorize(owner);
+  };
+  let server!: Promise<void>;
+  client.discardOffice = async (id, _signal, sequence) => {
+    server = fixture.service.discard(scope, id, sequence);
+    await started.promise;
+    throw new EditingError("unavailable", "Response lost");
+  };
+  const refreshing = store.requestReload(first);
+  await started.promise;
+  await Bun.sleep(0);
+  expect(store.buffer(first)?.loading).toBe(true);
+  release.resolve();
+  await server;
+  expect(await refreshing).toBe(true);
+  expect((await fixture.service.status(scope, session.id)).state).toBe("closed");
+});
+
+// 刷新和取消都必须核对会话属主，其他用户不能撤销或禁止合法刷新。
+test("refresh cancellation and revocation enforce session ownership", async () => {
+  const { fixture, session } = await workspace();
+  const other = { ...scope, userId: "other" };
+  await expect(fixture.service.cancelRefresh(other, session.id, 1)).rejects.toMatchObject({ code: "not-found" });
+  await expect(fixture.service.discard(other, session.id, 1)).rejects.toMatchObject({ code: "not-found" });
+  await fixture.service.discard(scope, session.id, 1);
+  expect((await fixture.service.status(scope, session.id)).state).toBe("closed");
+});
+
+// 撤销与取消均断网后，恢复连接发现会话终止时要解除冻结供复制，不允许再保存。
+test.each([
+  "expired",
+  "not-found",
+] as const)("a %s refresh recovery releases the retained draft for copying", async (code) => {
+  const { store, client, fixture, session } = await workspace();
+  const cancel = client.cancelOfficeRefresh;
+  const offline = async (): Promise<never> => {
+    throw new EditingError("unavailable", "Offline");
+  };
+  client.discardOffice = async () => {
+    store.markOfficeDirty(first, true);
+    await offline();
+  };
+  client.cancelOfficeRefresh = offline;
+  expect(await store.requestReload(first)).toBe(false);
+  expect(store.buffer(first)).toMatchObject({ pendingRefresh: 1, dirty: true });
+  const target = urls(session);
+  await fixture.service.callback(target.callback, await signed({ key: target.key, status: 4 }));
+  fixture.advance(EDITING_DEFAULTS.closingGraceMs + 1);
+  client.cancelOfficeRefresh =
+    code === "expired"
+      ? cancel
+      : async () => {
+          throw new EditingError("not-found", "Session unavailable");
+        };
+  await store.refreshOffice(first);
+  expect(store.buffer(first)).toMatchObject({
+    session: { id: session.id, state: "expired" },
+    pendingRefresh: undefined,
+    loading: false,
+    closing: false,
+    dirty: true,
+    generation: 1,
+    error: { code },
+  });
+  expect(store.buffer(first)?.session?.initialization).toBe(session.initialization);
+  expect(await store.save(first)).toBe(false);
+  expect(fixture.commands).toHaveLength(0);
+  const refreshing = store.requestReload(first);
+  await store.resolveGuard("cancel");
+  expect(await refreshing).toBe(false);
+  expect(store.buffer(first)?.dirty).toBe(true);
 });

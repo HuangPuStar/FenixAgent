@@ -34,7 +34,13 @@ const facade: MachineFileEditingFacade = {
     throw new EditingError("conflict", "changed again");
   },
   async close() {},
-  async discard() {},
+  async discard(actor, id, sequence) {
+    calls.push([actor, id, sequence]);
+  },
+  async cancelRefresh(actor, id, sequence) {
+    calls.push([actor, id, sequence]);
+    return status;
+  },
 };
 const routes = createWebFileEditingRoutes({ authGuardPlugin: createStubSessionAuthGuardPlugin() }, facade);
 function authenticate() {
@@ -137,4 +143,28 @@ test("overwrite returns the original save operation and committed receipt", asyn
     }),
   );
   expect(await response.json()).toEqual({ success: true, data: receipt });
+});
+
+// 刷新与取消必须绑定同一属主、会话和正整数序号；显式放弃仍可直接撤销。
+test("refresh revocation and cancellation forward the same scoped sequence", async () => {
+  authenticate();
+  const url = "http://localhost/office-edit-sessions/office-1";
+  const actor = { organizationId: "o1", userId: "u1", role: "member" };
+  const discard = (query: string) => routes.handle(new Request(url + query, { method: "DELETE" }));
+  expect((await discard("?refreshSequence=3")).status).toBe(200);
+  expect(calls.at(-1)).toEqual([actor, "office-1", 3]);
+  expect((await discard("?refreshSequence=0")).status).toBe(422);
+  const cancel = (sequence: number) =>
+    routes.handle(
+      new Request(`${url}/cancel-refresh`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ sequence }),
+      }),
+    );
+  expect((await cancel(3)).status).toBe(200);
+  expect(calls.at(-1)).toEqual([actor, "office-1", 3]);
+  expect((await cancel(-1)).status).toBe(422);
+  expect((await discard("")).status).toBe(200);
+  expect(calls.at(-1)).toEqual([actor, "office-1", undefined]);
 });

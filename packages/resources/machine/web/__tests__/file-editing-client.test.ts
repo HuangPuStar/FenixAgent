@@ -70,3 +70,24 @@ test("preserves Office session conflict and missing-file errors", async () => {
   code = "not-found";
   await expect(machineEditingClient.getSession("session")).rejects.toMatchObject({ code: "not-found" });
 });
+
+// 浏览器端只有刷新撤销附带序号，取消时必须发送同一编号；用户放弃仍使用普通 DELETE。
+test("editing transport distinguishes cancellable refresh from explicit discard", async () => {
+  const calls: { url: string; method?: string; body?: BodyInit | null }[] = [];
+  globalThis.fetch = Object.assign(
+    async (input: string | URL | Request, init?: RequestInit) => {
+      calls.push({ url: String(input), method: init?.method, body: init?.body });
+      return Response.json({ success: true, data: { ok: true } });
+    },
+    { preconnect: originalFetch.preconnect },
+  );
+  await machineEditingClient.discardOffice("session", undefined, 5);
+  await machineEditingClient.cancelOfficeRefresh("session", 5);
+  await machineEditingClient.discardOffice("session");
+  expect(calls[0]?.url).toEndWith("/office-edit-sessions/session?refreshSequence=5");
+  expect(calls[0]?.method).toBe("DELETE");
+  expect(calls[1]?.url).toEndWith("/office-edit-sessions/session/cancel-refresh");
+  expect(calls[1]?.method).toBe("POST");
+  expect(JSON.parse(String(calls[1]?.body))).toEqual({ sequence: 5 });
+  expect(calls[2]?.url).toEndWith("/office-edit-sessions/session");
+});

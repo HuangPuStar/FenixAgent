@@ -35,6 +35,7 @@ beforeEach(async () => {
     getSession: async () => ({ ...session, saveId: "saved-close", version: "v2", lastSavedAt: 1 }),
     closeOffice: async () => {},
     discardOffice: unused,
+    cancelOfficeRefresh: unused,
     overwriteOffice: unused,
   };
   store = new EditingStore(client);
@@ -370,7 +371,7 @@ test.each(["close", "leave", "refresh"])("Office %s waits for one in-flight save
   receipt.resolve({ ...session, saveId: "1", lastSavedAt: 1 });
   expect(await saving).toBe(true);
   expect(await closing).toBe(true);
-  expect(ended).toEqual(action === "refresh" ? ["close", "refresh"] : ["close"]);
+  expect(ended).toEqual(action === "refresh" ? ["refresh"] : ["close"]);
   expect(commands).toBe(1);
   expect(store.buffer("office.docx")).toBeUndefined();
 });
@@ -482,4 +483,17 @@ test.each([true, false])("leave rechecks next Office save and recovers on failur
     expect(store.buffer("office.docx")?.session?.id).toBe("reopened");
     expect(store.buffer("other.docx")?.dirty).toBe(true);
   }
+});
+
+// 干净的过期会话无需写回，不能阻止用户保存另一份文档后离开。
+test("a clean expired editor does not block saving the other drafts", async () => {
+  store.patch("office.docx", { session: { ...session, state: "expired" } });
+  client.openOffice = async () => ({ ...session, id: "other" });
+  await store.ensureLoaded("other.docx", "office");
+  store.registerOfficeSave("other.docx", async () => true);
+  client.getSession = async (id) => ({ ...session, id, saveId: "saved-close", lastSavedAt: 1 });
+  store.markOfficeDirty("other.docx", true);
+  const leaving = store.beforeLeave();
+  await store.resolveGuard("save");
+  expect(await leaving).toBe(true);
 });

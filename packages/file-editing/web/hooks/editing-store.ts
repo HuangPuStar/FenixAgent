@@ -6,13 +6,14 @@ import {
   type EditingPathChange,
 } from "../../contracts";
 import { BufferGuard } from "./buffer-guard";
-import { editingError } from "./editing-errors";
+import { editingError, isExpiredOfficeBuffer } from "./editing-errors";
 import {
   discardOfficeForReload,
   openOfficeSession,
   overwriteOfficeBuffer,
   queueOfficeSave,
   refreshOfficeBuffer,
+  type SaveResult,
   saveOfficeBuffer,
 } from "./office-operations";
 import { checkExternalTextChange } from "./text-file-changes";
@@ -46,10 +47,15 @@ export class EditingStore {
   private readonly pendingChanges = new Set<string>();
   private readonly accessed = new Map<string, number>();
   private accessCounter = 0;
-  private readonly operations = new Map<string, Promise<boolean>>();
+  private refreshCounter = 0;
+  /** A later cancellation also fences earlier refresh attempts for the same session. */
+  nextRefreshSequence() {
+    return ++this.refreshCounter;
+  }
+  private readonly operations = new Map<string, { result: Promise<SaveResult>; saved: Promise<boolean> }>();
   private readonly guard = new BufferGuard(
     this,
-    (path) => this.operations.get(path),
+    (path) => this.operations.get(path)?.result,
     (path) => this.remove(path),
     (guard) => this.publish({ guard }),
   );
@@ -271,20 +277,30 @@ export class EditingStore {
     const buffer = this.buffer(path);
     if (existing) {
       if (buffer?.kind === "office") queueOfficeSave(this, buffer);
-      return existing;
+      return existing.saved;
     }
-    if (!buffer || buffer.conflict || buffer.deleted || buffer.loading || buffer.saving || buffer.closing)
+    if (
+      !buffer ||
+      buffer.conflict ||
+      buffer.deleted ||
+      buffer.loading ||
+      buffer.saving ||
+      buffer.closing ||
+      buffer.pendingRefresh !== undefined
+    )
       return Promise.resolve(false);
     if (!buffer.dirty) return Promise.resolve(true);
+    if (isExpiredOfficeBuffer(buffer)) return Promise.resolve(false);
     const operation = buffer.kind === "office" ? saveOfficeBuffer(this, path) : this.saveText(path);
     return this.trackSave(path, operation);
   };
-  private trackSave(path: string, operation: Promise<boolean>) {
-    this.operations.set(path, operation);
-    void operation.finally(() => {
-      if (this.operations.get(path) === operation) this.operations.delete(path);
+  private trackSave(path: string, result: Promise<SaveResult>) {
+    const saved = result.then((outcome) => outcome === true);
+    this.operations.set(path, { result, saved });
+    void result.finally(() => {
+      if (this.operations.get(path)?.result === result) this.operations.delete(path);
     });
-    return operation;
+    return saved;
   }
   /** A canceled attempt must not keep failed discard recovery attached to an obsolete save promise. */
   releaseCancelledOfficeSave(path: string) {
@@ -335,7 +351,15 @@ export class EditingStore {
   };
   overwrite = async (path: string): Promise<boolean> => {
     const buffer = this.buffer(path);
-    if (!buffer || buffer.saving || buffer.loading || buffer.closing) return false;
+    if (
+      !buffer ||
+      buffer.saving ||
+      buffer.loading ||
+      buffer.closing ||
+      buffer.pendingRefresh !== undefined ||
+      isExpiredOfficeBuffer(buffer)
+    )
+      return false;
     if (buffer.kind === "office") return this.trackSave(path, overwriteOfficeBuffer(this, path));
     const request = this.request(path);
     this.patch(path, { saving: true, error: null });

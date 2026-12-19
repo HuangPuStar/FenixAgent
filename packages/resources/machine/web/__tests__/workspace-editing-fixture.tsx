@@ -281,6 +281,7 @@ beforeEach(async () => {
     overwriteOffice: unavailable,
     closeOffice: unavailable,
     discardOffice: unavailable,
+    cancelOfficeRefresh: unavailable,
   };
 });
 afterEach(async () => {
