@@ -17,7 +17,11 @@ export interface EditingBuffer {
   readonly version: string;
   readonly dirty: boolean;
   readonly loading: boolean;
+  /** The server is ending the session and will refuse new edits. */
+  readonly closing?: boolean;
   readonly saving: boolean;
+  /** A failed workspace write must be retried independently of ordinary session polling. */
+  readonly saveFailed?: boolean;
   readonly conflict: boolean;
   readonly deleted: boolean;
   readonly error: EditingError | null;

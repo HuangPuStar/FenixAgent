@@ -145,7 +145,9 @@ class OfficeEditingService implements EditingService {
       const duplicate = record.requests.find((request) => request.opId === opId);
       if (duplicate && (record.state !== "save-failed" || record.pending?.id !== duplicate.id))
         return { saveId: duplicate.id };
-      if (record.pending && record.state !== "save-failed") return { saveId: record.pending.id };
+      // Returning another operation's receipt could acknowledge edits it never included.
+      if (record.pending && record.state === "saving")
+        throw new EditingError("busy", "Wait for the previous Office save to finish");
       if (record.terminal || record.state === "closing") throw new EditingError("busy", "Office session is closing");
       if (record.conflict) throw new EditingError("conflict", "Resolve the file conflict before saving");
       const generation =

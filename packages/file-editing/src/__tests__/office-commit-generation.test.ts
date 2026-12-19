@@ -55,3 +55,17 @@ test("a retried save cannot reconcile an earlier upload using different bytes", 
   f.setOutput("edited");
   expect(await saveCallback(f, session, save.saveId)).toEqual({ error: 0 });
 });
+
+// 当请求回执丢失且旧写回尚未完成，其他操作不得拿到旧保存编号并误确认新编辑。
+test("an unrelated operation cannot borrow a pending save receipt", async () => {
+  const f = setup();
+  const session = await f.service.open(scope, "a.docx");
+  const first = await f.service.save(scope, session.id, "a");
+  await expect(f.service.save(scope, session.id, "b")).rejects.toMatchObject({ code: "busy" });
+  expect(await f.service.save(scope, session.id, "a")).toEqual(first);
+  expect(f.commands).toHaveLength(1);
+  await saveCallback(f, session, first.saveId);
+  const second = await f.service.save(scope, session.id, "b");
+  expect(second.saveId).not.toBe(first.saveId);
+  expect(f.commands).toHaveLength(2);
+});
