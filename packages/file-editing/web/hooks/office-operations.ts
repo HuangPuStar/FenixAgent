@@ -48,16 +48,24 @@ export async function openOfficeSession(
   client: Pick<EditingClient, "openOffice">,
   file: FileReference,
   signal: AbortSignal,
+  restoring = false,
 ): Promise<OfficeSession> {
-  const deadline = Date.now() + 10000;
+  const interval = restoring ? EDITING_DEFAULTS.pollIntervalMs : 1000;
+  const budget = restoring ? EDITING_DEFAULTS.closingGraceMs : 10000;
+  const deadline = Date.now() + budget;
   for (let attempt = 0; ; attempt++) {
     signal.throwIfAborted();
     try {
       return await client.openOffice(file, signal);
     } catch (error) {
-      if (!(error instanceof EditingError) || error.code !== "busy" || attempt >= 10 || Date.now() >= deadline)
+      if (
+        !(error instanceof EditingError) ||
+        error.code !== "busy" ||
+        attempt >= Math.ceil(budget / interval) ||
+        Date.now() >= deadline
+      )
         throw error;
-      await delay(signal, Math.min(1000, deadline - Date.now()));
+      await delay(signal, Math.min(interval, deadline - Date.now()));
     }
   }
 }
@@ -126,7 +134,7 @@ function reportStatusError(store: EditingStore, path: string, session: OfficeSes
   } else store.patch(path, { loading: false, error: failure });
 }
 
-/** A read alone could race a delayed DELETE. Cancel that sequence under the same lease before unlocking. */
+/** A read alone could race a delayed refresh. Cancel that sequence under the same lease before unlocking. */
 async function revokeForRefresh(
   store: EditingStore,
   path: string,
@@ -213,10 +221,28 @@ export function queueOfficeSave(store: EditingStore, buffer: EditingBuffer) {
 }
 
 // A lost command response can leave an earlier generation running on the server.
-async function waitForPriorSave(store: EditingStore, id: string, signal: AbortSignal) {
+async function waitForPriorSave(
+  store: EditingStore,
+  id: string,
+  prior: SaveAttempt,
+  next: SaveAttempt,
+  signal: AbortSignal,
+) {
   const deadline = Date.now() + EDITING_DEFAULTS.timeoutMs;
   while (!signal.aborted) {
     const status = await store.client.getSession(id, signal);
+    signal.throwIfAborted();
+    if (status.unconfirmedSaveOpId && status.unconfirmedSaveOpId !== next.opId) {
+      if (
+        !status.saveId ||
+        (prior.opId === status.unconfirmedSaveOpId && prior.saveId && prior.saveId !== status.saveId)
+      )
+        throw new EditingError("unavailable", "saveFailed");
+      // A lost POST can arrive after our last poll. Only the session owner knows which upload needs readback.
+      const receipt = await store.client.saveOffice(id, status.unconfirmedSaveOpId, signal, status.saveId);
+      if (receipt.saveId !== status.saveId) throw new EditingError("unavailable", "saveFailed");
+      return;
+    }
     if (status.state !== "saving") {
       const failure = statusFailure(status);
       if (failure && status.state !== "save-failed") throw failure;
@@ -261,12 +287,14 @@ export async function saveOfficeBuffer(store: EditingStore, path: string): Promi
     previous?.generation === buffer.generation
       ? previous
       : { opId: crypto.randomUUID(), generation: buffer.generation };
-  delete attempt.queuedGeneration;
-  pending(store).set(session.id, attempt);
+  // Keep the last submitted operation reachable even if discard interrupts preparation.
+  const preparing = previous?.sent ? previous : attempt;
+  delete preparing.queuedGeneration;
+  pending(store).set(session.id, preparing);
   store.patch(path, { saving: true, error: null, saveFailed: false });
   try {
-    if (previous?.sent && previous !== attempt) {
-      await waitForPriorSave(store, session.id, request.signal);
+    if (previous?.sent && (previous !== attempt || !previous.saveId)) {
+      await waitForPriorSave(store, session.id, previous, attempt, request.signal);
       if (!request.valid()) return false;
     }
     await store.prepareOfficeSave(path, request.signal);
@@ -274,10 +302,11 @@ export async function saveOfficeBuffer(store: EditingStore, path: string): Promi
     // The provider materializes its current cache. Don't submit a newer, unrequested generation.
     const current = store.buffer(path)?.generation;
     if (current !== attempt.generation) {
-      if (current !== undefined && current === attempt.queuedGeneration) return saveOfficeBuffer(store, path);
+      if (current !== undefined && current === preparing.queuedGeneration) return saveOfficeBuffer(store, path);
       store.patch(path, { saving: false });
       return "superseded";
     }
+    pending(store).set(session.id, attempt);
     attempt.sent = true;
     const { saveId } = await store.client.saveOffice(session.id, attempt.opId, request.signal);
     if (!request.valid()) return false;
@@ -303,7 +332,6 @@ export async function saveOfficeBuffer(store: EditingStore, path: string): Promi
   } catch (error) {
     if (request.valid()) {
       const failure = editingError(error);
-      if (!attempt.sent && previous?.sent) pending(store).set(session.id, previous);
       store.patch(path, { saving: false, saveFailed: true, error: failure, conflict: failure.code === "conflict" });
     }
   }

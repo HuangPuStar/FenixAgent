@@ -1,42 +1,7 @@
-import { afterEach, expect, test } from "bun:test";
-import { EDITING_DEFAULTS, type EditingClient, EditingError } from "../../contracts";
-import { EditingStore } from "../../web/hooks/editing-store";
+import { expect, test } from "bun:test";
+import { EDITING_DEFAULTS, EditingError } from "../../contracts";
 import { saveCallback, scope, setup, signed, urls } from "./editing-service-fixture";
-
-const first = "folder/a.docx";
-const second = "folder/b.docx";
-const stores: EditingStore[] = [];
-afterEach(() => {
-  for (const store of stores.splice(0)) store.suspend();
-});
-
-async function workspace() {
-  const fixture = setup();
-  const { service } = fixture;
-  const unavailable = async (): Promise<never> => {
-    throw new Error("Unexpected file operation");
-  };
-  const client: EditingClient = {
-    capabilities: unavailable,
-    readText: unavailable,
-    saveText: unavailable,
-    openOffice: ({ path }) => service.open(scope, path),
-    getSession: (id) => service.status(scope, id),
-    saveOffice: (id, opId) => service.save(scope, id, opId),
-    overwriteOffice: (id) => service.overwrite(scope, id),
-    closeOffice: (id) => service.close(scope, id),
-    discardOffice: (id, _signal, sequence) => service.discard(scope, id, sequence),
-    cancelOfficeRefresh: (id, sequence) => service.cancelRefresh(scope, id, sequence),
-  };
-  const store = new EditingStore(client);
-  stores.push(store);
-  store.connect(scope.environmentId);
-  await store.ensureLoaded(first, "office");
-  store.registerOfficeSave(first, async () => true);
-  const session = store.buffer(first)?.session;
-  if (!session) throw new Error("Missing Office session");
-  return { store, client, session, fixture };
-}
+import { first, second, workspace } from "./office-workspace-fixture";
 
 // 丢失保存命令响应后，覆盖回执必须只确认真正写入的操作和编辑代次。
 test.each(["same", "newer", "other"] as const)("lost save response followed by overwrite (%s)", async (mode) => {
@@ -349,7 +314,7 @@ test.each(["close", "refresh", "leave"])("%s rechecks edits that superseded the 
 });
 
 // 已恢复的编辑器必须拒绝迟到的撤销，即使该请求在网络中停留到恢复之后才到服务端。
-test("refresh cancellation fences a delayed DELETE and allows a later refresh", async () => {
+test("refresh cancellation fences a delayed revocation and allows a later refresh", async () => {
   const { store, client, fixture, session } = await workspace();
   const discard = client.discardOffice;
   let delayed!: () => Promise<void>;

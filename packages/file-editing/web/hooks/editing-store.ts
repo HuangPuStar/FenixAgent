@@ -175,7 +175,7 @@ export class EditingStore {
     this.publish({ buffers, error: null });
     return true;
   }
-  ensureLoaded = async (path: string, kind: EditableKind = "text") => {
+  ensureLoaded = async (path: string, kind: EditableKind = "text", restoring = false) => {
     this.accessed.set(path, ++this.accessCounter);
     const current = this.buffer(path);
     if (current && (!current.error || current.dirty || current.loading || current.session)) return;
@@ -198,16 +198,16 @@ export class EditingStore {
         },
       },
     });
-    await this.load(path);
+    await this.load(path, restoring);
   };
-  private async load(path: string) {
+  private async load(path: string, restoring = false) {
     const buffer = this.buffer(path);
     if (!buffer) return;
     const request = this.request(path);
     this.patch(path, { loading: true, error: null });
     try {
       if (buffer.kind === "office") {
-        const session = await openOfficeSession(this.client, this.file(path), request.signal);
+        const session = await openOfficeSession(this.client, this.file(path), request.signal, restoring);
         if (!request.valid()) {
           await this.client.discardOffice(session.id);
           return;
@@ -297,6 +297,7 @@ export class EditingStore {
   private trackSave(path: string, result: Promise<SaveResult>) {
     const saved = result.then((outcome) => outcome === true);
     this.operations.set(path, { result, saved });
+    if (this.buffer(path)?.kind === "office") this.guard.trackWrite(path, result);
     void result.finally(() => {
       if (this.operations.get(path)?.result === result) this.operations.delete(path);
     });

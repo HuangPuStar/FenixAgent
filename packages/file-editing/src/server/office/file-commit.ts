@@ -11,8 +11,9 @@ import type { EditingLease, EditingSessionStorage } from "../session-storage";
 /** File commit inputs stay inside the editing domain; physical I/O belongs to the injected port. */
 export interface OfficeFileCommit {
   record: EditingSessionRecord;
-  result: SavedResult;
-  bytes: Uint8Array;
+  result: Pick<SavedResult, "id" | "opId" | "digest" | "final">;
+  /** Recovery without provider bytes can only verify a previously reserved upload. */
+  bytes: Uint8Array | undefined;
   expectedVersion: string;
   opId: string;
   lease: EditingLease;
@@ -66,7 +67,14 @@ async function performCommit(input: OfficeFileCommit, controller: AbortControlle
       previous.digest !== input.result.digest
     )
       throw new EditingError("unavailable", "The previous workspace save has not been confirmed");
-    const confirmed = await readCommitted(input, controller.signal);
+    let confirmed: SavedFile | undefined;
+    try {
+      confirmed = await readCommitted(input, controller.signal);
+    } catch (error) {
+      input.logFailure(error);
+      // A missing workspace file or read conflict says nothing about editor expiry or overwrite permission.
+      throw new EditingError("unavailable", "The original workspace upload could not be verified");
+    }
     if (!confirmed)
       throw new EditingError(
         "unavailable",
@@ -76,9 +84,10 @@ async function performCommit(input: OfficeFileCommit, controller: AbortControlle
     delete record.commitExpiresAt;
     delete record.commitUnknown;
     delete record.commitAttempt;
-    await storage.put(record, lease);
+    // Persist the released claim together with its receipt under the same lease.
     return confirmed;
   }
+  if (!input.bytes) throw new EditingError("unavailable", "Workspace upload reservation is missing");
   record.commitOwner = lease.owner;
   record.commitAttempt = { id: input.result.id, opId: input.result.opId, digest: input.result.digest };
   await storage.put(record, lease);

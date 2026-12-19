@@ -13,7 +13,7 @@ export interface MachineFileEditingFacade {
   capabilities(actor: MachineFileActor, environmentId: string): Promise<EditingCapabilities>;
   open(actor: MachineFileActor, environmentId: string, path: string, lang?: string): Promise<OfficeSession>;
   status(actor: MachineFileActor, id: string): Promise<OfficeSessionStatus>;
-  save(actor: MachineFileActor, id: string, opId: string): Promise<{ saveId: string }>;
+  save(actor: MachineFileActor, id: string, opId: string, confirmSaveId?: string): Promise<{ saveId: string }>;
   overwrite(actor: MachineFileActor, id: string): Promise<OfficeSessionStatus>;
   close(actor: MachineFileActor, id: string): Promise<void>;
   discard(actor: MachineFileActor, id: string, refreshSequence?: number): Promise<void>;
@@ -37,7 +37,7 @@ export function createMachineFileEditingFacade(
       );
     },
     status: (actor, id) => getService().status(actor, id),
-    save: (actor, id, opId) => getService().save(actor, id, opId),
+    save: (actor, id, opId, confirmSaveId) => getService().save(actor, id, opId, confirmSaveId),
     overwrite: (actor, id) => getService().overwrite(actor, id),
     close: (actor, id) => getService().close(actor, id),
     discard: (actor, id, sequence) => getService().discard(actor, id, sequence),

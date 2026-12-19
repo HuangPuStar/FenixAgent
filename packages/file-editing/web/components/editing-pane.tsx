@@ -161,7 +161,13 @@ export function EditingPane({
             aria-label={t("save")}
             title={t("save")}
             disabled={
-              !buffer.dirty || buffer.saving || buffer.loading || buffer.conflict || buffer.deleted || expiredOffice
+              !buffer.dirty ||
+              buffer.saving ||
+              buffer.loading ||
+              buffer.conflict ||
+              buffer.deleted ||
+              buffer.pendingRefresh !== undefined ||
+              expiredOffice
             }
             onClick={saveCurrent}
           >

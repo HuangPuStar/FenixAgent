@@ -80,6 +80,8 @@ export interface OfficeSessionStatus {
   readonly saveId?: string;
   /** Original command behind an overwritten result, even when the browser lost the command response. */
   readonly saveOpId?: string;
+  /** Only this operation may reconcile a workspace upload whose response was lost. */
+  readonly unconfirmedSaveOpId?: string;
   readonly expiresAt: number;
   readonly error?: { readonly code: EditingErrorCode; readonly message: string };
 }
@@ -106,7 +108,8 @@ export interface EditingClient {
   readText(file: FileReference, signal?: AbortSignal): Promise<TextSnapshot>;
   saveText(file: FileReference, content: string, options: TextSaveOptions): Promise<SavedFile>;
   openOffice(file: FileReference, signal?: AbortSignal): Promise<OfficeSession>;
-  saveOffice(id: string, opId: string, signal?: AbortSignal): Promise<{ saveId: string }>;
+  /** With confirmSaveId the service can only verify an existing upload, never issue a save command. */
+  saveOffice(id: string, opId: string, signal?: AbortSignal, confirmSaveId?: string): Promise<{ saveId: string }>;
   getSession(id: string, signal?: AbortSignal): Promise<OfficeSessionStatus>;
   overwriteOffice(id: string, signal?: AbortSignal): Promise<OfficeSessionStatus>;
   closeOffice(id: string, signal?: AbortSignal): Promise<void>;

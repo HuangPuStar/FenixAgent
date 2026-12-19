@@ -121,6 +121,7 @@ export const CE_WEB_ROUTES = [
   "POST /office-edit-sessions/:id/save",
   "POST /office-edit-sessions/:id/overwrite",
   "POST /office-edit-sessions/:id/close",
+  "POST /office-edit-sessions/:id/refresh",
   "POST /office-edit-sessions/:id/cancel-refresh",
   "DELETE /office-edit-sessions/:id",
   "GET /environments/:id/fs/tree",

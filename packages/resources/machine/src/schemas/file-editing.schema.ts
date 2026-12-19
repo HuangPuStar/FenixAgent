@@ -10,6 +10,7 @@ export const EditingSessionStatusSchema = z.object({
   expiresAt: z.number(),
   saveId: z.string().optional(),
   saveOpId: z.string().optional(),
+  unconfirmedSaveOpId: z.string().optional(),
   error: z.object({ code: z.string(), message: z.string() }).optional(),
 });
 /** Office bootstrap payload is forwarded without Machine interpreting provider details. */

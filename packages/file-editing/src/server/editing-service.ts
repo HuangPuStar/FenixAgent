@@ -8,7 +8,7 @@ import {
   type OfficeSession,
   type OfficeSessionStatus,
 } from "../../contracts";
-import { commitOfficeFile } from "./office/file-commit";
+import { commitOfficeFile, type OfficeFileCommit } from "./office/file-commit";
 import {
   type EditingFetch,
   type EditingServiceConfig,
@@ -43,7 +43,7 @@ export interface EditingServiceOptions {
 export interface EditingService {
   open(scope: EditingScope, path: string, lang?: string): Promise<OfficeSession>;
   status(owner: EditingOwner, id: string): Promise<OfficeSessionStatus>;
-  save(owner: EditingOwner, id: string, opId: string): Promise<{ saveId: string }>;
+  save(owner: EditingOwner, id: string, opId: string, confirmSaveId?: string): Promise<{ saveId: string }>;
   overwrite(owner: EditingOwner, id: string): Promise<OfficeSessionStatus>;
   close(owner: EditingOwner, id: string): Promise<void>;
   discard(owner: EditingOwner, id: string, refreshSequence?: number): Promise<void>;
@@ -131,17 +131,33 @@ class OfficeEditingService implements EditingService {
       return sessionStatus(record);
     });
   }
-  async save(owner: EditingOwner, id: string, opId: string): Promise<{ saveId: string }> {
+  async save(owner: EditingOwner, id: string, opId: string, confirmSaveId?: string): Promise<{ saveId: string }> {
     if (!/^[\w.:-]{1,200}$/.test(opId))
       throw new EditingError("invalid-input", "A stable save operation ID is required");
     return this.storage.withLease(id, async (lease) => {
       const record = await this.owned(owner, id);
       this.active(record);
-      if ((record.commitOwner || record.commitUnknown) && record.commitAttempt?.opId !== opId)
-        throw new EditingError(
-          "unavailable",
-          "The previous workspace save must be confirmed before starting another save",
-        );
+      if (confirmSaveId !== undefined || record.commitOwner || record.commitUnknown) {
+        const prior = record.commitAttempt;
+        if (
+          confirmSaveId !== undefined &&
+          record.completed.some((entry) => entry.id === confirmSaveId && !entry.final) &&
+          record.requests.some((entry) => entry.id === confirmSaveId && entry.opId === opId)
+        )
+          return { saveId: confirmSaveId };
+        if (
+          !record.commitOwner ||
+          !prior ||
+          prior.opId !== opId ||
+          record.pending?.id !== prior.id ||
+          record.terminal ||
+          (confirmSaveId !== undefined && confirmSaveId !== prior.id)
+        )
+          throw new EditingError("unavailable", "The requested Office upload cannot be confirmed");
+        // Reusing the operation ID for a force-save could attach newer edits to the original upload.
+        await this.commit(record, { ...prior, final: false }, undefined, record.version, opId, lease);
+        return { saveId: prior.id };
+      }
       record.requests = record.requests.filter((request) => this.now() - request.createdAt < this.policy.receiptTtlMs);
       const duplicate = record.requests.find((request) => request.opId === opId);
       if (duplicate && (record.state !== "save-failed" || record.pending?.id !== duplicate.id))
@@ -380,8 +396,8 @@ class OfficeEditingService implements EditingService {
   }
   private async commit(
     record: EditingSessionRecord,
-    result: SavedResult,
-    bytes: Uint8Array,
+    result: OfficeFileCommit["result"],
+    bytes: OfficeFileCommit["bytes"],
     expectedVersion: string,
     opId: string,
     lease: EditingLease,

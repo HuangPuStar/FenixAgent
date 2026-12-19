@@ -124,6 +124,9 @@ export function sessionStatus(record: EditingSessionRecord): OfficeSessionStatus
     version: record.version,
     expiresAt: record.expiresAt,
     ...(record.saveId ? { saveId: record.saveId } : {}),
+    ...(record.commitOwner && record.commitAttempt && record.pending?.id === record.commitAttempt.id
+      ? { unconfirmedSaveOpId: record.commitAttempt.opId }
+      : {}),
     ...(record.error ? { error: { ...record.error } } : {}),
   };
 }
