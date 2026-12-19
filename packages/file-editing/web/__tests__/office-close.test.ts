@@ -370,7 +370,7 @@ test.each(["close", "leave", "refresh"])("Office %s waits for one in-flight save
   receipt.resolve({ ...session, saveId: "1", lastSavedAt: 1 });
   expect(await saving).toBe(true);
   expect(await closing).toBe(true);
-  expect(ended).toEqual([action === "refresh" ? "refresh" : "close"]);
+  expect(ended).toEqual(action === "refresh" ? ["close", "refresh"] : ["close"]);
   expect(commands).toBe(1);
   expect(store.buffer("office.docx")).toBeUndefined();
 });

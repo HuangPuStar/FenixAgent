@@ -120,3 +120,21 @@ test("save forwards stable operation id and conflict errors retain their code", 
   expect(conflict.status).toBe(409);
   expect((await conflict.json()).error.code).toBe("conflict");
 });
+
+// 覆盖回执必须透传原操作标识，供丢失保存响应的浏览器校验写入归属。
+test("overwrite returns the original save operation and committed receipt", async () => {
+  authenticate();
+  const receipt = { ...status, saveId: "saved", saveOpId: "original-op", lastSavedAt: 1 };
+  const app = createWebFileEditingRoutes(
+    { authGuardPlugin: createStubSessionAuthGuardPlugin() },
+    { ...facade, overwrite: async () => receipt },
+  );
+  const response = await app.handle(
+    new Request("http://localhost/office-edit-sessions/office-1/overwrite", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    }),
+  );
+  expect(await response.json()).toEqual({ success: true, data: receipt });
+});

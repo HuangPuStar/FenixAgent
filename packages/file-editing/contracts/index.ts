@@ -78,6 +78,8 @@ export interface OfficeSessionStatus {
   readonly lastSavedAt: number | null;
   readonly version: string;
   readonly saveId?: string;
+  /** Original command behind an overwritten result, even when the browser lost the command response. */
+  readonly saveOpId?: string;
   readonly expiresAt: number;
   readonly error?: { readonly code: EditingErrorCode; readonly message: string };
 }

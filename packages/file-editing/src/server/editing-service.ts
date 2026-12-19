@@ -148,10 +148,12 @@ class OfficeEditingService implements EditingService {
       // Returning another operation's receipt could acknowledge edits it never included.
       if (record.pending && record.state === "saving")
         throw new EditingError("busy", "Wait for the previous Office save to finish");
-      if (record.terminal || record.state === "closing") throw new EditingError("busy", "Office session is closing");
+      // An owner can save late iframe edits within the original grace period, never after a final callback.
+      if (record.terminal) throw new EditingError("busy", "Office session is closing");
       if (record.conflict) throw new EditingError("conflict", "Resolve the file conflict before saving");
       const generation =
         record.pending?.opId === opId ? record.pending : { id: randomUUID(), opId, createdAt: this.now() };
+      if (record.result?.id !== generation.id) delete record.result;
       generation.createdAt = this.now();
       record.pending = generation;
       record.saveId = generation.id;
@@ -162,6 +164,7 @@ class OfficeEditingService implements EditingService {
       this.touch(record);
       await this.storage.put(record, lease);
       try {
+        this.active(record);
         const result = await this.provider.forceSave(record, generation.id);
         if (result === 4) {
           const current = await this.options.files.stat(record.scope, record.path);
@@ -197,10 +200,10 @@ class OfficeEditingService implements EditingService {
           throw new EditingError("conflict", "Document result changed; overwrite was refused");
         const current = await this.options.files.stat(record.scope, record.path);
         await this.commit(record, result, bytes, current.version, `${result.opId}:overwrite:${current.version}`, lease);
+        return { ...sessionStatus(record), saveId: result.id, saveOpId: result.opId };
       } catch (error) {
         throw await this.failed(record, error, lease);
       }
-      return sessionStatus(record);
     });
   }
   async close(owner: EditingOwner, id: string): Promise<void> {
@@ -208,9 +211,14 @@ class OfficeEditingService implements EditingService {
       const record = await this.owned(owner, id);
       if (record.state === "closed") return;
       this.active(record);
-      record.state = "closing";
-      record.closingUntil = Math.min(record.hardExpiresAt, this.now() + this.policy.closingGraceMs);
-      record.expiresAt = record.closingUntil;
+      // Keep a pending command distinguishable from a committed receipt, including on repeated close.
+      if (record.state === "editing") record.state = "closing";
+      record.closingUntil ??= Math.min(
+        record.hardExpiresAt,
+        record.disconnectedUntil ?? record.hardExpiresAt,
+        this.now() + this.policy.closingGraceMs,
+      );
+      this.touch(record);
       await this.storage.put(record, lease);
     });
   }
@@ -284,7 +292,7 @@ class OfficeEditingService implements EditingService {
         if (fields.status === 3 || fields.status === 7) {
           if (record.state === "closed" || (fields.status === 7 && fields.userdata !== record.pending?.id))
             return { error: 1 };
-          if (fields.status === 3) record.terminal = true;
+          if (fields.status === 3) this.beginFinal(record);
           await this.failed(record, new EditingError("unavailable", "Document service could not save the file"), lease);
           return { error: 1 };
         }
@@ -302,10 +310,7 @@ class OfficeEditingService implements EditingService {
         }
         this.active(record);
         if (!final && (!saveId || record.pending?.id !== saveId)) return { error: 1 };
-        if (final) {
-          record.terminal = true;
-          delete record.pending;
-        }
+        if (final) this.beginFinal(record);
         const opId = final ? `office-final:${record.id}` : record.pending?.opId;
         if (!opId || !saveId) return { error: 1 };
         try {
@@ -337,6 +342,14 @@ class OfficeEditingService implements EditingService {
       this.logFailure(id, error);
       return { error: 1 };
     }
+  }
+  private beginFinal(record: EditingSessionRecord): void {
+    // A failed final download cannot acknowledge or authorize overwrite of an earlier draft.
+    record.terminal = true;
+    record.conflict = false;
+    delete record.pending;
+    delete record.result;
+    delete record.saveId;
   }
   private async commit(
     record: EditingSessionRecord,

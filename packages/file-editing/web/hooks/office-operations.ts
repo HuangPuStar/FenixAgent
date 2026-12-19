@@ -6,7 +6,7 @@ import {
   type OfficeSession,
   type OfficeSessionStatus,
 } from "../../contracts";
-import { editingError } from "./editing-errors";
+import { editingError, isExpiredOfficeBuffer } from "./editing-errors";
 import type { EditingStore } from "./editing-store";
 import type { EditingBuffer } from "./types";
 
@@ -73,33 +73,18 @@ export async function closeOfficeBuffer(
   revoke: boolean,
   closures: Map<string, Promise<boolean>>,
 ): Promise<boolean> {
-  const pending = closures.get(path) ?? endCleanSession(store, path, revoke);
-  closures.set(path, pending);
+  const closing = closures.get(path) ?? finishOfficeGuard(store, path, revoke ? "refresh" : "close");
+  closures.set(path, closing);
   try {
-    return await pending;
-  } finally {
-    if (closures.get(path) === pending) closures.delete(path);
-  }
-}
-
-async function endCleanSession(store: EditingStore, path: string, revoke = false): Promise<boolean> {
-  const session = store.buffer(path)?.session;
-  if (!session) return true;
-  const request = store.request(path);
-  store.patch(path, { closing: true });
-  try {
-    await (revoke
-      ? store.client.discardOffice(session.id, request.signal)
-      : store.client.closeOffice(session.id, request.signal));
-    return request.valid();
+    return await closing;
   } catch (error) {
-    if (!request.valid()) return false;
+    if (closures.get(path) !== closing) return false;
     const failure = editingError(error);
     if (failure.code === "expired" || failure.code === "not-found") return true;
     store.patch(path, { error: failure });
     return false;
   } finally {
-    if (request.valid()) store.patch(path, { closing: false });
+    if (closures.get(path) === closing) closures.delete(path);
   }
 }
 
@@ -119,20 +104,37 @@ export async function discardOfficeForReload(store: EditingStore, path: string, 
   }
 }
 
-/** Failed revocation must release its canceled local save without acknowledging unsaved content. */
-export async function finishOfficeGuard(store: EditingStore, path: string, discard: boolean): Promise<boolean> {
+/** Refresh must still allow late provider edits to be saved before irreversible revocation. */
+export async function finishOfficeGuard(
+  store: EditingStore,
+  path: string,
+  action: "close" | "refresh" | "discard",
+): Promise<boolean> {
   const session = store.buffer(path)?.session;
   if (!session) return true;
   const request = store.request(path);
+  store.patch(path, { closing: true });
   try {
-    await (discard
-      ? store.client.discardOffice(session.id, request.signal)
-      : store.client.closeOffice(session.id, request.signal));
+    if (action !== "discard" && !isExpiredOfficeBuffer(store.buffer(path))) {
+      await store.client.closeOffice(session.id, request.signal);
+      if (!request.valid()) return false;
+      if (store.buffer(path)?.dirty) return true;
+    }
+    if (action === "refresh") {
+      // Retire the clean iframe before revocation so it cannot publish edits against a revoked session.
+      store.patch(path, { session: undefined, loading: true });
+      await delay(request.signal, 0);
+      if (!request.valid()) return false;
+    }
+    if (action !== "close") await store.client.discardOffice(session.id, request.signal);
     return request.valid();
   } catch (error) {
     if (!request.valid()) return false;
-    if (discard) store.releaseCancelledOfficeSave(path);
+    if (action === "refresh") store.patch(path, { session, loading: false });
+    if (action === "discard") store.releaseCancelledOfficeSave(path);
     throw error;
+  } finally {
+    if (request.valid()) store.patch(path, { closing: false });
   }
 }
 /** Coalesce repeated clicks, but remember a second explicit save made after more edits. */
@@ -241,7 +243,7 @@ export async function saveOfficeBuffer(store: EditingStore, path: string): Promi
 /** Updates lifecycle feedback without destroying an expired editor or acknowledging cached content. */
 export async function refreshOfficeBuffer(store: EditingStore, path: string): Promise<void> {
   const buffer = store.buffer(path);
-  if (!buffer?.session || buffer.saving || buffer.loading) return;
+  if (!buffer?.session || buffer.saving || buffer.loading || buffer.closing) return;
   const request = store.request(path);
   try {
     const status = await store.client.getSession(buffer.session.id, request.signal);
@@ -267,8 +269,10 @@ export async function overwriteOfficeBuffer(store: EditingStore, path: string): 
   try {
     const status = await store.client.overwriteOffice(session.id, request.signal);
     if (!request.valid()) return false;
-    if (status.state !== "editing" || status.conflict || status.lastSavedAt === null)
+    if ((status.state !== "editing" && status.state !== "closing") || status.conflict || status.lastSavedAt === null)
       throw new EditingError(status.error?.code ?? "unavailable", status.error?.message ?? "saveFailed");
+    // A lost POST leaves no saveId. Only the committed result's operation can supply that missing link.
+    if (attempt?.sent && attempt.opId === status.saveOpId) attempt.saveId ??= status.saveId;
     return acknowledgeSave(store, path, session, status);
   } catch (error) {
     if (request.valid()) store.patch(path, { saving: false, error: editingError(error) });

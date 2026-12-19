@@ -296,7 +296,7 @@ test("editor toolbar Refresh retains Office on close failure and reopens it on r
   client.openOffice = async () => {
     if (occupied) throw new EditingError("busy", "File already has an editing session");
     occupied = true;
-    const id = `office-refresh-${++opened}`;
+    const id = `refresh-${++opened}`;
     events.push(`open:${id}`);
     return officeSession(id);
   };
@@ -314,13 +314,13 @@ test("editor toolbar Refresh retains Office on close failure and reopens it on r
     await settle();
     await act(async () => button("Refresh").click());
     await settle();
-    expect(controller.buffers["active.docx"]?.session?.id).toBe("office-refresh-1");
+    expect(controller.buffers["active.docx"]?.session?.id).toBe("refresh-1");
     expect(host.textContent).toContain("Close unavailable");
     failClose = false;
     await act(async () => button("Refresh").click());
     await settle();
-    expect(controller.buffers["active.docx"]?.session?.id).toBe("office-refresh-2");
-    expect(events).toEqual(["open:office-refresh-1", "discard:office-refresh-1", "open:office-refresh-2"]);
+    expect(controller.buffers["active.docx"]?.session?.id).toBe("refresh-2");
+    expect(events).toEqual(["open:refresh-1", "close:refresh-1", "discard:refresh-1", "open:refresh-2"]);
   } finally {
     restore();
   }
