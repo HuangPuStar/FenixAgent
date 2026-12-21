@@ -3,7 +3,7 @@ import { initializeHappyDomWindow } from "@fenix/ui-components/testing";
 import { Window } from "happy-dom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import type { EditingClient, TextSnapshot } from "../../contracts";
+import { type EditingClient, EditingError } from "../../contracts";
 import { type FileEditingController, useFileEditing } from "../hooks/use-file-editing";
 
 const win = initializeHappyDomWindow(new Window({ url: "https://localhost" }));
@@ -47,13 +47,6 @@ afterAll(() => {
 let root: Root;
 let controller: FileEditingController;
 let client: EditingClient;
-let disk = new Map<string, TextSnapshot>();
-let writes: { content: string; version: string; opId: string }[];
-let save: EditingClient["saveText"];
-let read: EditingClient["readText"];
-function snapshot(path: string, content = "original", version = "v1"): TextSnapshot {
-  return { path, content, version, size: new TextEncoder().encode(content).length, name: path, encoding: "utf8" };
-}
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((done) => {
@@ -71,15 +64,6 @@ async function flush() {
 beforeEach(() => {
   Object.assign(globalThis, { window: win, document: win.document, IS_REACT_ACT_ENVIRONMENT: true });
   root = createRoot(document.createElement("div"));
-  disk = new Map([["note.md", snapshot("note.md")]]);
-  writes = [];
-  read = async ({ path }) => disk.get(path) ?? snapshot(path);
-  save = async ({ path }, content, options) => {
-    writes.push({ content, version: options.expectedVersion, opId: options.opId });
-    const next = snapshot(path, content, "v2");
-    disk.set(path, next);
-    return next;
-  };
   const unavailable = async (): Promise<never> => {
     throw new Error("Office unavailable");
   };
@@ -88,14 +72,15 @@ beforeEach(() => {
       textMaxBytes: 2097152,
       office: { enabled: false, extensions: [], maxBytes: 96468992 },
     }),
-    readText: (...args) => read(...args),
-    saveText: (...args) => save(...args),
+    readText: unavailable,
+    saveText: unavailable,
     openOffice: unavailable,
     saveOffice: unavailable,
     getSession: unavailable,
     overwriteOffice: unavailable,
     closeOffice: unavailable,
     discardOffice: unavailable,
+    cancelOfficeRefresh: unavailable,
   };
   act(() => root.render(<Probe />));
 });
@@ -139,9 +124,9 @@ test("Office save awaits provider sync and retains input made during sync", asyn
   act(() => controller.markOfficeDirty("sync.docx", true));
   sync.resolve(true);
   await act(async () => {
-    await saving;
+    expect(await saving).toBe(false);
   });
-  expect(commands).toBe(1);
+  expect(commands).toBe(0);
   expect(controller.buffers["sync.docx"]?.dirty).toBe(true);
 });
 
@@ -309,4 +294,206 @@ test("Office failed save retry reissues the same operation and then clears dirty
   expect(operations).toHaveLength(2);
   expect(operations[0]).toBe(operations[1]);
   expect(controller.buffers["retry.docx"]?.dirty).toBe(false);
+});
+
+// 内层显式保存可以早于或晚于缓存同步，只有工作区回执才能清脏并放行关闭。
+test.each(["before", "after"] as const)("Office toolbar save %s cache sync commits once and closes", async (order) => {
+  const { EditingPane } = await import("../components/editing-pane");
+  const { I18nextProvider } = await import("react-i18next");
+  const { createInstance } = await import("i18next");
+  const { FILE_EDITING_NS, fileEditingResources } = await import("../i18n");
+  const i18n = createInstance();
+  await i18n.init({ lng: "zh", initAsync: false, resources: { zh: { [FILE_EDITING_NS]: fileEditingResources.zh } } });
+  const file = "book.xlsx";
+  const session = {
+    id: "toolbar",
+    state: "editing" as const,
+    version: "v1",
+    conflict: false,
+    lastSavedAt: null,
+    expiresAt: Date.now() + 60000,
+    initialization: { scriptUrl: `https://docs.example.test/${order}.js`, config: {} },
+    maxBytes: 96468992,
+  };
+  let events!: Record<string, (event?: { data: unknown }) => void>;
+  const originalAppend = document.head.appendChild;
+  const browser = window as unknown as { DocsAPI?: unknown };
+  const previousApi = browser.DocsAPI;
+  browser.DocsAPI = {
+    DocEditor: class {
+      constructor(_id: string, config: { events: typeof events }) {
+        events = config.events;
+      }
+      destroyEditor() {}
+    },
+  };
+  document.head.appendChild = <T extends Node>(node: T): T => {
+    if (node.nodeName !== "SCRIPT") return originalAppend.call(document.head, node) as T;
+    queueMicrotask(() => node.dispatchEvent(new win.Event("load") as unknown as Event));
+    return node;
+  };
+  let commands = 0;
+  let closed = 0;
+  const commit = deferred<void>();
+  client.openOffice = async () => session;
+  client.saveOffice = async () => ({ saveId: String(++commands) });
+  client.getSession = async () => {
+    if (commands > (order === "after" ? 1 : 0)) await commit.promise;
+    return { ...session, saveId: String(commands), lastSavedAt: commands, version: "v2" };
+  };
+  client.closeOffice = async () => {
+    closed++;
+  };
+  function Workspace() {
+    controller = useFileEditing({ environmentId: "env-a", client });
+    return (
+      <I18nextProvider i18n={i18n}>
+        <EditingPane controller={controller} path={file} kind="office" />
+      </I18nextProvider>
+    );
+  }
+  const host = document.createElement("div");
+  act(() => root.unmount());
+  root = createRoot(host);
+  try {
+    act(() => root.render(<Workspace />));
+    await flush();
+    act(() => events.onDocumentReady?.());
+    const edit = () => events.onDocumentStateChange?.({ data: true });
+    const sync = () => events.onDocumentStateChange?.({ data: false });
+    const saveInside = () => events.onSaveDocument?.({ data: new ArrayBuffer(8) });
+    if (order === "after") {
+      act(edit);
+      act(sync);
+      await act(async () => {
+        await controller.save(file);
+      });
+      expect(host.textContent).toContain("已保存");
+    }
+    act(edit);
+    if (order === "after") act(sync);
+    await flush();
+    const baseline = order === "after" ? 1 : 0;
+    expect(commands).toBe(baseline);
+    expect(host.textContent).toContain("未保存的修改");
+    act(saveInside);
+    act(saveInside);
+    await flush();
+    expect(host.textContent).toContain("正在保存到工作区");
+    if (order === "before") {
+      expect(commands).toBe(0);
+      act(sync);
+    }
+    await flush();
+    expect(commands).toBe(baseline + 1);
+    expect(controller.buffers[file]?.dirty).toBe(true);
+    const closing = controller.requestClose(file);
+    expect(controller.guard).toBeNull();
+    expect(closed).toBe(0);
+    await act(async () => {
+      commit.resolve();
+      expect(await closing).toBe(true);
+    });
+    expect(closed).toBe(1);
+    expect(commands).toBe(baseline + 1);
+    expect(controller.guard).toBeNull();
+  } finally {
+    commit.resolve();
+    document.head.appendChild = originalAppend;
+    if (previousApi === undefined) delete browser.DocsAPI;
+    else browser.DocsAPI = previousApi;
+  }
+});
+
+// 丢失命令或查询响应、覆盖冲突及连续点击后，第二次显式保存必须取得自己的回执。
+test.each([
+  "post",
+  "poll",
+  "overwrite",
+  "queued",
+  "newer",
+  "lateConflict",
+] as const)("Office generation after %s", async (mode) => {
+  const file = "again.xlsx";
+  const session = {
+    id: "again",
+    state: "editing" as const,
+    conflict: false,
+    lastSavedAt: null,
+    version: "v1",
+    expiresAt: Date.now() + 60000,
+    initialization: { scriptUrl: "https://docs.example.test/api.js", config: {} },
+    maxBytes: 96468992,
+  };
+  const first = deferred<void>();
+  const second = deferred<void>();
+  const operations: string[] = [];
+  let polls = 0;
+  client.openOffice = async () => session;
+  client.saveOffice = async (_id, opId) => {
+    operations.push(opId);
+    if ((mode === "post" || mode === "lateConflict") && operations.length === 1) throw new Error("response lost");
+    if (mode === "lateConflict") throw new EditingError("conflict", "conflict");
+    return { saveId: String(operations.length) };
+  };
+  client.getSession = async () => {
+    if (operations.length === 1) {
+      if (mode === "poll" && !polls++) throw new Error("poll failed");
+      if (mode === "overwrite") return { ...session, conflict: true, state: "conflict", saveId: "1" };
+      await first.promise;
+      return { ...session, saveId: "1", lastSavedAt: 1, version: "v2" };
+    }
+    await second.promise;
+    return { ...session, saveId: "2", lastSavedAt: 2, version: "v3" };
+  };
+  client.overwriteOffice = async () => {
+    await first.promise;
+    return { ...session, saveId: "1", lastSavedAt: 1, version: "v2" };
+  };
+  await act(async () => controller.ensureLoaded(file, "office"));
+  controller.registerOfficeSave(file, async () => true);
+  const edit = () => controller.markOfficeDirty(file, true);
+  act(edit);
+  let initial!: Promise<boolean>;
+  act(() => {
+    initial = controller.save(file);
+  });
+  await flush();
+  expect(operations).toHaveLength(1);
+  if (mode === "overwrite")
+    act(() => {
+      void controller.overwrite(file);
+    });
+  act(edit);
+  let saving!: Promise<boolean>;
+  act(() => {
+    saving = controller.save(file);
+    expect(controller.save(file)).toBe(saving);
+  });
+  if (mode === "newer") act(edit);
+  first.resolve();
+  await flush();
+  if (mode === "lateConflict") {
+    expect(await saving).toBe(false);
+    expect(controller.buffers[file]?.conflict).toBe(true);
+    await act(async () => {
+      expect(await controller.overwrite(file)).toBe(true);
+    });
+    expect(controller.buffers[file]).toMatchObject({ dirty: true, saving: false, conflict: false });
+    return;
+  }
+  if (mode === "newer") {
+    expect(await initial).toBe(true);
+    expect(operations).toHaveLength(1);
+    expect(controller.buffers[file]).toMatchObject({ dirty: true, saving: false });
+    return;
+  }
+  expect(operations).toHaveLength(2);
+  expect(operations[0]).not.toBe(operations[1]);
+  expect(controller.buffers[file]).toMatchObject({ dirty: true, saving: true });
+  second.resolve();
+  await act(async () => {
+    expect(await saving).toBe(true);
+  });
+  expect(controller.buffers[file]).toMatchObject({ dirty: false, saving: false, version: "v3" });
 });

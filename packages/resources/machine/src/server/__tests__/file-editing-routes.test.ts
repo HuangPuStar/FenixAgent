@@ -26,15 +26,21 @@ const facade: MachineFileEditingFacade = {
   async status() {
     return status;
   },
-  async save(actor, id, opId) {
-    calls.push([actor, id, opId]);
+  async save(actor, id, opId, confirmSaveId) {
+    calls.push([actor, id, opId, confirmSaveId]);
     return { saveId: "save-1" };
   },
   async overwrite() {
     throw new EditingError("conflict", "changed again");
   },
   async close() {},
-  async discard() {},
+  async discard(actor, id, sequence) {
+    calls.push([actor, id, sequence]);
+  },
+  async cancelRefresh(actor, id, sequence) {
+    calls.push([actor, id, sequence]);
+    return status;
+  },
 };
 const routes = createWebFileEditingRoutes({ authGuardPlugin: createStubSessionAuthGuardPlugin() }, facade);
 function authenticate() {
@@ -109,7 +115,7 @@ test("save forwards stable operation id and conflict errors retain their code", 
     }),
   );
   expect(response.status).toBe(200);
-  expect(calls.at(-1)?.at(-1)).toBe("op-save-1");
+  expect(calls.at(-1)?.slice(2)).toEqual(["op-save-1", undefined]);
   const conflict = await routes.handle(
     new Request("http://localhost/office-edit-sessions/office-1/overwrite", {
       method: "POST",
@@ -119,4 +125,75 @@ test("save forwards stable operation id and conflict errors retain their code", 
   );
   expect(conflict.status).toBe(409);
   expect((await conflict.json()).error.code).toBe("conflict");
+});
+
+// 覆盖回执必须透传原操作标识，供丢失保存响应的浏览器校验写入归属。
+test("overwrite returns the original save operation and committed receipt", async () => {
+  authenticate();
+  const receipt = { ...status, saveId: "saved", saveOpId: "original-op", lastSavedAt: 1 };
+  const app = createWebFileEditingRoutes(
+    { authGuardPlugin: createStubSessionAuthGuardPlugin() },
+    { ...facade, overwrite: async () => receipt },
+  );
+  const response = await app.handle(
+    new Request("http://localhost/office-edit-sessions/office-1/overwrite", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    }),
+  );
+  expect(await response.json()).toEqual({ success: true, data: receipt });
+});
+
+// 刷新与取消必须绑定同一属主、会话和正整数序号；显式放弃仍可直接撤销。
+test("refresh revocation and cancellation forward the same scoped sequence", async () => {
+  authenticate();
+  const url = "http://localhost/office-edit-sessions/office-1";
+  const actor = { organizationId: "o1", userId: "u1", role: "member" };
+  const discard = (query: string) => routes.handle(new Request(url + query, { method: "DELETE" }));
+  expect((await discard("?refreshSequence=3")).status).toBe(422);
+  const action = (name: string, sequence: number) =>
+    routes.handle(
+      new Request(`${url}/${name}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ sequence }),
+      }),
+    );
+  expect((await action("refresh", 3)).status).toBe(200);
+  expect(calls.at(-1)).toEqual([actor, "office-1", 3]);
+  expect((await action("refresh", 0)).status).toBe(422);
+  expect((await action("cancel-refresh", 3)).status).toBe(200);
+  expect(calls.at(-1)).toEqual([actor, "office-1", 3]);
+  expect((await action("cancel-refresh", -1)).status).toBe(422);
+  expect((await discard("")).status).toBe(200);
+  expect(calls.at(-1)).toEqual([actor, "office-1", undefined]);
+});
+
+// 未确认写回的原操作编号需要穿过响应校验，供浏览器安全重试。
+test("session status exposes the operation required for upload recovery", async () => {
+  authenticate();
+  const receipt = { ...status, state: "save-failed" as const, saveId: "a", unconfirmedSaveOpId: "original-op" };
+  const app = createWebFileEditingRoutes(
+    { authGuardPlugin: createStubSessionAuthGuardPlugin() },
+    { ...facade, status: async () => receipt },
+  );
+  const response = await app.handle(new Request("http://localhost/office-edit-sessions/office-1"));
+  expect(await response.json()).toEqual({ success: true, data: receipt });
+});
+
+// 读回请求必须携带有效的保存编号，不能退化为普通保存。
+test("save readback preserves both identities and rejects an empty receipt", async () => {
+  authenticate();
+  const confirm = (confirmSaveId: string) =>
+    routes.handle(
+      new Request("http://localhost/office-edit-sessions/office-1/save", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-file-op-id": "op-save-1" },
+        body: JSON.stringify({ confirmSaveId }),
+      }),
+    );
+  expect((await confirm("original")).status).toBe(200);
+  expect(calls.at(-1)?.slice(2)).toEqual(["op-save-1", "original"]);
+  expect((await confirm("")).status).toBe(422);
 });

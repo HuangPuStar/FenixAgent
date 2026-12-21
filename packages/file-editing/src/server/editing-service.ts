@@ -8,7 +8,7 @@ import {
   type OfficeSession,
   type OfficeSessionStatus,
 } from "../../contracts";
-import { commitOfficeFile } from "./office/file-commit";
+import { commitOfficeFile, type OfficeFileCommit } from "./office/file-commit";
 import {
   type EditingFetch,
   type EditingServiceConfig,
@@ -43,10 +43,11 @@ export interface EditingServiceOptions {
 export interface EditingService {
   open(scope: EditingScope, path: string, lang?: string): Promise<OfficeSession>;
   status(owner: EditingOwner, id: string): Promise<OfficeSessionStatus>;
-  save(owner: EditingOwner, id: string, opId: string): Promise<{ saveId: string }>;
+  save(owner: EditingOwner, id: string, opId: string, confirmSaveId?: string): Promise<{ saveId: string }>;
   overwrite(owner: EditingOwner, id: string): Promise<OfficeSessionStatus>;
   close(owner: EditingOwner, id: string): Promise<void>;
-  discard(owner: EditingOwner, id: string): Promise<void>;
+  discard(owner: EditingOwner, id: string, refreshSequence?: number): Promise<void>;
+  cancelRefresh(owner: EditingOwner, id: string, sequence: number): Promise<OfficeSessionStatus>;
   document(token: string): Promise<BinarySnapshot>;
   callback(token: string, body: unknown): Promise<{ error: number }>;
   dispose(): Promise<void>;
@@ -130,26 +131,46 @@ class OfficeEditingService implements EditingService {
       return sessionStatus(record);
     });
   }
-  async save(owner: EditingOwner, id: string, opId: string): Promise<{ saveId: string }> {
+  async save(owner: EditingOwner, id: string, opId: string, confirmSaveId?: string): Promise<{ saveId: string }> {
     if (!/^[\w.:-]{1,200}$/.test(opId))
       throw new EditingError("invalid-input", "A stable save operation ID is required");
     return this.storage.withLease(id, async (lease) => {
       const record = await this.owned(owner, id);
       this.active(record);
-      if ((record.commitOwner || record.commitUnknown) && record.commitAttempt?.opId !== opId)
-        throw new EditingError(
-          "unavailable",
-          "The previous workspace save must be confirmed before starting another save",
-        );
+      if (confirmSaveId !== undefined || record.commitOwner || record.commitUnknown) {
+        const prior = record.commitAttempt;
+        if (
+          confirmSaveId !== undefined &&
+          record.completed.some((entry) => entry.id === confirmSaveId && !entry.final) &&
+          record.requests.some((entry) => entry.id === confirmSaveId && entry.opId === opId)
+        )
+          return { saveId: confirmSaveId };
+        if (
+          !record.commitOwner ||
+          !prior ||
+          prior.opId !== opId ||
+          record.pending?.id !== prior.id ||
+          record.terminal ||
+          (confirmSaveId !== undefined && confirmSaveId !== prior.id)
+        )
+          throw new EditingError("unavailable", "The requested Office upload cannot be confirmed");
+        // Reusing the operation ID for a force-save could attach newer edits to the original upload.
+        await this.commit(record, { ...prior, final: false }, undefined, record.version, opId, lease);
+        return { saveId: prior.id };
+      }
       record.requests = record.requests.filter((request) => this.now() - request.createdAt < this.policy.receiptTtlMs);
       const duplicate = record.requests.find((request) => request.opId === opId);
       if (duplicate && (record.state !== "save-failed" || record.pending?.id !== duplicate.id))
         return { saveId: duplicate.id };
-      if (record.pending && record.state !== "save-failed") return { saveId: record.pending.id };
-      if (record.terminal || record.state === "closing") throw new EditingError("busy", "Office session is closing");
+      // Returning another operation's receipt could acknowledge edits it never included.
+      if (record.pending && record.state === "saving")
+        throw new EditingError("busy", "Wait for the previous Office save to finish");
+      // An owner can save late iframe edits within the original grace period, never after a final callback.
+      if (record.terminal) throw new EditingError("busy", "Office session is closing");
       if (record.conflict) throw new EditingError("conflict", "Resolve the file conflict before saving");
       const generation =
         record.pending?.opId === opId ? record.pending : { id: randomUUID(), opId, createdAt: this.now() };
+      if (record.result?.id !== generation.id) delete record.result;
       generation.createdAt = this.now();
       record.pending = generation;
       record.saveId = generation.id;
@@ -160,6 +181,7 @@ class OfficeEditingService implements EditingService {
       this.touch(record);
       await this.storage.put(record, lease);
       try {
+        this.active(record);
         const result = await this.provider.forceSave(record, generation.id);
         if (result === 4) {
           const current = await this.options.files.stat(record.scope, record.path);
@@ -195,10 +217,10 @@ class OfficeEditingService implements EditingService {
           throw new EditingError("conflict", "Document result changed; overwrite was refused");
         const current = await this.options.files.stat(record.scope, record.path);
         await this.commit(record, result, bytes, current.version, `${result.opId}:overwrite:${current.version}`, lease);
+        return { ...sessionStatus(record), saveId: result.id, saveOpId: result.opId };
       } catch (error) {
         throw await this.failed(record, error, lease);
       }
-      return sessionStatus(record);
     });
   }
   async close(owner: EditingOwner, id: string): Promise<void> {
@@ -206,13 +228,44 @@ class OfficeEditingService implements EditingService {
       const record = await this.owned(owner, id);
       if (record.state === "closed") return;
       this.active(record);
-      record.state = "closing";
-      record.closingUntil = Math.min(record.hardExpiresAt, this.now() + this.policy.closingGraceMs);
-      record.expiresAt = record.closingUntil;
+      // Keep a pending command distinguishable from a committed receipt, including on repeated close.
+      if (record.state === "editing") record.state = "closing";
+      record.closingUntil ??= Math.min(
+        record.hardExpiresAt,
+        record.disconnectedUntil ?? record.hardExpiresAt,
+        this.now() + this.policy.closingGraceMs,
+      );
+      this.touch(record);
       await this.storage.put(record, lease);
     });
   }
-  async discard(owner: EditingOwner, id: string): Promise<void> {
+  async cancelRefresh(owner: EditingOwner, id: string, sequence: number): Promise<OfficeSessionStatus> {
+    return this.storage.withLease(id, async (lease) => {
+      const record = await this.owned(owner, id);
+      if (record.state === "closed") return sessionStatus(record);
+      this.active(record);
+      record.cancelledRefreshThrough = Math.max(record.cancelledRefreshThrough ?? 0, sequence);
+      await this.storage.put(record, lease);
+      return sessionStatus(record);
+    });
+  }
+  async discard(owner: EditingOwner, id: string, refreshSequence?: number): Promise<void> {
+    if (refreshSequence !== undefined) {
+      // Unlike explicit discard, a clean refresh can wait for the lease and must be cancellable.
+      return this.storage.withLease(id, async (lease) => {
+        const record = await this.owned(owner, id);
+        if (record.state === "closed") return;
+        this.active(record);
+        if (refreshSequence <= (record.cancelledRefreshThrough ?? 0))
+          throw new EditingError("busy", "Office refresh was cancelled");
+        if (record.commitOwner || record.commitUnknown || record.state === "saving")
+          throw new EditingError("busy", "Wait for the previous Office save to finish");
+        record.revoked = true;
+        record.state = "closed";
+        delete record.pending;
+        await this.storage.put(record, lease);
+      });
+    }
     await this.owned(owner, id);
     // Revocation bypasses the save lease so a result still downloading loses permission immediately.
     const committing = await this.storage.revoke(id);
@@ -282,7 +335,7 @@ class OfficeEditingService implements EditingService {
         if (fields.status === 3 || fields.status === 7) {
           if (record.state === "closed" || (fields.status === 7 && fields.userdata !== record.pending?.id))
             return { error: 1 };
-          if (fields.status === 3) record.terminal = true;
+          if (fields.status === 3) this.beginFinal(record);
           await this.failed(record, new EditingError("unavailable", "Document service could not save the file"), lease);
           return { error: 1 };
         }
@@ -300,10 +353,7 @@ class OfficeEditingService implements EditingService {
         }
         this.active(record);
         if (!final && (!saveId || record.pending?.id !== saveId)) return { error: 1 };
-        if (final) {
-          record.terminal = true;
-          delete record.pending;
-        }
+        if (final) this.beginFinal(record);
         const opId = final ? `office-final:${record.id}` : record.pending?.opId;
         if (!opId || !saveId) return { error: 1 };
         try {
@@ -336,10 +386,18 @@ class OfficeEditingService implements EditingService {
       return { error: 1 };
     }
   }
+  private beginFinal(record: EditingSessionRecord): void {
+    // A failed final download cannot acknowledge or authorize overwrite of an earlier draft.
+    record.terminal = true;
+    record.conflict = false;
+    delete record.pending;
+    delete record.result;
+    delete record.saveId;
+  }
   private async commit(
     record: EditingSessionRecord,
-    result: SavedResult,
-    bytes: Uint8Array,
+    result: OfficeFileCommit["result"],
+    bytes: OfficeFileCommit["bytes"],
     expectedVersion: string,
     opId: string,
     lease: EditingLease,

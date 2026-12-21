@@ -62,7 +62,7 @@ export function EditingPane({
   const refreshCurrent = async () => {
     onQuoteSelection?.(null);
     markdownFlush.current?.();
-    if (buffer?.saving) await save(path);
+    if (buffer?.kind === "text" && buffer.saving) await save(path);
     if (!(await controller.requestReload(path))) return;
     setProviderError(null);
     await ensureLoaded(path, kind);
@@ -134,7 +134,9 @@ export function EditingPane({
             buffer.loading
               ? "loading"
               : buffer.saving
-                ? "saving"
+                ? buffer.kind === "office"
+                  ? "savingOffice"
+                  : "saving"
                 : buffer.dirty
                   ? "unsaved"
                   : buffer.savedAt
@@ -159,7 +161,13 @@ export function EditingPane({
             aria-label={t("save")}
             title={t("save")}
             disabled={
-              !buffer.dirty || buffer.saving || buffer.loading || buffer.conflict || buffer.deleted || expiredOffice
+              !buffer.dirty ||
+              buffer.saving ||
+              buffer.loading ||
+              buffer.conflict ||
+              buffer.deleted ||
+              buffer.pendingRefresh !== undefined ||
+              expiredOffice
             }
             onClick={saveCurrent}
           >
@@ -286,7 +294,7 @@ export function EditingPane({
               setProviderError(null);
               if (expiredOffice) void refreshCurrent();
               else if (!loaded) void ensureLoaded(path, kind);
-              else if (buffer.kind === "office") void refreshOffice(path);
+              else if (buffer.kind === "office" && !buffer.saveFailed) void refreshOffice(path);
               else void save(path);
             }}
           >
@@ -298,7 +306,12 @@ export function EditingPane({
         <Spinner variant="panel" label={t("loading")} />
       ) : (
         loaded && (
-          <div className="min-h-0 flex-1 overflow-auto">
+          <div
+            className="min-h-0 flex-1 overflow-auto"
+            inert={
+              buffer.kind === "office" && (buffer.closing || buffer.loading || buffer.pendingRefresh !== undefined)
+            }
+          >
             {buffer.kind === "office" && buffer.session ? (
               <OfficeEditor
                 session={buffer.session}
@@ -308,7 +321,7 @@ export function EditingPane({
                 onDirty={(dirty) => controller.markOfficeDirty(path, dirty)}
                 onError={setProviderError}
                 onSave={() => {
-                  void save(path);
+                  if (!expiredOffice) void save(path);
                 }}
                 className="h-full"
               />

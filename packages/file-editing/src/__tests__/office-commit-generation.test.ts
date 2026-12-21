@@ -55,3 +55,65 @@ test("a retried save cannot reconcile an earlier upload using different bytes", 
   f.setOutput("edited");
   expect(await saveCallback(f, session, save.saveId)).toEqual({ error: 0 });
 });
+
+// 当请求回执丢失且旧写回尚未完成，其他操作不得拿到旧保存编号并误确认新编辑。
+test("an unrelated operation cannot borrow a pending save receipt", async () => {
+  const f = setup();
+  const session = await f.service.open(scope, "a.docx");
+  const first = await f.service.save(scope, session.id, "a");
+  await expect(f.service.save(scope, session.id, "b")).rejects.toMatchObject({ code: "busy" });
+  expect(await f.service.save(scope, session.id, "a")).toEqual(first);
+  expect(f.commands).toHaveLength(1);
+  await saveCallback(f, session, first.saveId);
+  const second = await f.service.save(scope, session.id, "b");
+  expect(second.saveId).not.toBe(first.saveId);
+  expect(f.commands).toHaveLength(2);
+});
+
+// 旧上传已由提供方先确认，即使原命令去重期限已过，核对也不能保存未经授权的新缓存。
+test("confirming a completed upload after command expiry never starts another force-save", async () => {
+  const f = setup({ receiptTtlMs: 100 });
+  const session = await f.service.open(scope, "a.docx");
+  const { saveId } = await f.service.save(scope, session.id, "original");
+  const upload = f.files.upload;
+  f.files.upload = async () => {
+    throw new EditingError("unavailable", "Lost receipt");
+  };
+  f.advance(101);
+  expect(await saveCallback(f, session, saveId)).toEqual({ error: 1 });
+  expect((await f.service.status(scope, session.id)).unconfirmedSaveOpId).toBe("original");
+  f.files.upload = upload;
+  f.change("edited");
+  expect(await saveCallback(f, session, saveId)).toEqual({ error: 0 });
+  f.setOutput("unrequested");
+  expect(await f.service.save(scope, session.id, "original", saveId)).toEqual({ saveId });
+  await expect(f.service.save(scope, session.id, "different", saveId)).rejects.toMatchObject({ code: "unavailable" });
+  await expect(f.service.save(scope, session.id, "original", "unknown")).rejects.toMatchObject({ code: "unavailable" });
+  expect(f.commands).toHaveLength(1);
+  expect(f.content()).toBe("edited");
+});
+
+// 读回文件错误不得伪造会话终止或可覆盖的冲突，原占用须保留以供重试。
+test.each(["not-found", "conflict"] as const)("readback failure %s preserves the upload claim", async (code) => {
+  const f = setup();
+  const session = await f.service.open(scope, "a.docx");
+  const { saveId } = await f.service.save(scope, session.id, "original");
+  f.files.upload = async () => {
+    throw new EditingError("unavailable", "Lost receipt");
+  };
+  expect(await saveCallback(f, session, saveId)).toEqual({ error: 1 });
+  const read = f.files.readSnapshot;
+  f.files.readSnapshot = async () => {
+    throw new EditingError(code, "File unavailable");
+  };
+  await expect(f.service.save(scope, session.id, "original", saveId)).rejects.toMatchObject({ code: "unavailable" });
+  expect(await f.service.status(scope, session.id)).toMatchObject({
+    state: "save-failed",
+    conflict: false,
+    unconfirmedSaveOpId: "original",
+  });
+  f.files.readSnapshot = read;
+  f.change("edited");
+  expect(await f.service.save(scope, session.id, "original", saveId)).toEqual({ saveId });
+  expect(f.commands).toHaveLength(1);
+});

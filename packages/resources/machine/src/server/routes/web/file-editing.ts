@@ -24,6 +24,7 @@ const errors = {
   503: EditingErrorResponseSchema,
 };
 const actionBody = z.strictObject({});
+const refreshBody = z.strictObject({ sequence: z.int().positive() });
 
 /** Authenticated Office session resources contributed by Machine to the web protocol slot. */
 export function createWebFileEditingRoutes(
@@ -65,15 +66,15 @@ export function createWebFileEditingRoutes(
   );
   app.post(
     "/office-edit-sessions/:id/save",
-    ({ store, params, headers }) =>
-      editingResponse(() => facade.save(editingActor(store), params.id, headers["x-file-op-id"])),
+    ({ store, params, headers, body }) =>
+      editingResponse(() => facade.save(editingActor(store), params.id, headers["x-file-op-id"], body.confirmSaveId)),
     {
       sessionAuth: true,
       params: EditingSessionParamsSchema,
-      body: actionBody,
+      body: z.strictObject({ confirmSaveId: z.string().min(1).max(200).optional() }),
       headers: z.object({ "x-file-op-id": z.string().min(1).max(200) }),
       response: { 200: ok(z.object({ saveId: z.string() })), ...errors },
-      detail: { tags: ["Files"], summary: "保存 Office 到工作区" },
+      detail: { tags: ["Files"], summary: "保存 Office 到工作区或按原保存编号核对写入" },
     },
   );
   app.post(
@@ -102,6 +103,33 @@ export function createWebFileEditingRoutes(
       detail: { tags: ["Files"], summary: "结束编辑并等待关闭保存" },
     },
   );
+  app.post(
+    "/office-edit-sessions/:id/refresh",
+    ({ store, params, body }) =>
+      editingResponse(async () => {
+        await facade.discard(editingActor(store), params.id, body.sequence);
+        return { ok: true as const };
+      }),
+    {
+      sessionAuth: true,
+      params: EditingSessionParamsSchema,
+      body: refreshBody,
+      response: { 200: ok(z.object({ ok: z.literal(true) })), ...errors },
+      detail: { tags: ["Files"], summary: "按刷新序号撤销 Office 会话" },
+    },
+  );
+  app.post(
+    "/office-edit-sessions/:id/cancel-refresh",
+    ({ store, params, body }) =>
+      editingResponse(() => facade.cancelRefresh(editingActor(store), params.id, body.sequence)),
+    {
+      sessionAuth: true,
+      params: EditingSessionParamsSchema,
+      body: refreshBody,
+      response: { 200: ok(EditingSessionStatusSchema), ...errors },
+      detail: { tags: ["Files"], summary: "取消尚未完成的 Office 刷新并核对会话" },
+    },
+  );
   app.delete(
     "/office-edit-sessions/:id",
     ({ store, params }) =>
@@ -112,6 +140,7 @@ export function createWebFileEditingRoutes(
     {
       sessionAuth: true,
       params: EditingSessionParamsSchema,
+      query: z.strictObject({}),
       response: { 200: ok(z.object({ ok: z.literal(true) })), ...errors },
       detail: { tags: ["Files"], summary: "放弃编辑并撤销写回权" },
     },

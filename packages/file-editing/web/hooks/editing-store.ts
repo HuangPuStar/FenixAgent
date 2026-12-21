@@ -5,13 +5,15 @@ import {
   type EditingFileChange,
   type EditingPathChange,
 } from "../../contracts";
-import { editingError } from "./editing-errors";
+import { BufferGuard } from "./buffer-guard";
+import { editingError, isExpiredOfficeBuffer } from "./editing-errors";
 import {
-  acknowledgeOfficeOverwrite,
-  closeOfficeBuffer,
-  finishOfficeGuard,
+  discardOfficeForReload,
   openOfficeSession,
+  overwriteOfficeBuffer,
+  queueOfficeSave,
   refreshOfficeBuffer,
+  type SaveResult,
   saveOfficeBuffer,
 } from "./office-operations";
 import { checkExternalTextChange } from "./text-file-changes";
@@ -45,11 +47,18 @@ export class EditingStore {
   private readonly pendingChanges = new Set<string>();
   private readonly accessed = new Map<string, number>();
   private accessCounter = 0;
-  private readonly operations = new Map<string, Promise<boolean>>();
-  private readonly closures = new Map<string, Promise<boolean>>();
-  private guardDone: ((allowed: boolean) => void) | null = null;
-  private guardTargets: readonly string[] = [];
-  private guardAction: "keep" | "close" | "refresh" = "keep";
+  private refreshCounter = 0;
+  /** A later cancellation also fences earlier refresh attempts for the same session. */
+  nextRefreshSequence() {
+    return ++this.refreshCounter;
+  }
+  private readonly operations = new Map<string, { result: Promise<SaveResult>; saved: Promise<boolean> }>();
+  private readonly guard = new BufferGuard(
+    this,
+    (path) => this.operations.get(path)?.result,
+    (path) => this.remove(path),
+    (guard) => this.publish({ guard }),
+  );
   private snapshot: EditingSnapshot = { buffers: {}, dirtyPaths: [], error: null, guard: null };
   onSaved?: (file: EditingSaveReceipt) => void;
   constructor(public client: EditingClient) {}
@@ -70,7 +79,7 @@ export class EditingStore {
       buffers: Object.fromEntries(
         Object.entries(cached)
           .filter(([, buffer]) => !buffer.loading || buffer.dirty || Boolean(buffer.version))
-          .map(([path, buffer]) => [path, { ...buffer, loading: false, saving: false }]),
+          .map(([path, buffer]) => [path, { ...buffer, loading: false, saving: false, closing: false }]),
       ),
       guard: null,
       error: null,
@@ -82,12 +91,9 @@ export class EditingStore {
     for (const request of this.requests.values()) request.abort();
     this.requests.clear();
     this.operations.clear();
-    this.closures.clear();
+    this.guard.suspend();
     this.writes.clear();
     this.pendingChanges.clear();
-    this.guardDone?.(false);
-    this.guardDone = null;
-    this.guardTargets = [];
   }
   private publish(update: Partial<EditingSnapshot>) {
     this.snapshot = { ...this.snapshot, ...update };
@@ -169,7 +175,7 @@ export class EditingStore {
     this.publish({ buffers, error: null });
     return true;
   }
-  ensureLoaded = async (path: string, kind: EditableKind = "text") => {
+  ensureLoaded = async (path: string, kind: EditableKind = "text", restoring = false) => {
     this.accessed.set(path, ++this.accessCounter);
     const current = this.buffer(path);
     if (current && (!current.error || current.dirty || current.loading || current.session)) return;
@@ -192,21 +198,21 @@ export class EditingStore {
         },
       },
     });
-    await this.load(path);
+    await this.load(path, restoring);
   };
-  private async load(path: string) {
+  private async load(path: string, restoring = false) {
     const buffer = this.buffer(path);
     if (!buffer) return;
     const request = this.request(path);
     this.patch(path, { loading: true, error: null });
     try {
       if (buffer.kind === "office") {
-        const session = await openOfficeSession(this.client, this.file(path), request.signal);
+        const session = await openOfficeSession(this.client, this.file(path), request.signal, restoring);
         if (!request.valid()) {
           await this.client.discardOffice(session.id);
           return;
         }
-        this.patch(path, { session, version: session.version, loading: false });
+        this.patch(path, { session, version: session.version, loading: false, saveFailed: false });
       } else {
         const snapshot = await this.client.readText(this.file(path), request.signal);
         if (!request.valid()) return;
@@ -264,22 +270,39 @@ export class EditingStore {
   markOfficeDirty = (path: string, dirty: boolean) => {
     const buffer = this.buffer(path);
     // Provider 'false' only means its cache is synchronized, not that our workspace write committed.
-    if (buffer?.kind === "office" && dirty) this.patch(path, { dirty: true, generation: buffer.generation + 1 });
+    if (buffer?.session && dirty) this.patch(path, { dirty: true, generation: buffer.generation + 1 });
   };
   save = (path: string): Promise<boolean> => {
     const existing = this.operations.get(path);
-    if (existing) return existing;
     const buffer = this.buffer(path);
-    if (!buffer || buffer.conflict || buffer.deleted || buffer.loading || buffer.saving || this.closures.has(path))
+    if (existing) {
+      if (buffer?.kind === "office") queueOfficeSave(this, buffer);
+      return existing.saved;
+    }
+    if (
+      !buffer ||
+      buffer.conflict ||
+      buffer.deleted ||
+      buffer.loading ||
+      buffer.saving ||
+      buffer.closing ||
+      buffer.pendingRefresh !== undefined
+    )
       return Promise.resolve(false);
     if (!buffer.dirty) return Promise.resolve(true);
+    if (isExpiredOfficeBuffer(buffer)) return Promise.resolve(false);
     const operation = buffer.kind === "office" ? saveOfficeBuffer(this, path) : this.saveText(path);
-    this.operations.set(path, operation);
-    void operation.finally(() => {
-      if (this.operations.get(path) === operation) this.operations.delete(path);
-    });
-    return operation;
+    return this.trackSave(path, operation);
   };
+  private trackSave(path: string, result: Promise<SaveResult>) {
+    const saved = result.then((outcome) => outcome === true);
+    this.operations.set(path, { result, saved });
+    if (this.buffer(path)?.kind === "office") this.guard.trackWrite(path, result);
+    void result.finally(() => {
+      if (this.operations.get(path)?.result === result) this.operations.delete(path);
+    });
+    return saved;
+  }
   /** A canceled attempt must not keep failed discard recovery attached to an obsolete save promise. */
   releaseCancelledOfficeSave(path: string) {
     this.operations.delete(path);
@@ -323,43 +346,25 @@ export class EditingStore {
   }
   reload = async (path: string) => {
     const buffer = this.buffer(path);
-    if (!buffer || buffer.saving || buffer.loading) return;
-    if (buffer.kind === "office" && buffer.session) {
-      const request = this.request(path);
-      this.patch(path, { loading: true, error: null });
-      try {
-        await this.client.discardOffice(buffer.session.id, request.signal);
-        if (!request.valid()) return;
-      } catch (error) {
-        if (request.valid()) this.patch(path, { loading: false, error: editingError(error) });
-        return;
-      }
-      this.patch(path, { session: undefined, dirty: false });
-    }
+    if (!buffer || buffer.saving || buffer.loading || buffer.closing) return;
+    if (buffer.session && !(await discardOfficeForReload(this, path, buffer.session.id))) return;
     await this.load(path);
   };
   overwrite = async (path: string): Promise<boolean> => {
     const buffer = this.buffer(path);
-    if (!buffer || buffer.saving) return false;
+    if (
+      !buffer ||
+      buffer.saving ||
+      buffer.loading ||
+      buffer.closing ||
+      buffer.pendingRefresh !== undefined ||
+      isExpiredOfficeBuffer(buffer)
+    )
+      return false;
+    if (buffer.kind === "office") return this.trackSave(path, overwriteOfficeBuffer(this, path));
     const request = this.request(path);
     this.patch(path, { saving: true, error: null });
     try {
-      if (buffer.kind === "office" && buffer.session) {
-        const status = await this.client.overwriteOffice(buffer.session.id, request.signal);
-        if (!request.valid()) return false;
-        if (status.state !== "editing" || status.lastSavedAt === null)
-          throw new EditingError(status.error?.code ?? "unavailable", status.error?.message ?? "saveFailed");
-        this.patch(path, {
-          session: { ...buffer.session, ...status },
-          version: status.version,
-          saving: false,
-          conflict: status.conflict,
-          dirty: acknowledgeOfficeOverwrite(this, path),
-          savedAt: status.lastSavedAt ?? undefined,
-        });
-        this.onSaved?.({ path, version: status.version });
-        return !status.conflict;
-      }
       const fresh = await this.client.readText(this.file(path), request.signal);
       if (!request.valid()) return false;
       this.writes.delete(path);
@@ -373,94 +378,12 @@ export class EditingStore {
   cancelConflict = (path: string) => {
     this.patch(path, { error: null, conflict: false });
   };
-  refreshOffice = async (path: string) => {
-    if (!this.closures.has(path)) await refreshOfficeBuffer(this, path);
-  };
-  private async guardPathsInternal(paths: readonly string[], action: "keep" | "close" | "refresh"): Promise<boolean> {
-    if (this.guardDone) return Promise.resolve(false);
-    let affected = Object.values(this.snapshot.buffers).filter((buffer) =>
-      paths.some((path) => matches(buffer.path, path)),
-    );
-    if (!affected.some((buffer) => buffer.dirty || buffer.saving)) {
-      for (const buffer of affected.filter((buffer) => buffer.kind === "office")) {
-        const pending = this.closures.get(buffer.path) ?? closeOfficeBuffer(this, buffer.path, action === "refresh");
-        this.closures.set(buffer.path, pending);
-        try {
-          if (!(await pending)) return false;
-        } finally {
-          if (this.closures.get(buffer.path) === pending) this.closures.delete(buffer.path);
-        }
-      }
-      affected = affected
-        .map((buffer) => this.buffer(buffer.path))
-        .filter((buffer): buffer is EditingBuffer => !!buffer);
-      if (!affected.some((buffer) => buffer.dirty || buffer.saving)) {
-        for (const buffer of affected) if (action !== "keep" || buffer.kind === "office") this.remove(buffer.path);
-        return true;
-      }
-    }
-    if (this.guardDone) return false;
-    const guarded = affected.filter((buffer) => buffer.dirty || buffer.saving || buffer.kind === "office");
-    this.guardTargets = guarded.map((buffer) => buffer.path);
-    this.guardAction = action;
-    const dirtyPaths = guarded.filter((buffer) => buffer.dirty || buffer.saving).map((buffer) => buffer.path);
-    this.publish({ guard: { paths: dirtyPaths, error: null, busy: false } });
-    return new Promise((resolve) => {
-      this.guardDone = resolve;
-    });
-  }
-  requestClose = (path: string) => this.guardPathsInternal([path], "close");
-  /** Refresh revokes the old Office cache after the user's save/discard decision. */
-  requestReload = (path: string) => this.guardPathsInternal([path], "refresh");
-  beforeLeave = () => this.guardPathsInternal(Object.keys(this.snapshot.buffers), "close");
-  guardPaths = (paths: readonly string[]) => this.guardPathsInternal(paths, "keep");
-  resolveGuard = async (choice: "save" | "discard" | "cancel") => {
-    const guard = this.snapshot.guard;
-    if (!guard || guard.busy) return;
-    const finish = (allowed: boolean) => {
-      const done = this.guardDone;
-      this.guardDone = null;
-      this.publish({ guard: null });
-      done?.(allowed);
-    };
-    if (choice === "cancel") {
-      finish(false);
-      return;
-    }
-    const epoch = this.epoch;
-    const valid = () => this.active && this.epoch === epoch;
-    this.publish({ guard: { ...guard, busy: true, error: null } });
-    try {
-      for (const path of this.guardTargets) {
-        const buffer = this.buffer(path);
-        if (!buffer) continue;
-        if (choice === "save") {
-          const saved = await this.save(path);
-          if (!valid()) return;
-          if (!saved) throw this.buffer(path)?.error ?? new EditingError("conflict", "unsavedChanges");
-        }
-        if (choice === "save" && this.buffer(path)?.dirty) throw new EditingError("busy", "unsavedChanges");
-        if (buffer.kind === "office" && buffer.session) {
-          const generation = this.buffer(path)?.generation;
-          const finished = await finishOfficeGuard(this, path, choice === "discard" || this.guardAction === "refresh");
-          if (!valid()) return;
-          if (!finished) return finish(false);
-          if (choice === "save" && (this.buffer(path)?.dirty || this.buffer(path)?.generation !== generation))
-            throw new EditingError("busy", "unsavedChanges");
-        }
-        if (this.guardAction !== "keep" || buffer.kind === "office") this.remove(path);
-        else if (choice === "discard") {
-          await this.reload(path);
-          if (!valid()) return;
-          if (this.buffer(path)?.dirty)
-            throw this.buffer(path)?.error ?? new EditingError("unavailable", "unsavedChanges");
-        }
-      }
-      finish(true);
-    } catch (error) {
-      if (valid()) this.publish({ guard: { ...guard, busy: false, error: editingError(error) } });
-    }
-  };
+  refreshOffice = (path: string) => refreshOfficeBuffer(this, path);
+  requestClose = (path: string) => this.guard.run([path], "close");
+  requestReload = (path: string) => this.guard.run([path], "refresh");
+  beforeLeave = () => this.guard.run(null, "close");
+  guardPaths = (paths: readonly string[]) => this.guard.run(paths, "keep");
+  resolveGuard = (choice: "save" | "discard" | "cancel") => this.guard.resolve(choice);
   notifyFileChange = (change: EditingFileChange) => {
     for (const buffer of Object.values(this.snapshot.buffers)) {
       if (
@@ -480,7 +403,7 @@ export class EditingStore {
         const path = `${moved.newPath}${buffer.path.slice(moved.oldPath.length)}`;
         const buffers = { ...this.snapshot.buffers };
         delete buffers[buffer.path];
-        buffers[path] = { ...buffer, path, loading: false, saving: false };
+        buffers[path] = { ...buffer, path, loading: false, saving: false, closing: false };
         this.writes.delete(buffer.path);
         this.publish({ buffers });
       } else if (change.deleted.some((path) => matches(buffer.path, path))) {
@@ -489,6 +412,7 @@ export class EditingStore {
           this.patch(buffer.path, {
             deleted: true,
             saving: false,
+            closing: false,
             error: new EditingError("not-found", "fileDeleted"),
           });
         else this.remove(buffer.path);

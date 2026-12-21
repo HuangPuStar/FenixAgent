@@ -30,10 +30,13 @@ const errorCodes: Record<string, EditingErrorCode> = {
   unavailable: "unavailable",
 };
 
-async function call<T>(url: string, options?: RequestOptions): Promise<T> {
+async function call<T>(url: string, options?: RequestOptions, refreshAction = false): Promise<T> {
   try {
     return await unwrap(request<T>(url, options));
   } catch (error) {
+    // The router returns NOT_FOUND on older servers. Only the domain's not-found confirms a missing session.
+    if (refreshAction && error instanceof ApiError && error.code === "NOT_FOUND")
+      throw new EditingError("unavailable", "officeRefreshUnavailable");
     if (error instanceof ApiError)
       throw new EditingError(errorCodes[error.code] ?? "unavailable", error.message, error.data);
     throw error;
@@ -84,15 +87,40 @@ export const machineEditingClient: EditingClient = {
       signal,
       timeout: WRITE_TIMEOUT_MS,
     }),
-  saveOffice: (id, opId, signal) =>
-    call(`${sessionUrl(id)}/save`, { method: "POST", body: {}, opId, signal, timeout: WRITE_TIMEOUT_MS }),
+  saveOffice: (id, opId, signal, confirmSaveId) =>
+    call(`${sessionUrl(id)}/save`, {
+      method: "POST",
+      body: { confirmSaveId },
+      opId,
+      signal,
+      timeout: WRITE_TIMEOUT_MS,
+    }),
   getSession: (id, signal) => call(sessionUrl(id), { signal }),
   overwriteOffice: (id, signal) =>
     call(`${sessionUrl(id)}/overwrite`, { method: "POST", body: {}, signal, timeout: WRITE_TIMEOUT_MS }),
   async closeOffice(id, signal) {
     await call(`${sessionUrl(id)}/close`, { method: "POST", body: {}, signal, timeout: WRITE_TIMEOUT_MS });
   },
-  async discardOffice(id, signal) {
+  cancelOfficeRefresh: (id, sequence, signal) =>
+    call(
+      `${sessionUrl(id)}/cancel-refresh`,
+      { method: "POST", body: { sequence }, signal, timeout: WRITE_TIMEOUT_MS },
+      true,
+    ),
+  async discardOffice(id, signal, refreshSequence) {
+    if (refreshSequence !== undefined) {
+      await call(
+        `${sessionUrl(id)}/refresh`,
+        {
+          method: "POST",
+          body: { sequence: refreshSequence },
+          signal,
+          timeout: WRITE_TIMEOUT_MS,
+        },
+        true,
+      );
+      return;
+    }
     await call(sessionUrl(id), { method: "DELETE", signal, timeout: WRITE_TIMEOUT_MS });
   },
 };

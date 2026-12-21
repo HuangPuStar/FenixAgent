@@ -33,6 +33,7 @@ function fixture() {
     overwriteOffice: unavailable,
     closeOffice: unavailable,
     discardOffice: unavailable,
+    cancelOfficeRefresh: unavailable,
   };
   const store = new EditingStore(client);
   store.connect("environment-a");

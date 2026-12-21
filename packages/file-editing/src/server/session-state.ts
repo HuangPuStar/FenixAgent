@@ -39,6 +39,8 @@ export interface EditingSessionRecord {
   expiresAt: number;
   hardExpiresAt: number;
   closingUntil?: number;
+  /** A retried or delayed refresh at or below this sequence cannot revoke the retained editor. */
+  cancelledRefreshThrough?: number;
   /** Provider reconnection deadline; status polling must not extend it. */
   disconnectedUntil?: number;
   revoked: boolean;
@@ -122,6 +124,9 @@ export function sessionStatus(record: EditingSessionRecord): OfficeSessionStatus
     version: record.version,
     expiresAt: record.expiresAt,
     ...(record.saveId ? { saveId: record.saveId } : {}),
+    ...(record.commitOwner && record.commitAttempt && record.pending?.id === record.commitAttempt.id
+      ? { unconfirmedSaveOpId: record.commitAttempt.opId }
+      : {}),
     ...(record.error ? { error: { ...record.error } } : {}),
   };
 }

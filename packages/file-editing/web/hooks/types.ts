@@ -17,7 +17,13 @@ export interface EditingBuffer {
   readonly version: string;
   readonly dirty: boolean;
   readonly loading: boolean;
+  /** Block input while the host ends the current session. */
+  readonly closing?: boolean;
+  /** Keep input frozen until the server confirms a failed revocation left this session writable. */
+  readonly pendingRefresh?: number;
   readonly saving: boolean;
+  /** A failed workspace write must be retried independently of ordinary session polling. */
+  readonly saveFailed?: boolean;
   readonly conflict: boolean;
   readonly deleted: boolean;
   readonly error: EditingError | null;

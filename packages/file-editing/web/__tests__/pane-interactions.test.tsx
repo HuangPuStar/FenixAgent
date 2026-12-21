@@ -129,6 +129,7 @@ beforeEach(async () => {
     overwriteOffice: unavailable,
     closeOffice: unavailable,
     discardOffice: unavailable,
+    cancelOfficeRefresh: unavailable,
   };
 });
 afterEach(async () => {
@@ -167,13 +168,15 @@ function officeSession(id: string): OfficeSession {
   };
 }
 
-function mockOfficeBrowser() {
+function mockOfficeBrowser(onDestroy?: () => void) {
   const previousAppend = document.head.appendChild;
   const browser = window as unknown as { DocsAPI?: unknown };
   const previousApi = browser.DocsAPI;
   browser.DocsAPI = {
     DocEditor: class {
-      destroyEditor() {}
+      destroyEditor() {
+        onDestroy?.();
+      }
     },
   };
   document.head.appendChild = <T extends Node>(node: T): T => {
@@ -287,25 +290,22 @@ test("editor toolbar Refresh waits for an in-flight save before reloading", asyn
 });
 
 // Office 刷新先结束旧会话，失败保留编辑器，重试成功后才获取新版本。
-test("editor toolbar Refresh retains Office on close failure and reopens it on retry", async () => {
-  const restore = mockOfficeBrowser();
+test("editor toolbar Refresh retains Office on revocation failure and reopens it on retry", async () => {
   const events: string[] = [];
+  const restore = mockOfficeBrowser(() => events.push("destroy"));
   let opened = 0;
   let occupied = false;
-  let failClose = true;
+  let failRevoke = true;
   client.openOffice = async () => {
     if (occupied) throw new EditingError("busy", "File already has an editing session");
     occupied = true;
-    const id = `office-refresh-${++opened}`;
+    const id = `refresh-${++opened}`;
     events.push(`open:${id}`);
     return officeSession(id);
   };
-  client.closeOffice = async (id) => {
-    if (failClose) throw new EditingError("unavailable", "Close unavailable");
-    events.push(`close:${id}`);
-  };
+  client.cancelOfficeRefresh = async (id) => officeSession(id);
   client.discardOffice = async (id) => {
-    if (failClose) throw new EditingError("unavailable", "Close unavailable");
+    if (failRevoke) throw new EditingError("unavailable", "Revoke unavailable");
     occupied = false;
     events.push(`discard:${id}`);
   };
@@ -314,13 +314,14 @@ test("editor toolbar Refresh retains Office on close failure and reopens it on r
     await settle();
     await act(async () => button("Refresh").click());
     await settle();
-    expect(controller.buffers["active.docx"]?.session?.id).toBe("office-refresh-1");
-    expect(host.textContent).toContain("Close unavailable");
-    failClose = false;
+    expect(controller.buffers["active.docx"]?.session?.id).toBe("refresh-1");
+    expect(host.textContent).toContain("Revoke unavailable");
+    expect(events).toEqual(["open:refresh-1"]);
+    failRevoke = false;
     await act(async () => button("Refresh").click());
     await settle();
-    expect(controller.buffers["active.docx"]?.session?.id).toBe("office-refresh-2");
-    expect(events).toEqual(["open:office-refresh-1", "discard:office-refresh-1", "open:office-refresh-2"]);
+    expect(controller.buffers["active.docx"]?.session?.id).toBe("refresh-2");
+    expect(events).toEqual(["open:refresh-1", "discard:refresh-1", "destroy", "open:refresh-2"]);
   } finally {
     restore();
   }

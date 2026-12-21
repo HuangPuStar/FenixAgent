@@ -91,7 +91,8 @@ export function OfficeEditor({
                 callbacks.current.onError(t("officeError"));
               }
             },
-            onRequestSave: () => {
+            // ONLYOFFICE 10 emits this only for explicit saves. Never upload the browser-supplied bytes.
+            onSaveDocument: () => {
               if (!disposed) callbacks.current.onSave();
             },
           },
