@@ -169,7 +169,10 @@ export class AcpDispatcher {
           await this.handleNewSession(id, (params ?? {}) as Record<string, unknown>);
           break;
         case ACP_METHOD.SESSION_PROMPT:
-          await this.handlePrompt(id, params as { content: ContentBlock[]; sessionId?: string });
+          await this.handlePrompt(
+            id,
+            params as { content?: ContentBlock[]; prompt?: ContentBlock[]; sessionId?: string },
+          );
           break;
         case ACP_METHOD.SESSION_CANCEL:
           await this.cancellations.cancel(id, params as { sessionId?: string } | undefined);
@@ -261,11 +264,21 @@ export class AcpDispatcher {
    * 多会话共享同一 relay 时连接级 state.sessionId 是单值，可能已被其他会话的
    * 最后一次操作改写，prompt 不带 sessionId 会落到错误会话且不报错——前端表现为
    * 当前 turn 永久 loading。旧客户端不携带时 fallback 当前会话（向后兼容）。
+   *
+   * prompt 正文兼容两种字段：历史私有契约 `content` 与 ACP 标准 `prompt`
+   * （ContentBlock[]，见 ACP schema session/prompt）。标准 ACP 客户端只发
+   * `prompt`，此前会直接 -32602 "missing message"，客户端若不处理错误帧就
+   * 表现为"发送后永久无回复"（#218）。两者同时携带时优先标准 `prompt`。
    */
   private async handlePrompt(
     id: number | string,
-    params: { content: ContentBlock[]; sessionId?: string },
+    params: { content?: ContentBlock[]; prompt?: ContentBlock[]; sessionId?: string },
   ): Promise<void> {
+    const blocks = params.prompt ?? params.content;
+    if (blocks === undefined) {
+      this.send(createErrorResponse(id, -32602, "missing message"));
+      return;
+    }
     const sessionId = params.sessionId ?? this.state.sessionId;
     if (!this.state.connection || !sessionId) {
       this.send(createErrorResponse(id, -32000, "No active session"));
@@ -275,7 +288,7 @@ export class AcpDispatcher {
     try {
       const result = await this.state.connection.prompt({
         sessionId,
-        prompt: params.content as acp.ContentBlock[],
+        prompt: blocks as acp.ContentBlock[],
       });
       this.send(createSuccessResponse(id, result));
     } catch (error) {
