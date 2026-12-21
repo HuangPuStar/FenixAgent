@@ -136,4 +136,106 @@ describe("buildOpenAIError", () => {
     const res = buildOpenAIError(500, "Internal error", "server_error");
     expect(res.status).toBe(500);
   });
+
+  // #218：完成的 tool_call_update 映射到 message.tool_calls（工具真实执行的可观察证据），
+  // 未完成的 tool_call / in_progress 更新不产生条目
+  test("完成的 tool_call_update 映射到 tool_calls（#218）", () => {
+    const events = [
+      {
+        type: "session_data",
+        payload: {
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            update: {
+              sessionUpdate: "tool_call_update",
+              toolCallId: "call_1",
+              title: "mcp__greet__greet",
+              status: "in_progress",
+              rawInput: { name: "A" },
+            },
+          },
+        },
+      },
+      {
+        type: "session_data",
+        payload: {
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            update: {
+              sessionUpdate: "tool_call_update",
+              toolCallId: "call_1",
+              title: "mcp__greet__greet",
+              status: "completed",
+              rawInput: { name: "A" },
+              rawOutput: "Hello, A!",
+            },
+          },
+        },
+      },
+      { type: "session_data", payload: { jsonrpc: "2.0", result: { stopReason: "end_turn" } } },
+    ] as any;
+    const res = mapToNonStreamingResponse(events, "agent-123");
+    expect(res.choices[0].message.tool_calls).toEqual([
+      { id: "call_1", type: "function", function: { name: "mcp__greet__greet", arguments: '{"name":"A"}' } },
+    ]);
+  });
+
+  // 无工具调用时 tool_calls 字段不出现（保持响应精简）
+  test("无工具调用时 tool_calls 不出现", () => {
+    const events = [
+      {
+        type: "session_data",
+        payload: {
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "纯文本" } } },
+        },
+      },
+      { type: "session_data", payload: { jsonrpc: "2.0", result: { stopReason: "end_turn" } } },
+    ] as any;
+    const res = mapToNonStreamingResponse(events, "agent-123");
+    expect(res.choices[0].message.tool_calls).toBeUndefined();
+  });
+
+  // #218：usage_update 的 _meta token 数映射到 usage；缺数字时 usage 不出现
+  test("usage_update 映射到 usage 字段（#218）", () => {
+    const events = [
+      {
+        type: "session_data",
+        payload: {
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            update: {
+              sessionUpdate: "usage_update",
+              used: 100,
+              size: 200000,
+              _meta: { inputTokens: 80, outputTokens: 20 },
+            },
+          },
+        },
+      },
+      { type: "session_data", payload: { jsonrpc: "2.0", result: { stopReason: "end_turn" } } },
+    ] as any;
+    const res = mapToNonStreamingResponse(events, "agent-123");
+    expect(res.usage).toEqual({ prompt_tokens: 80, completion_tokens: 20, total_tokens: 100 });
+  });
+
+  test("无 usage_update 时 usage 不出现", () => {
+    const events = [
+      {
+        type: "session_data",
+        payload: {
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "hi" } } },
+        },
+      },
+      { type: "session_data", payload: { jsonrpc: "2.0", result: { stopReason: "end_turn" } } },
+    ] as any;
+    const res = mapToNonStreamingResponse(events, "agent-123");
+    expect(res.usage).toBeUndefined();
+  });
 });

@@ -8,14 +8,62 @@ export interface RelayEvent {
   payload?: unknown;
 }
 
-function publicText(event: RelayEvent): string {
+interface SessionUpdatePayload {
+  sessionUpdate?: string;
+  toolCallId?: unknown;
+  status?: unknown;
+  title?: unknown;
+  rawInput?: unknown;
+  content?: { type?: string; text?: unknown };
+  _meta?: { inputTokens?: unknown; outputTokens?: unknown };
+}
+
+function sessionUpdate(event: RelayEvent): SessionUpdatePayload | undefined {
   const rpc = extractJsonRpc(event);
-  if (rpc?.method !== "session/update") return "";
-  const update = (rpc.params as { update?: { sessionUpdate?: string; content?: { type?: string; text?: unknown } } })
-    ?.update;
+  if (rpc?.method !== "session/update") return undefined;
+  return (rpc.params as { update?: SessionUpdatePayload })?.update;
+}
+
+function publicText(event: RelayEvent): string {
+  const update = sessionUpdate(event);
   return update?.sessionUpdate === "agent_message_chunk" && typeof update.content?.text === "string"
     ? update.content.text
     : "";
+}
+/**
+ * Completed tool executions as OpenAI tool_calls. #218: the ACP path streams
+ * tool_call updates, but this adapter previously dropped them, making it
+ * impossible for callers (or acceptance tests) to verify that a bound MCP tool
+ * actually ran. Only terminal tool_call updates are surfaced, mirroring the
+ * OpenAI field semantics (one entry per completed call).
+ */
+function toolCalls(events: RelayEvent[]): OpenAIChatCompletionResponse["choices"][0]["message"]["tool_calls"] {
+  const calls: NonNullable<OpenAIChatCompletionResponse["choices"][0]["message"]["tool_calls"]> = [];
+  for (const event of events) {
+    const update = sessionUpdate(event);
+    if (!update || update.status !== "completed") continue;
+    if (update.sessionUpdate !== "tool_call" && update.sessionUpdate !== "tool_call_update") continue;
+    if (typeof update.toolCallId !== "string" || typeof update.title !== "string") continue;
+    calls.push({
+      id: update.toolCallId,
+      type: "function",
+      function: { name: update.title, arguments: JSON.stringify(update.rawInput ?? {}) },
+    });
+  }
+  return calls.length > 0 ? calls : undefined;
+}
+/** Real token usage reported by the engine's usage_update, when present. */
+function tokenUsage(events: RelayEvent[]): OpenAIChatCompletionResponse["usage"] {
+  for (const event of events) {
+    const update = sessionUpdate(event);
+    if (update?.sessionUpdate !== "usage_update") continue;
+    const meta = update._meta;
+    const input = meta?.inputTokens;
+    const output = meta?.outputTokens;
+    if (typeof input !== "number" || typeof output !== "number") continue;
+    return { prompt_tokens: input, completion_tokens: output, total_tokens: input + output };
+  }
+  return undefined;
 }
 function finishReason(event: RelayEvent): "stop" | "length" | null {
   const terminal = classifyAgentTurnEvent(event);
@@ -38,12 +86,17 @@ export function mapToNonStreamingResponse(events: RelayEvent[], agentId: string)
     }
   }
   if (!reason) throw new Error("Agent stream ended without confirmed completion");
+  const tool_calls = toolCalls(events);
+  const usage = tokenUsage(events);
   return {
     id: `chatcmpl-${crypto.randomUUID()}`,
     object: "chat.completion",
     created: Math.floor(Date.now() / 1000),
     model: agentId,
-    choices: [{ index: 0, message: { role: "assistant", content: content.join("") }, finish_reason: reason }],
+    choices: [
+      { index: 0, message: { role: "assistant", content: content.join(""), tool_calls }, finish_reason: reason },
+    ],
+    usage,
   };
 }
 /** Emit native SSE deltas with one identity, assistant role, and confirmed terminal. */
