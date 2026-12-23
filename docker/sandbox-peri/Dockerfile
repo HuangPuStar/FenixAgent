@@ -50,30 +50,14 @@ RUN echo "hindsight plugin refresh: ${CACHE_BUST}" \
     && peri plugin marketplace add KonghaYao/hindsight-plugin \
     && peri plugin install hindsight-memory
 
-# The marketplace installs manifests. Bundle the CLI so hooks can start without reaching npm.
-RUN set -eu; \
-    plugin_dir="$(jq -er '.plugins[] | select(.id == "hindsight-memory@hindsight-plugin") | .install_path' /root/.claude/plugins/installed_plugins.json)"; \
-    hooks="$plugin_dir/hooks/hooks.json"; \
-    mcp="$plugin_dir/.mcp.json"; \
-    version="$(jq -er '.hooks.UserPromptSubmit[].hooks[].command | capture("^npx -y -p npm:@peri-code/hindsight@(?<version>[0-9]+[.][0-9]+[.][0-9]+) hindsight hook recall$").version' "$hooks")"; \
-    package="npm:@peri-code/hindsight@$version"; \
-    cli=/usr/local/bin/hindsight; \
-    npm install --global --prefix /usr/local "@peri-code/hindsight@$version"; \
-    test "$("$cli" --version)" = "@peri-code/hindsight $version"; \
-    jq -e --arg prefix "npx -y -p $package hindsight " --arg cli "$cli" ' \
-        .hooks |= with_entries(.value |= map(.hooks |= map( \
-            if .type == "command" then \
-                if (.command | startswith($prefix)) then \
-                    .command |= ($cli + " " + ltrimstr($prefix)) \
-                else error("unexpected Hindsight hook command") end \
-            else . end)))' "$hooks" > "$hooks.tmp"; \
-    jq -e --arg package "$package" --arg cli "$cli" ' \
-        .mcpServers.hindsight |= ( \
-            if .command == "npx" and .args == ["-y", "-p", $package, "hindsight", "mcp"] then \
-                .command = $cli | .args = ["mcp"] \
-            else error("unexpected Hindsight MCP command") end)' "$mcp" > "$mcp.tmp"; \
-    mv "$hooks.tmp" "$hooks"; \
-    mv "$mcp.tmp" "$mcp"
+# CLI 与插件当前声明的版本一致，运行时直接执行本地命令，避免内网访问 npm。
+RUN npm i -g @peri-code/hindsight@0.10.0
+COPY docker/sandbox-peri/hindsight-local.jq /tmp/hindsight-local.jq
+RUN find /root/.claude/plugins -path '*hindsight*' -type f \
+       \( -name hooks.json -o -name .mcp.json \) \
+       -exec sh -ec 'for file do jq -f /tmp/hindsight-local.jq "$file" > "$file.tmp"; mv "$file.tmp" "$file"; done' sh {} + \
+    && hindsight --version \
+    && rm /tmp/hindsight-local.jq
 
 # peri ultracode 依赖 workflow 库
 RUN npm i -g @peri-code/workflow
