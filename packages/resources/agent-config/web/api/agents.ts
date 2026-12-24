@@ -85,7 +85,7 @@ export const agentApi = {
 
   /** 按一句话描述智能生成 Agent 配置（名称、系统提示词、推荐 Skill） */
   generate: (prompt: string) =>
-    request<AgentGenerationResult>("/web/agent-generation", { method: "POST", body: { prompt } }),
+    request<AgentGenerationResult>("/web/agent-generation", { method: "POST", body: { prompt }, timeout: 40_000 }),
 
   /** 获取 Agent 列表，包含默认 Agent 信息和关联资源标签 */
   list: (options?: OrgRequestOptions) => request<AgentListResult>("/web/config/agents", { ...options, method: "GET" }),

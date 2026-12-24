@@ -162,10 +162,8 @@ services:
             # env_file 同时服务 Compose 插值；显式抹除管理员凭据，主进程只持有受限应用身份。
             OSS_ROOT_ACCESS_KEY: ""
             OSS_ROOT_SECRET_KEY: ""
-            # 使用模版创建 Agent 功能需要如下环境变量
-            # OPENAI_API_KEY:
-            # OPENAI_BASE_URL: https://api.deepseek.com/v1/
-            # OPENAI_MODEL: deepseek-v4-flash
+            # 智能生成请在「系统管理 → 系统配置」配置。旧 OPENAI_* 变量已弃用，将在未来版本移除。
+            # 通过 env_file 提供 RCS_SYSTEM_CONFIG_ENCRYPTION_KEY，所有实例使用相同的 32 字节密钥。
             # 服务公开基址：影响生成的回链与 skill 下载链接。
             RCS_BASE_URL: ${RCS_BASE_URL:-}
             # 生产默认标记 production；staging 等环境通过 .env 显式覆盖 deployment.environment.name。

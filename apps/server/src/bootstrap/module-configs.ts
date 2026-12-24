@@ -166,17 +166,17 @@ export function buildModuleConfigs(env: ServerEnv, config: AppConfig): Readonly<
       imTokenSecret: readDeclaredEnv<string | undefined>(env, "IM_TOKEN_SECRET"),
       imEventTextTtlHours: readDeclaredEnv<number>(env, "IM_EVENT_TEXT_TTL_HOURS"),
     },
-    // AgentConfig 模块配置：侧边栏隐藏项、站点应用代理凭据与 Agent 智能生成用的模型名。
-    // 生成模型只在 OpenAI Key 存在时下发，等价于迁移前 `OPENAI_API_KEY && OPENAI_MODEL` 的判定
-    // （API Key 由 OpenAI SDK 自行从环境读取，包侧只认模型名是否下发）。`OPENAI_API_KEY` 的声明本身
-    // 修好了这条门控：宿主 schema 从未声明过它，迁入声明前该表达式恒为 falsy，生成功能实际不可用。
+    // 整组旧配置仅在数据库无记录时使用，不能由 SDK 逐项补齐。
     "agent-config": {
       hiddenSidebarTabs: readDeclaredEnv<string>(env, "APP_HIDDEN_SIDEBAR_TABS"),
       agentSitesBaseUrl: readDeclaredEnv<string | undefined>(env, "AGENT_SITES_BASE_URL"),
       agentSitesMasterKey: readDeclaredEnv<string | undefined>(env, "AGENT_SITES_MASTER_KEY"),
-      agentGenerationModel: readDeclaredEnv<string | undefined>(env, "OPENAI_API_KEY")
-        ? readDeclaredEnv<string | undefined>(env, "OPENAI_MODEL")
-        : undefined,
+      systemConfigEncryptionKey: readDeclaredEnv<string | undefined>(env, "RCS_SYSTEM_CONFIG_ENCRYPTION_KEY"),
+      legacyGeneration: {
+        apiKey: readDeclaredEnv<string | undefined>(env, "OPENAI_API_KEY"),
+        model: readDeclaredEnv<string | undefined>(env, "OPENAI_MODEL"),
+        baseUrl: readDeclaredEnv<string | undefined>(env, "OPENAI_BASE_URL"),
+      },
     },
     // 沙盒模块配置：显式列出模块契约需要的字段，而不是把整个宿主 config 传进去——
     // 模块只能读自己的那一份，宿主字段改名必须在这里被 typecheck 拦住。

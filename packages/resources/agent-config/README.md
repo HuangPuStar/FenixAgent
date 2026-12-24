@@ -2,7 +2,7 @@
 
 Agent 配置资源行、关联绑定（Skill / MCP / 知识库 / 记忆）与站点应用（Site App）的 owner。本包是
 `agent_config`、三张关联表（`agent_config_skill` / `agent_config_mcp` / `agent_config_site_app`）与
-`agent_site_app` 五张表的唯一 owner——表定义在 `db/schema.ts`，经出口 `@fenix/agent-config/db` 汇入
+`agent_site_app`、偏好、环境策略和平台配置 `system_config` 的唯一 owner——表定义在 `db/schema.ts`，经出口 `@fenix/agent-config/db` 汇入
 `drizzle.config.ts` 声明的同一条迁移链（任务 1.7 B7）——也是 `/web` 与 `/api` 协议面的实现方，以及
 agent 编辑器 / 站点页面的浏览器实现方。
 
@@ -39,6 +39,7 @@ agent 编辑器 / 站点页面的浏览器实现方。
   - `/web/config/agents`：`createWebConfigAgentsRoutes`（`src/server/routes/web/config/agents.ts`）
   - `/web/agent-sites`：`createWebAgentSitesRoutes`（`src/server/routes/web/agent-sites.ts`）
   - `/web/sidebar-config`：`createWebSidebarConfigRoutes`（`src/server/routes/web/sidebar-config.ts`）
+  - `/api/system/config/agent-generation`：系统密钥守卫保护配置读取、整组保存和试连。表中有记录即停用旧环境变量回退。
   - `/web/agent-generation`：`createWebAgentGenerationRoutes`（`src/server/routes/web/agent-generation.ts`）
   - `/api/v1/agents`：`createApiAgentsRoutes`（`src/server/routes/api/agents.ts`）
   - 站点前端代理 `/web/site/deploy/:appId/*`：`createAgentSitesProxyRoutes` 与兼容层
@@ -62,9 +63,9 @@ agent 编辑器 / 站点页面的浏览器实现方。
   （服务 machine 删除前的悬空引用守卫）。调用方因此拿不到整行去自行解释 `machineId` / `agentNode`；
   机器注册不按引擎名匹配或改写 Agent 配置。
 - **模块配置**：`src/server/config.ts` 经 `getModuleConfig("agent-config")` 读取，并用 zod `strictObject`
-  校验四个字段（`hiddenSidebarTabs`、`agentSitesBaseUrl`、`agentSitesMasterKey`、`agentGenerationModel`）。
+  校验侧边栏、站点、系统配置加密密钥和旧部署智能生成参数。
   包内不读运行环境变量，值由宿主装配阶段注入。
-- **表定义：本包对宿主表定义已零引用（§1.7 B9，2026-09-22）**：五张自有表在 `db/schema.ts`（出口
+- **表定义：本包对宿主表定义已零引用（§1.7 B9，2026-09-22）**：自有表在 `db/schema.ts`（出口
   `@fenix/agent-config/db`）；此前的最后一处宿主导入——`agent-related-resources.ts` 取
   `knowledge_base` 做知识库绑定投影——随该表迁入 `@fenix/resource-knowledge/db` 改为经
   `@fenix/resource-knowledge/server/summaries` 的只读投影入口（本包 `dependsOn` 已含 knowledge，

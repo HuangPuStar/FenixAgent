@@ -90,18 +90,14 @@ import { agentSiteAppResource } from "./src/server/access/agent-site-app-resourc
  *   `platformEnv` 生成，不是部署变量。
  * - `APP_HIDDEN_SIDEBAR_TABS` / `AGENT_SITES_BASE_URL` / `AGENT_SITES_MASTER_KEY` / `OPENAI_MODEL`：消费者
  *   都是本包自身的服务（侧边栏配置 / 站点代理 / 智能生成），全仓无第二个读取者。
- * - `OPENAI_API_KEY` 与 `OPENAI_BASE_URL` 是**补齐**：宿主 `env.ts` 从未声明这两键（只有一行注释说明它们
- *   由 OpenAI SDK 直读），而 `module-configs.ts` 一直以 `env.OPENAI_API_KEY` 作为「是否下发
- *   `agentGenerationModel`」的门控——该键不在任何声明里，门控恒为 falsy，智能生成因此实际不可用。本声明
- *   修好这条读取面（门控只在 Key 存在时下发模型名，Key 本身仍由 OpenAI SDK 从运行环境直读）；
- *   `OPENAI_BASE_URL` 则只为把该端点纳入启动期校验与部署文档面，值同样由 SDK 直读，本包既不投影也不消费它。
+ * - 三个 OPENAI_* 变量只兼容旧部署。系统配置加密密钥独立管理，不能与上游 API Key 混用。
  *
  * 默认值语义照抄宿主形状，不「顺手归一」：`APP_HIDDEN_SIDEBAR_TABS` 与 `RCS_AGENT_SYSTEM_PROMPT` 在宿主有
  * 默认值，故写 `defaultValue`；其余键宿主是 `optional()` 无默认值，**省略 `defaultValue` 字段**（写 `null`
  * 会让 `loadDeclaredEnv` 走 `schema.parse(null)` 而不是 `schema.parse(undefined)`，默认值语义漂移）。
  * `AGENT_SITES_BASE_URL` 保留空串形状，不做 `"" → undefined` 归一：与宿主 `env.ts` 的 `optional()` 逐字等价，
  * 归一会把「宿主显式给了空串」与「宿主没给」在声明面抹平。`secret` 只标真正的密钥材料
- * （`AGENT_SITES_MASTER_KEY` / `HINDSIGHT_API_TOKEN` / `OPENAI_API_KEY` / `LANGFUSE_SECRET_KEY`）；
+ * （`AGENT_SITES_MASTER_KEY` / `HINDSIGHT_API_TOKEN` / `OPENAI_API_KEY` / `RCS_SYSTEM_CONFIG_ENCRYPTION_KEY` / `LANGFUSE_SECRET_KEY`）；
  * `restartRequired` 一律为 true——路线 A 下这些值都在启动期投影进模块配置或 launch-spec `env` 参数，
  * 改动不经热重载生效。
  */
@@ -142,12 +138,23 @@ export const moduleManifest = {
     },
     {
       moduleId: "agent-config",
+      key: "RCS_SYSTEM_CONFIG_ENCRYPTION_KEY",
+      schema: z
+        .string()
+        .refine((value) => !value || Buffer.byteLength(value, "utf8") === 32, "须为 32 字节")
+        .optional(),
+      secret: true,
+      restartRequired: true,
+      description: "系统配置的独立加密密钥，后台保存智能生成配置前须设置，32 字节，所有实例保持一致并单独备份。",
+    },
+    {
+      moduleId: "agent-config",
       key: "OPENAI_MODEL",
       schema: z.string().optional(),
       secret: false,
       restartRequired: true,
       description:
-        "Agent 智能生成使用的模型名（宿主 OPENAI_MODEL）。宿主仅在 API Key 可用时把它投影为模块配置 agentGenerationModel，本包以「模型名是否存在」表达「生成功能是否已启用」（isGenerationConfigured()），因此未配置或 Key 缺失都表现为未启用。",
+        "【已弃用】智能生成模型名仅兼容旧部署，将在未来版本移除，请勿继续使用，请前往「系统管理 → 系统配置 → 智能生成」配置。",
     },
     {
       moduleId: "agent-config",
@@ -156,7 +163,7 @@ export const moduleManifest = {
       secret: true,
       restartRequired: true,
       description:
-        "Agent 智能生成使用的 OpenAI 兼容 API Key（密钥：不得进入日志、响应或错误文案）。宿主 env schema 原先从未声明该键，而 module-configs.ts 一直以它为「是否下发模型名」的门控，本声明补齐该读取面；值同时由 OpenAI SDK 从运行环境直读，本包不投影、不落模块配置。",
+        "【已弃用】智能生成密钥仅兼容旧部署，将在未来版本移除，请勿继续使用，请前往「系统管理 → 系统配置 → 智能生成」配置。",
     },
     {
       moduleId: "agent-config",
@@ -165,7 +172,7 @@ export const moduleManifest = {
       secret: false,
       restartRequired: true,
       description:
-        "OpenAI 兼容端点的基址（宿主 OPENAI_BASE_URL）。声明只为把该端点纳入启动期校验与部署文档面：值仍由 OpenAI SDK 从运行环境直读，本包既不投影进模块配置也不消费它。",
+        "【已弃用】智能生成基址仅兼容旧部署，将在未来版本移除，请勿继续使用，请前往「系统管理 → 系统配置 → 智能生成」配置。",
     },
     {
       moduleId: "agent-config",

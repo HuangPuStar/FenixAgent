@@ -6,6 +6,7 @@ import type { AgentAssociations } from "../services/agent-associations";
 import { type AgentBindingRequest, isSkillIdentifier, resolveSkillIdentifiers } from "../services/agent-bindings";
 import { type AgentGenerationResult, generateAgentConfig, type VisibleSkill } from "../services/agent-generation";
 import type { AuthorizedAgentConfig } from "./agent-config-facade";
+import { systemGenerationFacade } from "./system-generation-facade";
 
 /**
  * Agent 编写面（智能生成 + 关联绑定）的 Facade。
@@ -29,7 +30,7 @@ export interface AgentAuthoringFacadeApi {
   /** 当前主体可见的 Skill 投影（含其他组织公开的只读 Skill）。 */
   listVisibleSkills(actor: ActorContext): Promise<VisibleSkill[]>;
   /** 智能生成：候选 Skill 已按主体可见范围收敛，生成结果可以直接绑定。 */
-  generate(actor: ActorContext, prompt: string): Promise<AgentGenerationResult>;
+  generate(actor: ActorContext, prompt: string, signal?: AbortSignal): Promise<AgentGenerationResult>;
   /** 把 Skill 名称解析为 ID；名称只在当前主体可见的 Skill 里解析。 */
   resolveSkillIds(actor: ActorContext, identifiers: readonly string[]): Promise<string[]>;
   /**
@@ -71,8 +72,9 @@ export class AgentAuthoringFacade implements AgentAuthoringFacadeApi {
     return items.map((item) => ({ id: item.id, name: item.name, description: item.description }));
   }
 
-  async generate(actor: ActorContext, prompt: string): Promise<AgentGenerationResult> {
-    return generateAgentConfig({ prompt, skills: await this.listVisibleSkills(actor) });
+  async generate(actor: ActorContext, prompt: string, signal?: AbortSignal): Promise<AgentGenerationResult> {
+    const credentials = await systemGenerationFacade.resolve();
+    return generateAgentConfig({ signal, credentials, prompt, skills: await this.listVisibleSkills(actor) });
   }
 
   async resolveSkillIds(actor: ActorContext, identifiers: readonly string[]): Promise<string[]> {

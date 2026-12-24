@@ -1,3 +1,4 @@
+import { AGENTS_NS } from "@fenix/agent-config/web/i18n";
 import { agentConcurrencyAdminNavigation } from "@fenix/agent-runtime/web/contribution";
 import { MODELS_NS } from "@fenix/model-management/web/i18n";
 import { CHANNELS_NS } from "@fenix/resource-channel/web/i18n";
@@ -16,6 +17,7 @@ import {
   MessageSquare,
   Network,
   Package,
+  Settings,
   Ticket,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -37,6 +39,7 @@ const NAV_ITEMS: {
   to:
     | "/admin"
     | "/admin/logs"
+    | "/admin/system-config"
     | "/admin/people"
     | "/admin/channels"
     | "/admin/agent-concurrency"
@@ -50,6 +53,7 @@ const NAV_ITEMS: {
   moduleId?: string;
 }[] = [
   { to: "/admin", labelKey: "title", icon: Activity },
+  { to: "/admin/system-config", labelKey: "systemConfig.title", ns: AGENTS_NS, icon: Settings },
   agentConcurrencyAdminNavigation,
   { to: "/admin/sandbox", labelKey: "nav", ns: SANDBOX_NS, icon: Box },
   // 消息通道的跨组织面：控制台的 `/agent/channels` 按当前组织过滤，这里给系统 key 面看全部通道与会话实例。

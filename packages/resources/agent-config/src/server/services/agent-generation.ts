@@ -1,5 +1,8 @@
 import OpenAI from "openai";
-import { getAgentConfigConfig } from "../config";
+import { z } from "zod/v4";
+import { DEFAULT_GENERATION_URL } from "../../generation-endpoint";
+import type { GenerationCredentials } from "./generation-config";
+import { GenerationError } from "./generation-error";
 
 /**
  * Agent 智能生成的领域服务。
@@ -34,21 +37,73 @@ export interface AgentGenerationResult {
   skills: SkillItem[];
 }
 
-/**
- * 检查生成功能是否已配置。
- *
- * 判定依据是宿主下发的模型名（`agentGenerationModel`），不再读运行环境变量：API Key 由 OpenAI SDK
- * 从环境自行读取，宿主只在 Key 可用时下发模型名，包侧因此不需要（也无法）复刻「Key 是否存在」的判定。
- */
-export function isGenerationConfigured(): boolean {
-  return getAgentConfigConfig().agentGenerationModel !== undefined;
+const generatedAgent = z.object({
+  name: z.string().trim().min(1),
+  systemPrompt: z.string().trim().min(1),
+  skills: z.array(z.string()).default([]),
+});
+
+async function completeJson(
+  credentials: GenerationCredentials,
+  messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[],
+  signal?: AbortSignal,
+) {
+  const { apiKey, baseUrl, model } = credentials;
+  // SDK 的超时仅覆盖响应头，外层信号还要限制正文读取。
+  const deadline = AbortSignal.timeout(30_000);
+  const requestSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  const client = new OpenAI({
+    apiKey,
+    baseURL: baseUrl === "" ? DEFAULT_GENERATION_URL : baseUrl,
+    timeout: 30_000,
+    maxRetries: 0,
+    organization: null,
+    project: null,
+    adminAPIKey: null,
+    logLevel: "off",
+    // SDK 默认合并 OPENAI_CUSTOM_HEADERS，不能让旧服务的凭据跟随管理端切换。
+    fetch: (url, options) =>
+      fetch(url, {
+        ...options,
+        redirect: "error",
+        headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json", Accept: "application/json" },
+      }),
+  });
+  let content: string | null | undefined;
+  try {
+    const response = await client.chat.completions.create(
+      { model, messages, response_format: { type: "json_object" } },
+      { signal: requestSignal },
+    );
+    content = response?.choices?.[0]?.message?.content;
+  } catch (cause) {
+    if (deadline.aborted || cause instanceof OpenAI.APIConnectionTimeoutError)
+      throw new GenerationError("TIMEOUT", cause);
+    if (cause instanceof SyntaxError) throw new GenerationError("PARSE_ERROR", cause);
+    if (cause instanceof OpenAI.APIConnectionError || cause instanceof OpenAI.APIUserAbortError)
+      throw new GenerationError("CONNECTION_ERROR", cause);
+    if (cause instanceof OpenAI.APIError) {
+      if (cause.status === 401 || cause.status === 403) throw new GenerationError("AUTH_ERROR", cause);
+      if (cause.status === 429) throw new GenerationError("RATE_LIMIT", cause);
+    }
+    throw new GenerationError("API_ERROR", cause);
+  }
+  if (typeof content !== "string" || !content) throw new GenerationError("PARSE_ERROR");
+  try {
+    return JSON.parse(content) as unknown;
+  } catch (cause) {
+    throw new GenerationError("PARSE_ERROR", cause);
+  }
 }
 
-/** 取本次生成使用的模型名；未配置时由调用方先经 {@link isGenerationConfigured} 短路。 */
-function generationModel(): string {
-  const model = getAgentConfigConfig().agentGenerationModel;
-  if (!model) throw new Error("NOT_CONFIGURED");
-  return model;
+/** 探测与生成共用上游协议，只发送固定内容。 */
+export async function testGenerationConnection(credentials: GenerationCredentials, signal?: AbortSignal) {
+  const result = await completeJson(
+    credentials,
+    [{ role: "user", content: 'Reply with a JSON object: {"ok":true}' }],
+    signal,
+  );
+  if (!z.record(z.string(), z.unknown()).safeParse(result).success) throw new GenerationError("PARSE_ERROR");
 }
 
 /**
@@ -58,13 +113,11 @@ function generationModel(): string {
  * 推荐范围之外的名称只会得到无效绑定。
  */
 export async function generateAgentConfig(input: {
+  readonly signal?: AbortSignal;
+  readonly credentials: GenerationCredentials;
   readonly prompt: string;
   readonly skills: readonly VisibleSkill[];
 }): Promise<AgentGenerationResult> {
-  if (!isGenerationConfigured()) {
-    throw new Error("NOT_CONFIGURED");
-  }
-
   const { prompt, skills } = input;
   const skillList = skills.map((s) => `- ${s.name}: ${s.description}`).join("\n");
 
@@ -83,61 +136,27 @@ ${skillList || "（暂无可用技能）"}
 
 请只返回 JSON，不要包含其他内容。`;
 
-  // 使用标准 OpenAI SDK 环境变量：OPENAI_API_KEY、OPENAI_BASE_URL
-  const client = new OpenAI();
-
-  let response: OpenAI.Chat.Completions.ChatCompletion;
-  try {
-    response = await client.chat.completions.create({
-      model: generationModel(),
-      messages: [
-        { role: "system", content: systemPrompt },
-        { role: "user", content: prompt },
-      ],
-      response_format: { type: "json_object" },
-    });
-  } catch (err: unknown) {
-    // 细分 OpenAI SDK 错误类型，提供可诊断的错误信息
-    const e = err as Record<string, unknown>;
-    const statusCode = e.status as number | undefined;
-    const apiMessage =
-      (e.error as { message?: string } | undefined)?.message ?? (e.message as string | undefined) ?? String(err);
-
-    if (statusCode === 401 || statusCode === 403) {
-      throw new Error(`OPENAI_AUTH_ERROR: ${apiMessage}`);
-    }
-    if (statusCode === 429) {
-      throw new Error(`OPENAI_RATE_LIMIT: ${apiMessage}`);
-    }
-    if (e.name === "APIConnectionError") {
-      throw new Error(`OPENAI_CONNECTION_ERROR: ${apiMessage}`);
-    }
-    // 可能是不支持 response_format json_object 的模型
-    throw new Error(`OPENAI_API_ERROR: ${apiMessage}`);
-  }
-
-  const content = response.choices[0]?.message?.content;
-  if (!content) {
-    throw new Error("PARSE_ERROR");
-  }
-
-  let parsed: { name?: string; systemPrompt?: string; skills?: string[] };
-  try {
-    parsed = JSON.parse(content) as { name?: string; systemPrompt?: string; skills?: string[] };
-  } catch (err) {
-    console.error("[agent-generation] Failed to parse LLM response:", err);
-    throw new Error("PARSE_ERROR");
-  }
-
-  if (!parsed.name || !parsed.systemPrompt) {
-    throw new Error("PARSE_ERROR");
+  const result = await completeJson(
+    input.credentials,
+    [
+      { role: "system", content: systemPrompt },
+      { role: "user", content: prompt },
+    ],
+    input.signal,
+  );
+  const checked = generatedAgent.safeParse(result);
+  if (!checked.success) throw new GenerationError("PARSE_ERROR", checked.error);
+  const parsed = checked.data;
+  // 回显的密钥可能含 JSON 转义，只检查解码后会交给用户的文本。
+  if ([parsed.name, parsed.systemPrompt].some((text) => text.includes(input.credentials.apiKey))) {
+    throw new GenerationError("PARSE_ERROR");
   }
 
   // 将 LLM 返回的 skill 名称映射为 { id, name, description } 对象，前端用 name + description 展示、id 提交
   const skillNameToInfo = new Map(
     skills.map((s) => [s.name.toLowerCase(), { id: s.id, name: s.name, description: s.description }]),
   );
-  const mappedSkills = (parsed.skills ?? [])
+  const mappedSkills = parsed.skills
     .map((name: string) => skillNameToInfo.get(name.toLowerCase()))
     .filter((item): item is SkillItem => !!item);
 

@@ -16,6 +16,7 @@
 // `assembly-capabilities.test.tsx` 覆盖。
 
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { AGENTS_NS, agentResources } from "@fenix/agent-config/web/i18n";
 import { CHANNELS_NS, channelsResources } from "@fenix/resource-channel/web/i18n";
 import { OBSERVER_NS, observerResources } from "@fenix/resource-observer/web/i18n";
 import { TICKETS_NS, ticketsResources } from "@fenix/resource-tickets/web/i18n";
@@ -74,6 +75,7 @@ await i18n.init({
       [OBSERVER_NS]: observerResources.zh,
       [TICKETS_NS]: ticketsResources.zh,
       [CHANNELS_NS]: channelsResources.zh,
+      [AGENTS_NS]: agentResources.zh,
     },
   },
 });
@@ -179,6 +181,8 @@ describe("管理台工单入口的装配收窄", () => {
     expect(hrefs).not.toContain("/admin/tickets");
     expect(hrefs).toContain("/admin/people");
     expect(hrefs).toContain("/admin/logs");
+    expect(hrefs).toContain("/admin/system-config");
+    expect(text()).toContain(agentResources.zh.systemConfig.title);
     // 消息通道条目按包导出的命名空间取文案：字典登记不上时侧栏只会回显 key。
     expect(hrefs).toContain("/admin/channels");
     expect(text()).toContain(channelsResources.zh.langbot.admin.nav);

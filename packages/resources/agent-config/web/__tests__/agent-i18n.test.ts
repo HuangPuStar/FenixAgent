@@ -357,6 +357,11 @@ describe("agent-config agents 字典完整性", () => {
   // knowledge/runtime/sharing；`editor.siteVisibility` 的成员来自资源可见性枚举。）
   test("动态模板键齐备（编辑器分区与站点可见性）", () => {
     for (const key of [
+      "systemConfig.source.database",
+      "systemConfig.source.environment",
+      "systemConfig.source.none",
+      "systemConfig.saved",
+      "systemConfig.tested",
       "editor.sections.identity",
       "editor.sections.model",
       "editor.sections.capabilities",

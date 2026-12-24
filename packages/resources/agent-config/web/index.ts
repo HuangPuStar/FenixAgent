@@ -48,6 +48,7 @@ export {
   dashboardResources,
 } from "./i18n";
 export { loadBoundMcps } from "./lib/bound-mcps";
+export { AdminSystemConfigPage } from "./pages/admin/AdminSystemConfigPage";
 export { AgentFormDialog, type AgentFormDialogProps } from "./pages/agent-panel/agent-editor/AgentFormDialog";
 export * from "./pages/agent-panel/agent-editor/agent-editor-model";
 export {

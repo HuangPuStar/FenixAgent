@@ -281,6 +281,13 @@
       "when": 1797407578214,
       "tag": "0039_agent-config-user-preference",
       "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1798083616752,
+      "tag": "0040_agent-config-system-config",
+      "breakpoints": true
     }
   ]
 }

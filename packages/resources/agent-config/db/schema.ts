@@ -209,3 +209,12 @@ export const agentEnvironmentPolicy = pgTable(
   },
   (table) => ({ positive: check("agent_environment_policy_ttl_positive", sql`${table.ttlSeconds} > 0`) }),
 );
+
+/** 仅供系统管理使用的全局配置。键由服务端各分组声明，密钥值只存密文。 */
+export const systemConfig = pgTable("system_config", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  key: varchar("key").notNull().unique(),
+  value: text("value").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});

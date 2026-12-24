@@ -9,7 +9,7 @@ import * as z from "zod/v4";
  * 注入。包内不做第二份环境解析：本包此前直接读运行环境变量的写法已在本切片切断（1.3 静态条件 4），
  * 否则「宿主认为已配置、包认为未配置」这类分歧只在运行期以界面差异或 502 的形式暴露。
  *
- * 这些字段暂由宿主直接提供，而不是走模块 `envDefinitions`（声明、校验与 preflight 收敛归任务 1.7）。
+ * 部署变量由本模块的 envDefinitions 声明。
  */
 export interface AgentConfigModuleConfig {
   /**
@@ -23,14 +23,10 @@ export interface AgentConfigModuleConfig {
   readonly agentSitesBaseUrl?: string;
   /** Agent Sites master key（宿主 `AGENT_SITES_MASTER_KEY`）；只在服务端使用，不得返回浏览器。 */
   readonly agentSitesMasterKey?: string;
-  /**
-   * 智能生成使用的模型名（宿主 `OPENAI_MODEL`）。
-   *
-   * 只在 API Key 可用时下发：Key 由 OpenAI SDK 自行从运行环境读取（SDK 的既有行为，包侧不复制这条
-   * 解析），因此「是否已配置」在包侧就等价于「模型名是否存在」——一个字段表达两种状态，不会出现
-   * 「已启用但没有模型名」的中间态。
-   */
-  readonly agentGenerationModel?: string;
+  /** 只用于保护系统配置中的敏感值。 */
+  readonly systemConfigEncryptionKey?: string;
+  /** 兼容旧部署，只有整组无数据库记录才可使用。 */
+  readonly legacyGeneration?: { readonly model?: string; readonly baseUrl?: string; readonly apiKey?: string };
 }
 
 /**
@@ -47,7 +43,14 @@ const AgentConfigModuleConfigSchema: z.ZodType<AgentConfigModuleConfig> = z.stri
   hiddenSidebarTabs: z.string(),
   agentSitesBaseUrl: z.string().min(1).optional(),
   agentSitesMasterKey: z.string().min(1).optional(),
-  agentGenerationModel: z.string().min(1).optional(),
+  systemConfigEncryptionKey: z.string().optional(),
+  legacyGeneration: z
+    .strictObject({
+      model: z.string().optional(),
+      baseUrl: z.string().optional(),
+      apiKey: z.string().optional(),
+    })
+    .optional(),
 });
 
 /**
