@@ -3,7 +3,7 @@ import Elysia from "elysia";
 import { z } from "zod/v4";
 import { getAgentConfigModule } from "../../runtime";
 import { AgentGenerationResponseSchema } from "../../schemas/agent-generation.schema";
-import { isGenerationConfigured } from "../../services/agent-generation";
+import { generationFailure } from "../../services/generation-error";
 import type { WebAgentConfigRouteDependencies } from "../dependencies";
 import { buildWebErrorBody } from "./config/agent-route-support";
 
@@ -27,44 +27,18 @@ export function createWebAgentGenerationRoutes(deps: WebAgentConfigRouteDependen
   app.post(
     "/agent-generation",
     // biome-ignore lint/suspicious/noExplicitAny: Elysia type inference limitation
-    async ({ store, body, error }: any) => {
-      if (!isGenerationConfigured()) {
-        return error(503, buildWebErrorBody("NOT_CONFIGURED", "Agent generation model is not configured"));
-      }
-
+    async ({ store, body, error, request }: any) => {
       try {
         // 生成要按主体可见性挑选候选技能：主体交给编写面门面，领域服务只接收已算好的候选集合。
         const result = await getAgentConfigModule().authoring.generate(
           store.actor as ActorContext,
           body.prompt as string,
+          request.signal,
         );
         return { success: true as const, data: result };
       } catch (err) {
-        const errMsg = err instanceof Error ? err.message : String(err);
-
-        if (errMsg === "NOT_CONFIGURED") {
-          return error(503, buildWebErrorBody("NOT_CONFIGURED", "Agent generation model is not configured"));
-        }
-        if (errMsg === "PARSE_ERROR") {
-          return error(422, buildWebErrorBody("PARSE_ERROR", "Failed to parse AI response"));
-        }
-
-        // OpenAI SDK 错误：区分错误码，暴露可诊断的错误信息
-        const openaiMatch = errMsg.match(/^OPENAI_(AUTH_ERROR|RATE_LIMIT|CONNECTION_ERROR|API_ERROR): (.+)/);
-        if (openaiMatch) {
-          const [, errorType, detail] = openaiMatch;
-          const statusMap: Record<string, number> = {
-            AUTH_ERROR: 502,
-            RATE_LIMIT: 429,
-            CONNECTION_ERROR: 502,
-            API_ERROR: 502,
-          };
-          console.error(`[agent-generation] OpenAI ${errorType}:`, detail);
-          return error(statusMap[errorType] ?? 500, buildWebErrorBody(errorType, detail));
-        }
-
-        console.error("[agent-generation] LLM call failed:", err);
-        return error(500, buildWebErrorBody("LLM_ERROR", `Failed to generate agent configuration: ${errMsg}`));
+        const failure = generationFailure(err, "generate");
+        return error(failure.status, buildWebErrorBody(failure.code, failure.message));
       }
     },
     {
@@ -72,7 +46,11 @@ export function createWebAgentGenerationRoutes(deps: WebAgentConfigRouteDependen
       body: "generation-body",
       response: {
         200: AgentGenerationResponseSchema,
+        400: WebErrSchema,
         422: WebErrSchema,
+        429: WebErrSchema,
+        502: WebErrSchema,
+        504: WebErrSchema,
         500: WebErrSchema,
         503: WebErrSchema,
       },

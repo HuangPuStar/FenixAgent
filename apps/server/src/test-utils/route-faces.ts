@@ -1,5 +1,6 @@
 import {
   createApiAgentsRoutes,
+  createSystemGenerationRoutes,
   createWebAgentGenerationRoutes,
   createWebAgentSitesRoutes,
   createWebConfigAgentsRoutes,
@@ -151,6 +152,7 @@ export function createTestApiRoutes(): readonly AnyElysia[] {
     createApiMcpRoutes({ authGuardPlugin }),
     createApiSkillsRoutes({ authGuardPlugin }),
     createApiAgentsRoutes({ authGuardPlugin }),
+    createSystemGenerationRoutes({ systemApiGuardPlugin: systemApiAuthPlugin }),
     createChannelSystemApiRoutes({ systemApiGuardPlugin: systemApiAuthPlugin }),
     createApiWorkspaceRoutes({ authGuardPlugin }),
     createApiModelsRoutes({ authGuardPlugin }),

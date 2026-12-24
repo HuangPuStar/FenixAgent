@@ -38,6 +38,7 @@ export {
   invalidateAppCache,
 } from "./server/routes/agent-sites-proxy";
 export { createApiAgentsRoutes } from "./server/routes/api/agents";
+export { createSystemGenerationRoutes } from "./server/routes/api/system-generation";
 export type {
   AgentSitesProxyRouteDependencies,
   ApiAgentConfigRouteDependencies,

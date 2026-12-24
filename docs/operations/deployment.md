@@ -140,6 +140,15 @@ OpenSandbox / 端口等部署注意事项见 `docker/README.md`。
 4. 启用标准观测时，首次部署在 `docker/main/.env` 显式写出 `OTEL_RESOURCE_ATTRIBUTES=service.namespace=fenix,deployment.environment.name=production`；staging 改成 `deployment.environment.name=staging`。生产编排的缺省注入也是 production，显式写出用于核对，并避免 staging 沿用 development 后在看板筛选下消失。
 5. 发布生产版本前先等 CI 产出目标提交的 `sha-<commit>` 镜像，再在 `docker/main/.env` 设置 `RCS_IMAGE_TAG=sha-<commit>`；`validate` / `up` / `deploy` 缺该键会失败。离线交付时先把 `docker load` 的镜像 retag 为 `ghcr.io/huangpustar/fenixagent:sha-<commit>`，不要沿用 compose 里仅服务 `down`/`ps` 的缺省 tag。
 
+### 智能生成配置
+
+> 【已弃用】`OPENAI_API_KEY`、`OPENAI_BASE_URL` 和 `OPENAI_MODEL` 仅兼容旧部署，将在未来版本移除。请勿继续使用，请前往「系统管理 → 系统配置 → 智能生成」配置。
+
+1. 先执行数据库迁移，确认 `system_config` 已创建。升级时不会复制旧密钥。只有该分组三项均无记录时才整组使用环境变量，旧部署需提供密钥和模型，基址可选。
+2. 为所有主服务实例设置相同的 `RCS_SYSTEM_CONFIG_ENCRYPTION_KEY` 后重启。使用独立的 32 字节密钥，可用 `openssl rand -hex 16` 生成 32 个 ASCII 字符。通过部署密钥管理注入，单独备份。缺少此密钥时禁止保存，无法解密时恢复原密钥或重新录入完整配置。
+3. 所有实例升级后，用系统管理密钥进入 `/ctrl/admin/system-config`。填写 API Key、模型名称及可选的 Base URL。留空使用 `https://api.openai.com/v1`，自建服务建议使用 HTTPS。试连会发起一次模型请求，可能产生费用。保存后下次生成立即生效，换地址需重新输入密钥。
+4. 验证首页「一句话创建智能体」。确认无需回滚后移除三个旧变量。如需回滚旧版本，先恢复其可用的环境配置，再回滚应用，保留新表及加密密钥。
+
 ## 4. 启动顺序（代码事实）
 
 入口是 `apps/server/src/entry.ts`：先初始化观测 SDK，再动态加载 `apps/server/src/main.ts`。启动序与关闭序集中在 `apps/server/src/bootstrap/host-startup.ts`，两侧都不可重排：

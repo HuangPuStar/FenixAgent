@@ -6,6 +6,14 @@
 
 配置系统管理 Agent 运行所需的全部配置资源，存在 PostgreSQL 中，按组织隔离（多租户），支持跨组织共享。Agent 实例启动时自动注入。
 
+## 平台智能生成配置
+
+系统管理员通过 `/ctrl/admin/system-config` 维护「一句话创建智能体」使用的 OpenAI 兼容端点。所有组织共用这一配置。生成前仍按当前用户与组织的权限筛选候选技能，智能体运行模型与模板创建不受影响。
+
+1. `@fenix/agent-config` 持有平台级表 `system_config`。以唯一键 `agent_generation.api_key`、`agent_generation.base_url` 和 `agent_generation.model` 存储整组设置。API Key 使用独立的部署密钥做 AES-256-GCM 加密，规范化基址作为附加认证数据。
+2. `GET /api/system/config/agent-generation` 返回来源、配置状态、基址、模型和密钥是否可用。`PUT` 在事务中按键加锁并整体更新。`POST /api/system/config/agent-generation/test` 仅发送固定测试内容。三者均需要系统管理密钥，响应与日志不包含凭据或原始上游错误。换地址必须重新输入 API Key。
+3. `POST /web/agent-generation` 为每次请求读取一次完整快照。数据库三项都不存在时才使用旧环境变量，空基址显式指向 OpenAI 默认地址。部分缺失、解密失败、数据库不可用均拒绝生成，禁止逐字段回退。只有旧部署仍需环境变量，详见[部署说明](../operations/deployment.md#智能生成配置)。
+
 ## 配置模块
 
 ```

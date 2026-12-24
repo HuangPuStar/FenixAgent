@@ -4,6 +4,7 @@ import type { UserAgentPreferencesPort } from "./ports/user-agent-preferences";
 import { createAgentSitesCompatRoutes, createAgentSitesProxyRoutes } from "./routes/agent-sites-proxy";
 import { createApiAgentsRoutes } from "./routes/api/agents";
 import { createEnvironmentPolicyRoutes } from "./routes/api/environment-policy";
+import { createSystemGenerationRoutes } from "./routes/api/system-generation";
 import type {
   ApiAgentConfigRouteDependencies,
   AuthenticateSiteRequest,
@@ -66,12 +67,13 @@ export function createAgentConfigWebAgentGenerationRoutes(host: ServerRouteHost)
   return createWebAgentGenerationRoutes(deps);
 }
 
-/** `/api/v1/agents` 对外稳定 Agent 接口（挂宿主 `api` 聚合槽）。 */
+/** Agent 资源和系统生成配置各自绑定对应的认证守卫。 */
 export function createAgentConfigApiRoutes(host: ServerRouteHost) {
   const deps: ApiAgentConfigRouteDependencies = { authGuardPlugin: authGuard(host) };
   return new Elysia({ name: "agent-config-api-assembly" })
     .use(createApiAgentsRoutes(deps))
-    .use(createEnvironmentPolicyRoutes(deps));
+    .use(createEnvironmentPolicyRoutes(deps))
+    .use(createSystemGenerationRoutes({ systemApiGuardPlugin: host.systemApiGuardPlugin as AnyElysia }));
 }
 
 /**

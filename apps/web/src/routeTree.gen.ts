@@ -18,6 +18,7 @@ import { Route as ViewProdViewIdRouteImport } from "./routes/view/$prodViewId"
 import { Route as AgentPanelRouteImport } from "./routes/agent/_panel"
 import { Route as AgentAgentIdRouteImport } from "./routes/agent/$agentId"
 import { Route as AdminTicketsRouteImport } from "./routes/admin/tickets"
+import { Route as AdminSystemConfigRouteImport } from "./routes/admin/system-config"
 import { Route as AdminSandboxRouteImport } from "./routes/admin/sandbox"
 import { Route as AdminPluginMarketRouteImport } from "./routes/admin/plugin-market"
 import { Route as AdminPeopleRouteImport } from "./routes/admin/people"
@@ -95,6 +96,11 @@ const AgentAgentIdRoute = AgentAgentIdRouteImport.update({
 const AdminTicketsRoute = AdminTicketsRouteImport.update({
   id: "/tickets",
   path: "/tickets",
+  getParentRoute: () => AdminRoute,
+} as any)
+const AdminSystemConfigRoute = AdminSystemConfigRouteImport.update({
+  id: "/system-config",
+  path: "/system-config",
   getParentRoute: () => AdminRoute,
 } as any)
 const AdminSandboxRoute = AdminSandboxRouteImport.update({
@@ -282,6 +288,7 @@ export interface FileRoutesByFullPath {
   "/admin/people": typeof AdminPeopleRoute
   "/admin/plugin-market": typeof AdminPluginMarketRoute
   "/admin/sandbox": typeof AdminSandboxRoute
+  "/admin/system-config": typeof AdminSystemConfigRoute
   "/admin/tickets": typeof AdminTicketsRoute
   "/agent/$agentId": typeof AgentAgentIdRoute
   "/agent": typeof AgentPanelRouteWithChildren
@@ -325,6 +332,7 @@ export interface FileRoutesByTo {
   "/admin/people": typeof AdminPeopleRoute
   "/admin/plugin-market": typeof AdminPluginMarketRoute
   "/admin/sandbox": typeof AdminSandboxRoute
+  "/admin/system-config": typeof AdminSystemConfigRoute
   "/admin/tickets": typeof AdminTicketsRoute
   "/agent/$agentId": typeof AgentAgentIdRoute
   "/view/$prodViewId": typeof ViewProdViewIdRoute
@@ -369,6 +377,7 @@ export interface FileRoutesById {
   "/admin/people": typeof AdminPeopleRoute
   "/admin/plugin-market": typeof AdminPluginMarketRoute
   "/admin/sandbox": typeof AdminSandboxRoute
+  "/admin/system-config": typeof AdminSystemConfigRoute
   "/admin/tickets": typeof AdminTicketsRoute
   "/agent/$agentId": typeof AgentAgentIdRoute
   "/agent/_panel": typeof AgentPanelRouteWithChildren
@@ -415,6 +424,7 @@ export interface FileRouteTypes {
     | "/admin/people"
     | "/admin/plugin-market"
     | "/admin/sandbox"
+    | "/admin/system-config"
     | "/admin/tickets"
     | "/agent/$agentId"
     | "/agent"
@@ -458,6 +468,7 @@ export interface FileRouteTypes {
     | "/admin/people"
     | "/admin/plugin-market"
     | "/admin/sandbox"
+    | "/admin/system-config"
     | "/admin/tickets"
     | "/agent/$agentId"
     | "/view/$prodViewId"
@@ -501,6 +512,7 @@ export interface FileRouteTypes {
     | "/admin/people"
     | "/admin/plugin-market"
     | "/admin/sandbox"
+    | "/admin/system-config"
     | "/admin/tickets"
     | "/agent/$agentId"
     | "/agent/_panel"
@@ -608,6 +620,13 @@ declare module "@tanstack/react-router" {
       path: "/tickets"
       fullPath: "/admin/tickets"
       preLoaderRoute: typeof AdminTicketsRouteImport
+      parentRoute: typeof AdminRoute
+    }
+    "/admin/system-config": {
+      id: "/admin/system-config"
+      path: "/system-config"
+      fullPath: "/admin/system-config"
+      preLoaderRoute: typeof AdminSystemConfigRouteImport
       parentRoute: typeof AdminRoute
     }
     "/admin/sandbox": {
@@ -852,6 +871,7 @@ interface AdminRouteChildren {
   AdminPeopleRoute: typeof AdminPeopleRoute
   AdminPluginMarketRoute: typeof AdminPluginMarketRoute
   AdminSandboxRoute: typeof AdminSandboxRoute
+  AdminSystemConfigRoute: typeof AdminSystemConfigRoute
   AdminTicketsRoute: typeof AdminTicketsRoute
   AdminIndexRoute: typeof AdminIndexRoute
 }
@@ -864,6 +884,7 @@ const AdminRouteChildren: AdminRouteChildren = {
   AdminPeopleRoute: AdminPeopleRoute,
   AdminPluginMarketRoute: AdminPluginMarketRoute,
   AdminSandboxRoute: AdminSandboxRoute,
+  AdminSystemConfigRoute: AdminSystemConfigRoute,
   AdminTicketsRoute: AdminTicketsRoute,
   AdminIndexRoute: AdminIndexRoute,
 }
