@@ -46,6 +46,18 @@ afterEach(async () => {
 });
 
 describe("handleFileOp", () => {
+  // 同一目标的不同写法不会移动文件，订阅者不应收到重命名事件。
+  test("等价路径重命名不发事件", async () => {
+    const { workspace, environmentId } = await createWorkspace();
+    await writeFile(join(workspace, "a.txt"), "a");
+    const frames: unknown[] = [];
+    for (const oldPath of ["a.txt", "missing.txt"]) {
+      const message = createMessage(environmentId, "rename", { oldPath, newPath: `./${oldPath}` });
+      expect(await handleFileOp(message, (frame) => frames.push(frame))).toMatchObject({ status: "ok" });
+    }
+    expect(frames).toHaveLength(0);
+  });
+
   // 远程操作成功后订阅者需要收到源路径、目标路径和操作者信息。
   test("上传、重命名和删除按提交顺序发出文件事件", async () => {
     const { environmentId } = await createWorkspace();

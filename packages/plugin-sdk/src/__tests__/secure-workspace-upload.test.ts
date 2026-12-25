@@ -21,6 +21,28 @@ test.each([0o755, 0o640])("overwrite preserves existing permissions %o", async (
   }
 });
 
+// 通知异常不能改变已提交的上传结果，重放回执也不能再次通知。
+test("committed upload succeeds when notification throws", async () => {
+  const root = await mkdtemp(join(tmpdir(), "secure-upload-hook-"));
+  try {
+    let calls = 0;
+    const options = {
+      opId: "upload-1",
+      onCommitted: () => {
+        calls++;
+        throw new Error("notification failed");
+      },
+    };
+    const content = Buffer.from("saved");
+    const result = await uploadWorkspaceFile(root, "file.txt", content, options);
+    expect(await readFile(join(root, "file.txt"), "utf8")).toBe("saved");
+    expect(await uploadWorkspaceFile(root, "file.txt", content, options)).toEqual(result);
+    expect(calls).toBe(1);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 // 条件覆盖必须比较真实内容，并让重试回执先于已过时的条件执行。
 test("conditional upload detects equal-size edits and replays a committed operation", async () => {
   const root = await mkdtemp(join(tmpdir(), "secure-version-"));

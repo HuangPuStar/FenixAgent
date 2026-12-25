@@ -115,6 +115,7 @@ export function setDirectoryRenameBeforeMoveHookForTest(hook?: (destination: str
 async function opRename(
   workspace: string,
   params: Record<string, unknown>,
+  onMoved: (oldPath: string, newPath: string) => void,
 ): Promise<{ oldPath: string; newPath: string }> {
   const oldFilePath = resolveAndValidate(workspace, params.oldPath as string);
   const newFilePath = resolveAndValidate(workspace, params.newPath as string);
@@ -147,7 +148,9 @@ async function opRename(
     }
   }
 
-  return { oldPath: params.oldPath as string, newPath: params.newPath as string };
+  const result = { oldPath: params.oldPath as string, newPath: params.newPath as string };
+  onMoved(result.oldPath, result.newPath);
+  return result;
 }
 
 async function opMkdir(workspace: string, params: Record<string, unknown>): Promise<{ path: string }> {
@@ -442,9 +445,7 @@ export async function handleFileOp(
         notify("delete", params.path as string);
         break;
       case "rename": {
-        const renamed = await opRename(workspace, params);
-        data = renamed;
-        if (renamed.oldPath !== renamed.newPath) notify("rename", renamed.oldPath, renamed.newPath);
+        data = await opRename(workspace, params, (oldPath, newPath) => notify("rename", oldPath, newPath));
         break;
       }
       case "mkdir":
