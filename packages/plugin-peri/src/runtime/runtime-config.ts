@@ -42,6 +42,8 @@ export interface PeriMcpStdioConfig {
 }
 
 export interface PeriMcpRemoteConfig {
+  /** Claude Code .mcp.json 的 HTTP 传输标记；固定写 "http"。 */
+  type?: "http";
   url: string;
   headers?: Record<string, string>;
 }
@@ -97,12 +99,16 @@ function isStreamableHttp(server: McpServerConfig): server is Extract<McpServerC
  * 空绑定返回空 `mcpServers` 而不是 null：`.mcp.json` 必须始终是当前启用集合的**投影**。workspace 按
  * (org, user, environment) 复用，上一轮物化留下的文件不会自己消失，空集合用 null 表示会让调用方跳过
  * 写入（见 `environment-preparer.ts` 的写入点），表现为「取消全部 MCP 后 agent 仍按旧清单加载工具」。
+ *
+ * remote 条目必须带 `type: "http"`：Claude Code 兼容面的 .mcp.json 按 type 区分 stdio/HTTP 传输，
+ * 缺 type 的条目在新旧 peri/rmcp 客户端上行为不一（#218 复测中出现过整个条目被静默跳过）。
  */
 export function buildPeriMcpConfig(launchSpec: AgentLaunchSpec): PeriMcpConfig {
   const mcpServers: Record<string, PeriMcpServerConfig> = {};
   for (const server of launchSpec.mcpServers) {
     if (isStreamableHttp(server)) {
       mcpServers[server.name] = {
+        type: "http",
         url: server.url,
         ...(server.headers ? { headers: server.headers } : {}),
       };

@@ -106,6 +106,7 @@ describe("environment-preparer", () => {
           cwd: "/tmp/mcp",
         },
         "remote-server": {
+          type: "http",
           url: "https://example.com/mcp",
           headers: { Authorization: "Bearer token" },
         },

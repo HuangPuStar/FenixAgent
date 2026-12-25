@@ -31,21 +31,36 @@ export const OpenAIChatCompletionRequestSchema = z
   });
 /** Parsed supported Chat Completions request. */
 export type OpenAIChatCompletionRequest = z.infer<typeof OpenAIChatCompletionRequestSchema>;
-/** Only public assistant text crosses the OpenAI boundary. */
-export const OpenAIChatMessageResponseSchema = z.object({ role: z.literal("assistant"), content: z.string() });
+/** Assistant text plus completed tool executions (real calls only, #218) cross the OpenAI boundary. */
+export const OpenAIChatToolCallSchema = z.object({
+  id: z.string(),
+  type: z.literal("function"),
+  function: z.object({ name: z.string(), arguments: z.string() }),
+});
+export const OpenAIChatMessageResponseSchema = z.object({
+  role: z.literal("assistant"),
+  content: z.string(),
+  tool_calls: z.array(OpenAIChatToolCallSchema).optional(),
+});
 /** Standard finish reasons supported by this adapter. */
 export const OpenAIChatChoiceSchema = z.object({
   index: z.number().int(),
   message: OpenAIChatMessageResponseSchema,
   finish_reason: z.enum(["stop", "length"]),
 });
-/** Native JSON response, without fabricated token usage. */
+/** Native JSON response; usage is the engine-reported real token count when available, never fabricated. */
+export const OpenAIChatCompletionUsageSchema = z.object({
+  prompt_tokens: z.number().int(),
+  completion_tokens: z.number().int(),
+  total_tokens: z.number().int(),
+});
 export const OpenAIChatCompletionResponseSchema = z.object({
   id: z.string(),
   object: z.literal("chat.completion"),
   created: z.number().int(),
   model: z.string(),
   choices: z.array(OpenAIChatChoiceSchema),
+  usage: OpenAIChatCompletionUsageSchema.optional(),
 });
 /** Native JSON response type. */
 export type OpenAIChatCompletionResponse = z.infer<typeof OpenAIChatCompletionResponseSchema>;

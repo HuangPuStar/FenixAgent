@@ -5,7 +5,10 @@
 //   的最后一次操作改写，不带 sessionId 的 prompt 会落到错误会话且不报错（前端
 //   表现为当前 turn 永久 loading 的根因之一）；
 // - 旧客户端不携带 sessionId 时 fallback 当前会话（state.sessionId，向后兼容）；
-// - 无连接/无会话时回 -32000 No active session（与 create/load 一致）。
+// - 无连接/无会话时回 -32000 No active session（与 create/load 一致）；
+// - ACP 标准 `prompt` 字段（ContentBlock[]）与历史私有 `content` 字段等价接受
+//   （#218：标准 ACP 客户端只发 prompt，此前被判 -32602 missing message，
+//   不识别错误帧的客户端表现为"发送后永久无回复"）。
 
 import { describe, expect, test } from "bun:test";
 import type * as acp from "@agentclientprotocol/sdk";
@@ -123,5 +126,100 @@ describe("AcpDispatcher session/prompt", () => {
         },
       },
     ]);
+  });
+  // #218：ACP 标准客户端用 `prompt` 字段携带正文，必须与私有 `content` 等价接受
+  test("prompt 兼容 ACP 标准字段 prompt（#218）", async () => {
+    const { conn, promptParams } = createFakeConnection();
+    const { dispatcher, responses } = createDispatcher(conn, "ses-current");
+
+    await dispatcher.handleMessage({
+      jsonrpc: "2.0",
+      id: 5,
+      method: "session/prompt",
+      params: { prompt: [{ type: "text", text: "hello acp" }] },
+    });
+
+    expect(promptParams).toEqual([{ sessionId: "ses-current", prompt: [{ type: "text", text: "hello acp" }] }]);
+    expect(responses[0]).toMatchObject({ id: 5, result: { turnId: "turn_1" } });
+  });
+
+  // 两个字段同时携带时优先 ACP 标准 prompt
+  test("prompt 字段优先于 content 字段", async () => {
+    const { conn, promptParams } = createFakeConnection();
+    const { dispatcher } = createDispatcher(conn, "ses-current");
+
+    await dispatcher.handleMessage({
+      jsonrpc: "2.0",
+      id: 6,
+      method: "session/prompt",
+      params: {
+        prompt: [{ type: "text", text: "standard" }],
+        content: [{ type: "text", text: "legacy" }],
+      },
+    });
+
+    expect(promptParams).toEqual([{ sessionId: "ses-current", prompt: [{ type: "text", text: "standard" }] }]);
+  });
+
+  // 两个字段都缺失时保持原有 -32602 语义（消息体为空 = 调用方错误）
+  test("prompt 与 content 都缺失时回 -32602", async () => {
+    const { dispatcher, responses } = createDispatcher(null, "ses-current");
+
+    await dispatcher.handleMessage({
+      jsonrpc: "2.0",
+      id: 7,
+      method: "session/prompt",
+      params: { sessionId: "ses-current" },
+    });
+
+    expect(responses[0]).toMatchObject({ id: 7, error: { code: -32602, message: "missing message" } });
+  });
+
+  // #218：ACP 标准客户端用 `prompt` 字段携带正文，必须与私有 `content` 等价接受
+  test("prompt 兼容 ACP 标准字段 prompt（#218）", async () => {
+    const { conn, promptParams } = createFakeConnection();
+    const { dispatcher, responses } = createDispatcher(conn, "ses-current");
+
+    await dispatcher.handleMessage({
+      jsonrpc: "2.0",
+      id: 5,
+      method: "session/prompt",
+      params: { prompt: [{ type: "text", text: "hello acp" }] },
+    });
+
+    expect(promptParams).toEqual([{ sessionId: "ses-current", prompt: [{ type: "text", text: "hello acp" }] }]);
+    expect(responses[0]).toMatchObject({ id: 5, result: { turnId: "turn_1" } });
+  });
+
+  // 两个字段同时携带时优先 ACP 标准 prompt
+  test("prompt 字段优先于 content 字段", async () => {
+    const { conn, promptParams } = createFakeConnection();
+    const { dispatcher } = createDispatcher(conn, "ses-current");
+
+    await dispatcher.handleMessage({
+      jsonrpc: "2.0",
+      id: 6,
+      method: "session/prompt",
+      params: {
+        prompt: [{ type: "text", text: "standard" }],
+        content: [{ type: "text", text: "legacy" }],
+      },
+    });
+
+    expect(promptParams).toEqual([{ sessionId: "ses-current", prompt: [{ type: "text", text: "standard" }] }]);
+  });
+
+  // 两个字段都缺失时保持原有 -32602 语义（消息体为空 = 调用方错误）
+  test("prompt 与 content 都缺失时回 -32602", async () => {
+    const { dispatcher, responses } = createDispatcher(null, "ses-current");
+
+    await dispatcher.handleMessage({
+      jsonrpc: "2.0",
+      id: 7,
+      method: "session/prompt",
+      params: { sessionId: "ses-current" },
+    });
+
+    expect(responses[0]).toMatchObject({ id: 7, error: { code: -32602, message: "missing message" } });
   });
 });
