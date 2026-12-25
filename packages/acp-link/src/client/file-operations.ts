@@ -442,6 +442,8 @@ export async function handleFileOp(
         break;
       case "delete":
         data = await opDelete(workspace, params);
+        // 幂等递归删除无法区分目标已缺失和本次移除，事前检查也有竞态。
+        // 重试可能多触发一次刷新，若出现明显开销或副作用再评估（#452）。
         notify("delete", params.path as string);
         break;
       case "rename": {
