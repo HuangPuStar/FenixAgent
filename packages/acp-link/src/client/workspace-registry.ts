@@ -57,12 +57,15 @@ export function acquireWorkspace(environmentId: string, workspace: string): Work
 
 /** 同步更新内存，磁盘写入按变更顺序提交。 */
 export async function registerWorkspace(environmentId: string, workspace: string): Promise<void> {
+  // 同路径重新登记也会接管映射，旧自愈任务不再有权回滚。
+  recoveries.delete(environmentId);
   cache.set(environmentId, workspace);
   await flushToDisk();
 }
 
 /** 注销映射同时持久化，实例持有关系独立于可重建的缓存。 */
 export async function unregisterWorkspace(environmentId: string): Promise<void> {
+  recoveries.delete(environmentId);
   cache.delete(environmentId);
   await flushToDisk();
 }
@@ -80,17 +83,29 @@ export async function recoverWorkspace(environmentId: string): Promise<string | 
   if (!leases) return null;
   const live = [...leases].find((lease) => lease.running);
   if (!live) return null;
-  const recovery = registerWorkspace(environmentId, live.workspace)
-    .then(() => {
-      if (owners.get(environmentId) !== leases || cache.get(environmentId) !== live.workspace) return null;
-      console.warn(`[workspace-registry] recovered environment=${environmentId}`);
-      return live.workspace;
-    })
-    .catch((error: unknown) => {
-      if (owners.get(environmentId) === leases) cache.delete(environmentId);
-      throw error;
-    })
-    .finally(() => recoveries.delete(environmentId));
+  cache.set(environmentId, live.workspace);
+  const recovery: Promise<string | null> = flushToDisk()
+    .then(
+      async () => {
+        if (!live.running || !leases.has(live) || owners.get(environmentId) !== leases) {
+          if (recoveries.get(environmentId) === recovery) await unregisterWorkspace(environmentId);
+          return null;
+        }
+        if (recoveries.get(environmentId) !== recovery) {
+          return getWorkspaceSync(environmentId) === live.workspace ? live.workspace : null;
+        }
+        console.warn(`[workspace-registry] recovered environment=${environmentId}`);
+        return live.workspace;
+      },
+      // 直接处理写入拒绝，确保下一份跨环境快照取值前已完成回滚。
+      (error: unknown) => {
+        if (recoveries.get(environmentId) === recovery) cache.delete(environmentId);
+        throw error;
+      },
+    )
+    .finally(() => {
+      if (recoveries.get(environmentId) === recovery) recoveries.delete(environmentId);
+    });
   recoveries.set(environmentId, recovery);
   return recovery;
 }

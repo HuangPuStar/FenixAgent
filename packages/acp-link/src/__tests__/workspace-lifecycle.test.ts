@@ -1,12 +1,20 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import type { EventEmitter } from "node:events";
+import * as fs from "node:fs/promises";
 import { mkdtemp, readFile, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentLaunchSpec } from "@fenix/plugin-sdk";
 import { handleFileOp } from "../client/file-operations";
 import { type EngineHandler, InstanceManager } from "../client/instance-manager";
-import { getWorkspaceSync, initRegistry, unregisterWorkspace } from "../client/workspace-registry";
+import {
+  acquireWorkspace,
+  getWorkspaceSync,
+  initRegistry,
+  recoverWorkspace,
+  registerWorkspace,
+  unregisterWorkspace,
+} from "../client/workspace-registry";
 
 let root: string;
 let manager: InstanceManager;
@@ -112,6 +120,82 @@ test("并发取树和上传在同一请求内恢复映射，停止后不能复�
   expect((await disk())[spec.environmentId!]).toBe(join(root, "org", "user", spec.environmentId!));
   await manager.stop("a");
   expect((await file("tree")).status).toBe("error");
+});
+
+// 准备中的实例仍持有同一集合，不能代替已停止的运行实例授权恢复。
+test.each(["释放引用", "进程退出"])("自愈写入期间%s，不返回或留存失效映射", async (reason) => {
+  const id = spec.environmentId!;
+  const live = acquireWorkspace(id, root);
+  const preparing = acquireWorkspace(id, root);
+  live.running = true;
+  try {
+    const recovering = recoverWorkspace(id);
+    if (reason === "释放引用") await live.release();
+    else live.running = false;
+    expect(await recovering).toBeNull();
+    expect(getWorkspaceSync(id)).toBeNull();
+    expect((await disk())[id]).toBeUndefined();
+  } finally {
+    await live.release();
+    await preparing.release();
+  }
+});
+
+// 新实例尚未启动，不能依赖再次自愈来掩盖对其同路径登记的误删。
+test.each(["成功", "失败"])("旧自愈写入%s后保留并发登记的同路径映射", async (result) => {
+  const id = spec.environmentId!;
+  const live = acquireWorkspace(id, root);
+  live.running = true;
+  const failure = new Error("recovery rename failed");
+  const renameSpy = result === "失败" ? spyOn(fs, "rename").mockRejectedValueOnce(failure) : undefined;
+  const recovering = recoverWorkspace(id);
+  const preparing = acquireWorkspace(id, root);
+  try {
+    const registration = registerWorkspace(id, root);
+    await live.release();
+    const [recovered, registered] = await Promise.allSettled([recovering, registration]);
+    expect(registered.status).toBe("fulfilled");
+    if (result === "失败") expect(recovered).toEqual({ status: "rejected", reason: failure });
+    else expect(recovered).toEqual({ status: "fulfilled", value: null });
+    expect(getWorkspaceSync(id)).toBe(root);
+    expect((await disk())[id]).toBe(root);
+  } finally {
+    renameSpy?.mockRestore();
+    await preparing.release();
+  }
+});
+
+// 仍然有效的文件请求不应因另一实例刷新同路径而短暂失败。
+test("自愈期间同路径重新登记，原实例仍在运行时请求成功", async () => {
+  const id = spec.environmentId!;
+  const live = acquireWorkspace(id, root);
+  live.running = true;
+  try {
+    const [recovered] = await Promise.all([recoverWorkspace(id), registerWorkspace(id, root)]);
+    expect(recovered).toBe(root);
+    expect(getWorkspaceSync(id)).toBe(root);
+  } finally {
+    await live.release();
+  }
+});
+
+// 不同环境共用一份快照，后续写入不能把已失败的自愈映射带回磁盘。
+test("自愈失败后其他环境的排队写入不保留无效映射", async () => {
+  const id = spec.environmentId!;
+  const live = acquireWorkspace(id, root);
+  live.running = true;
+  const renameSpy = spyOn(fs, "rename").mockRejectedValueOnce(new Error("recovery rename failed"));
+  try {
+    const [recovered, registered] = await Promise.allSettled([recoverWorkspace(id), registerWorkspace("other", root)]);
+    expect(recovered.status).toBe("rejected");
+    expect(registered.status).toBe("fulfilled");
+    expect(getWorkspaceSync(id)).toBeNull();
+    expect(await disk()).toEqual({ other: root });
+  } finally {
+    renameSpy.mockRestore();
+    await live.release();
+    await unregisterWorkspace("other");
+  }
 });
 
 // 首次失败和在线刷新失败的释放语义不同，不能泄漏或提前释放占用。
