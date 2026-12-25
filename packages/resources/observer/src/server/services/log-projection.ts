@@ -113,7 +113,7 @@ export function projectLogLine(line: string): ProjectedLogEntry {
     return {
       timestamp: null,
       // Pino 把级别写在首部。只识别固定级别值，不从任意字段或嵌套对象提取。
-      level: oversized
+      level: structured
         ? (/^\s*\{\s*(?:"level"\s*:\s*\d{2}\s*,\s*)?"levelLabel"\s*:\s*"(trace|debug|info|warn|error|fatal)"\s*[,}]/.exec(
             line.slice(0, SHORT_FIELD_LIMIT),
           )?.[1] ?? null)
