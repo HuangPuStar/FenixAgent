@@ -37,7 +37,12 @@ export async function runWorkspaceUpload(
       while (receipts.size >= MAX_RECEIPTS) receipts.delete(receipts.keys().next().value!);
       receipts.set(key, { fingerprint, result: { ...result }, expiresAt: now + RECEIPT_TTL_MS });
     }
-    options.onCommitted?.();
+    try {
+      options.onCommitted?.();
+    } catch (error) {
+      // 文件和回执已提交，通知失败不能触发调用方重试。
+      console.error("[workspace-upload] committed notification failed", error);
+    }
     return result;
   } finally {
     release();
