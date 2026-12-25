@@ -129,7 +129,8 @@ test("TTL failure logs identify each failed instance and preserve the reclamatio
           const revoked = Proxy.revocable({}, {});
           revoked.revoke();
           const longErrors = Array.from({ length: 20 }, () => new Error("diagnostic ".repeat(1000)));
-          throw new AggregateError([new Error("Worker stop failed", { cause }), rejection, revoked.proxy, ...longErrors], "Strict stop failed", {
+          const late = Object.assign(new Error("relay disconnected"), { code: "RELAY_DISCONNECTED" });
+          throw new AggregateError([new Error("Worker stop failed", { cause }), rejection, revoked.proxy, ...longErrors, late], "Strict stop failed", {
             cause: aggregateCause,
           });
         }
@@ -207,6 +208,7 @@ test("TTL failure logs identify each failed instance and preserve the reclamatio
               expect.objectContaining({ message: "Worker stop failed" }),
               { message: "relay unavailable token=[REDACTED]", code: "RELAY_UNAVAILABLE" },
               { message: "Stop failure details unavailable" },
+              expect.objectContaining({ code: "RELAY_DISCONNECTED" }),
               expect.objectContaining({
                 code: "EIO",
                 message: "worker unavailable token=[REDACTED]",

@@ -180,7 +180,8 @@ describe("API System Logs", () => {
           causes: [{ message: hidden, stack: "x".repeat(9_000) }],
           msg: "Stop failed",
         }),
-        JSON.stringify({ instanceId: hidden, stack: "x".repeat(70_000) }),
+        JSON.stringify({ level: 50, levelLabel: "error", instanceId: hidden, stack: "x".repeat(70_000) }),
+        JSON.stringify({ instanceId: hidden, err: { levelLabel: "error", stack: "x".repeat(70_000) } }),
         JSON.stringify({ instanceId: hidden }),
         `{"instanceId":"${hidden}",`,
         JSON.stringify({ levelLabel: "info", msg: "Previous error recovered" }),
@@ -190,7 +191,13 @@ describe("API System Logs", () => {
     expect(await hiddenSearch.json()).toMatchObject({ data: { totalMatches: 0, entries: [] } });
     const errors = await request(`/api/system/logs/search?sourceId=${sourceId}&errorOnly=true`);
     expect(await errors.json()).toMatchObject({
-      data: { totalMatches: 1, entries: [{ level: "error", message: "Stop failed" }] },
+      data: {
+        totalMatches: 2,
+        entries: [
+          { level: "error", message: "Stop failed" },
+          { level: "error", message: "[Unavailable structured log record]" },
+        ],
+      },
     });
     const download = await request(`/api/system/logs/download?sourceId=${sourceId}`);
     expect(download.status).toBe(200);
@@ -203,6 +210,7 @@ describe("API System Logs", () => {
         .map((line) => JSON.parse(line).message),
     ).toEqual([
       "Stop failed",
+      "[Unavailable structured log record]",
       "[Unavailable structured log record]",
       "",
       "[Unavailable structured log record]",

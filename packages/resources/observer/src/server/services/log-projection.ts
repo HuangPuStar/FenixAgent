@@ -34,8 +34,9 @@ export const REDACTION_MARKER = "[REDACTED]";
 /** 裁剪标记：说明该字段被截断，避免被误读成日志原文如此。 */
 export const TRUNCATION_SUFFIX = "…[truncated]";
 
-/** 结构化记录必须完整解析才能执行字段白名单。超出此上限只输出固定占位。 */
+/** 超出完整解析上限的结构化记录只保留可识别的级别与固定占位。 */
 export const MAX_LINE_LENGTH = 64 * 1024;
+const MAX_PLAIN_TEXT_LENGTH = 8_000;
 const SHORT_FIELD_LIMIT = 200;
 const MESSAGE_FIELD_LIMIT = 2_000;
 const STACK_FIELD_LIMIT = 4_000;
@@ -105,17 +106,23 @@ function toRecord(value: unknown): Record<string, unknown> | null {
  */
 export function projectLogLine(line: string): ProjectedLogEntry {
   const structured = line.trimStart().startsWith("{");
-  const record = structured && line.length <= MAX_LINE_LENGTH ? parseJsonObject(line) : null;
+  const oversized = structured && line.length > MAX_LINE_LENGTH;
+  const record = structured && !oversized ? parseJsonObject(line) : null;
 
   if (!record) {
     return {
       timestamp: null,
-      level: null,
+      // Pino 把级别写在首部。只识别固定级别值，不从任意字段或嵌套对象提取。
+      level: oversized
+        ? (/^\s*\{\s*(?:"level"\s*:\s*\d{2}\s*,\s*)?"levelLabel"\s*:\s*"(trace|debug|info|warn|error|fatal)"\s*[,}]/.exec(
+            line.slice(0, SHORT_FIELD_LIMIT),
+          )?.[1] ?? null)
+        : null,
       module: null,
       requestId: null,
       message: structured
         ? "[Unavailable structured log record]"
-        : crop(redactLogText(line.slice(0, MAX_LINE_LENGTH)), MESSAGE_FIELD_LIMIT),
+        : crop(redactLogText(line.slice(0, MAX_PLAIN_TEXT_LENGTH)), MESSAGE_FIELD_LIMIT),
       error: null,
     };
   }

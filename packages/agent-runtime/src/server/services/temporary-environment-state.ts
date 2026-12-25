@@ -70,13 +70,6 @@ function boundedStopDiagnostics(reason: unknown): {
 } {
   const { diagnostic, causes, causesTruncated } = inspectStopError(reason);
   const err = diagnostic ?? { message: "Unknown stop failure" };
-  // 为信封字段留余量，并按序列化后的字节计算转义字符的真实开销。
-  const maxBytes = 5_000;
-  let remaining = maxBytes - Buffer.byteLength(JSON.stringify(err));
-  if (remaining < 0) {
-    delete err.stack;
-    remaining = maxBytes - Buffer.byteLength(JSON.stringify(err));
-  }
   const seen = new Set<unknown>([reason]);
   const pending = [...(causes ?? [])].reverse();
   const details: StopDiagnostic[] = [];
@@ -88,17 +81,38 @@ function boundedStopDiagnostics(reason: unknown): {
     seen.add(cause);
     const next = inspectStopError(cause);
     if (!next.diagnostic) continue;
-    const bytes = Buffer.byteLength(JSON.stringify(next.diagnostic)) + 1;
-    if (details.length === 32 || bytes > remaining) {
+    if (details.length === 32) {
       truncated = true;
       break;
     }
-    remaining -= bytes;
     details.push(next.diagnostic);
     if (next.causesTruncated) truncated = true;
     if (next.causes) pending.push(...[...next.causes].reverse());
   }
-  return { err, causes: details.length ? details : undefined, causesTruncated: truncated || undefined };
+  // 先为所有已收集的错误码预留空间，再按顺序补消息和堆栈。
+  const maxBytes = 5_000;
+  const bytes = (value: StopDiagnostic | undefined) => (value ? Buffer.byteLength(JSON.stringify(value)) + 1 : 0);
+  const compact = details.map(({ code }) => (code ? { code } : undefined));
+  let used = bytes(err) + compact.reduce((total, cause) => total + bytes(cause), 0);
+  if (used > maxBytes) {
+    used -= bytes(err);
+    delete err.stack;
+    used += bytes(err);
+  }
+  const bounded = details.flatMap((detail, index) => {
+    const fallback = compact[index];
+    const stackless = { ...detail, stack: undefined };
+    for (const candidate of [detail, stackless]) {
+      const nextUsed = used + bytes(candidate) - bytes(fallback);
+      if (nextUsed > maxBytes) continue;
+      used = nextUsed;
+      if (candidate !== detail) truncated = true;
+      return [candidate];
+    }
+    truncated = true;
+    return fallback ? [fallback] : [];
+  });
+  return { err, causes: bounded.length ? bounded : undefined, causesTruncated: truncated || undefined };
 }
 
 function logReclamationFailure(message: string, environmentId: string, error: unknown): void {
