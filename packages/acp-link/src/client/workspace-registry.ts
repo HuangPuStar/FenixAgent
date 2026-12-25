@@ -75,27 +75,35 @@ export function getWorkspaceSync(environmentId: string): string | null {
   return recoveries.has(environmentId) ? null : (cache.get(environmentId) ?? null);
 }
 
+function runningWorkspace(leases: Set<WorkspaceLease>): string | null {
+  for (const lease of leases) {
+    if (lease.running) return lease.workspace;
+  }
+  return null;
+}
+
 /** 映射缺失时只接受仍在运行的实例保存的可信路径，不从请求推导目录。 */
 export async function recoverWorkspace(environmentId: string): Promise<string | null> {
   const pending = recoveries.get(environmentId);
   if (pending) return pending;
   const leases = owners.get(environmentId);
   if (!leases) return null;
-  const live = [...leases].find((lease) => lease.running);
-  if (!live) return null;
-  cache.set(environmentId, live.workspace);
+  const workspace = runningWorkspace(leases);
+  if (workspace === null) return null;
+  cache.set(environmentId, workspace);
   const recovery: Promise<string | null> = flushToDisk()
     .then(
       async () => {
-        if (!live.running || !leases.has(live) || owners.get(environmentId) !== leases) {
+        // 写盘期间允许同组运行实例接续请求，但全部释放后重建的同路径映射属于新一组。
+        if (owners.get(environmentId) !== leases || runningWorkspace(leases) !== workspace) {
           if (recoveries.get(environmentId) === recovery) await unregisterWorkspace(environmentId);
           return null;
         }
         if (recoveries.get(environmentId) !== recovery) {
-          return getWorkspaceSync(environmentId) === live.workspace ? live.workspace : null;
+          return getWorkspaceSync(environmentId) === workspace ? workspace : null;
         }
         console.warn(`[workspace-registry] recovered environment=${environmentId}`);
-        return live.workspace;
+        return workspace;
       },
       // 直接处理写入拒绝，确保下一份跨环境快照取值前已完成回滚。
       (error: unknown) => {

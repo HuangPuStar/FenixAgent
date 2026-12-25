@@ -122,6 +122,47 @@ test("并发取树和上传在同一请求内恢复映射，停止后不能复�
   expect((await file("tree")).status).toBe("error");
 });
 
+// 首个运行实例失效时，同一环境仍在运行的其他实例应让等待中的文件操作一次成功。
+test.each(["释放引用", "进程退出"])("自愈写入期间首个实例%s，其他运行实例接续取树和上传", async (reason) => {
+  const id = spec.environmentId!;
+  const first = acquireWorkspace(id, root);
+  const remaining = acquireWorkspace(id, root);
+  first.running = true;
+  remaining.running = true;
+  try {
+    const requests = Promise.all([file("tree"), file("upload")]);
+    if (reason === "释放引用") await first.release();
+    else first.running = false;
+    expect((await requests).map((result) => result.status)).toEqual(["ok", "ok"]);
+    expect(await readFile(join(root, "user/sample.txt"), "utf8")).toBe("hello");
+    expect(getWorkspaceSync(id)).toBe(root);
+    expect((await disk())[id]).toBe(root);
+  } finally {
+    await first.release();
+    await remaining.release();
+  }
+  expect((await disk())[id]).toBeUndefined();
+});
+
+// 全部引用释放后再用同一路径启动属于新的持有关系，不能授权旧请求继续执行。
+test("自愈期间最后一个实例退出，同路径新实例不接续旧请求", async () => {
+  const id = spec.environmentId!;
+  const old = acquireWorkspace(id, root);
+  old.running = true;
+  const recovering = recoverWorkspace(id);
+  const releasing = old.release();
+  const current = acquireWorkspace(id, root);
+  current.running = true;
+  try {
+    const [result] = await Promise.all([recovering, releasing, registerWorkspace(id, root)]);
+    expect(result).toBeNull();
+    expect(getWorkspaceSync(id)).toBe(root);
+    expect((await disk())[id]).toBe(root);
+  } finally {
+    await current.release();
+  }
+});
+
 // 准备中的实例仍持有同一集合，不能代替已停止的运行实例授权恢复。
 test.each(["释放引用", "进程退出"])("自愈写入期间%s，不返回或留存失效映射", async (reason) => {
   const id = spec.environmentId!;
