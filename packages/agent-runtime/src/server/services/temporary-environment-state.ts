@@ -9,6 +9,50 @@ import {
 import { TemporaryEnvironmentLifecycle } from "./temporary-environment-lifecycle";
 
 const logger = createLogger("temporary-environment");
+
+/** 保留失败与实例的对应关系，供两种到期回收入口记录诊断。 */
+export class TemporaryEnvironmentStopError extends AggregateError {
+  constructor(readonly failures: readonly { instanceId: string; error: unknown }[]) {
+    super(
+      failures.map(({ error }) => error),
+      "Temporary environment stop failed",
+    );
+  }
+}
+
+function stopErrorCauses(error: unknown): Error[] {
+  if (!(error instanceof Error)) return [];
+  // 展开严格停止的聚合错误，按统一日志器的数组上限收集原因。
+  const maxCauses = 32;
+  const errors = new Set([error]);
+  for (const current of errors) {
+    const causes: readonly unknown[] = current instanceof AggregateError ? current.errors : [current.cause];
+    for (const cause of causes) {
+      if (cause instanceof Error) errors.add(cause);
+      if (errors.size > maxCauses) return [...errors].slice(1);
+    }
+  }
+  return [...errors].slice(1);
+}
+
+function logReclamationFailure(message: string, environmentId: string, error: unknown): void {
+  if (!(error instanceof TemporaryEnvironmentStopError)) {
+    logger.error(message, error, { environmentId });
+    return;
+  }
+
+  // 每个实例单独记录，避免日志器的数组长度限制吞掉后续失败。
+  for (const { instanceId, error: reason } of error.failures) {
+    const causes = stopErrorCauses(reason);
+    logger.error(message, {
+      environmentId,
+      instanceId,
+      err: reason instanceof Error || typeof reason === "string" ? reason : "Unknown stop failure",
+      causes: causes.length > 0 ? causes : undefined,
+    });
+  }
+}
+
 let stopEnvironment: ((id: string) => Promise<void>) | undefined;
 /** Runtime 装配严格停止回调；TTL 不复用 idle 的可回收判据。 */
 export function bindTemporaryEnvironmentStop(stop: (id: string) => Promise<void>): void {
@@ -57,7 +101,7 @@ async function expireScheduled(id: string, wakeup: ExpiryWakeup): Promise<void> 
     }
   } catch (error) {
     if (wakeups.get(id) === wakeup) wakeups.delete(id);
-    logger.error("Temporary environment stop failed; durable sweep will retry", error, { environmentId: id });
+    logReclamationFailure("Temporary environment stop failed; durable sweep will retry", id, error);
   }
 }
 /** 只保存活动期限的唤醒句柄；续期替换旧回调，停止前仍由 lifecycle 重读 DB。 */
@@ -92,7 +136,7 @@ export function recoverExpiredTemporaryEnvironments(): Promise<void> {
           if (!maintenanceActive || maintenanceGeneration !== generation) return;
           if (expiry) scheduleTemporaryEnvironmentExpiry(id, expiry);
         } catch (error) {
-          logger.error("Temporary environment reclamation remains pending", error, { environmentId: id });
+          logReclamationFailure("Temporary environment reclamation remains pending", id, error);
         }
       }
       if (batch.length < RECOVERY_BATCH_SIZE) return;
