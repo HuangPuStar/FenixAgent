@@ -38,11 +38,13 @@ export function createCcbHandler(
   const args = extraArgs ?? ["--acp"];
 
   return {
-    async prepareWorkspace(workspace: string, launchSpec: AgentLaunchSpec): Promise<void> {
+    async prepareWorkspace(workspace: string, launchSpec: AgentLaunchSpec, signal?: AbortSignal): Promise<void> {
       launchSpec = await prepareLaunchWorkspace(workspace, launchSpec);
       const installedSkills = await installCcbSkills(workspace, launchSpec.skills, {
+        signal,
         downloadOrigin: options.downloadOrigin,
       });
+      signal?.throwIfAborted();
       const runtimeConfig = buildCcbRuntimeConfig(launchSpec, installedSkills);
       await writeCcbConfig(workspace, runtimeConfig);
 
@@ -71,7 +73,7 @@ export function createCcbHandler(
         capabilities,
         resolvePermissionOutcome,
         resolveQuestionAnswer,
-      } = await spawnAcpAgent(resolved, args, state.workspace, state.launchSpec.env, send);
+      } = await spawnAcpAgent(resolved, args, state, state.launchSpec.env, send);
 
       // biome-ignore lint/suspicious/noExplicitAny: Bun.ChildProcess 不继承 EventEmitter，需 cast 监听 exit
       (proc as any).on("exit", (code: number | null) => {
@@ -82,7 +84,6 @@ export function createCcbHandler(
 
       // ccb 的 ACP 只支持单会话（newSession 永远返回同一个 sessionId）
       // 不伪装多会话能力，让前端按单会话模式工作
-      state.process = proc;
       state.connection = connection;
       state.capabilities = capabilities;
       state.sessionState.connection = connection;

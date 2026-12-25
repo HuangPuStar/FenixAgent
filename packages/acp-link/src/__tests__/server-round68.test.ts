@@ -167,6 +167,51 @@ describe("createAcpClient round 68 离线生命周期分支", () => {
     expect(fileSocket.sent.map((message) => JSON.parse(message))).toContainEqual({ type: "keep_alive" });
   });
 
+  // 清场确认前收到旧代回执会触发主服务关闭新连接，即使只是取消准备产生的失败回执。
+  test("重连取消旧 prepare 时，新连接先确认清场并恢复文件通道", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "acp-reconnect-"));
+    temporaryDirectories.push(cwd);
+    handles.push(createAcpClient({ ...config, cwd }));
+    const registered = (epoch: string) =>
+      JSON.stringify({
+        type: "registered",
+        protocol_version: 2,
+        server_epoch: epoch,
+        clean_slate_required: true,
+      });
+    const first = InMemoryWebSocket.instances[0]!;
+    first.open();
+    await first.message(registered("previous"));
+    const preparing = first.message(
+      JSON.stringify({
+        type: "prepare",
+        instance_uid: "test",
+        instance_id: "test",
+        runtime_generation: 1,
+        server_epoch: "previous",
+        engine_type: "peri",
+        request_id: "old-prepare",
+        launch_spec: {
+          organizationId: "org",
+          userId: "user",
+          environmentId: "env",
+          env: {},
+          agent: { name: "test" },
+          skills: [],
+          mcpServers: [],
+        },
+      }),
+    );
+    first.closed();
+    timeoutCallbacks.get(nextTimerId)?.();
+    const second = InMemoryWebSocket.instances[2]!;
+    second.open();
+    await second.message(registered("next"));
+    await preparing;
+    expect(second.sent.map((frame) => JSON.parse(frame).type)).toEqual(["register", "clean_slate_confirmed"]);
+    expect(InMemoryWebSocket.instances[3]?.url).toContain("/acp/file-ws");
+  });
+
   // 主通道意外断开时必须关闭文件通道并清理两个通道的保活定时器。
   test("主通道关闭会清理文件通道和保活定时器", async () => {
     handles.push(createAcpClient(config));

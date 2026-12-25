@@ -161,7 +161,9 @@ test("换代拒绝迟到 stop，多环境 cleanSlate 后磁盘无残留", async 
 // epoch 切换不能漏掉正在异步准备的旧实例。
 test("清场等待在途 prepare 并清理其映射", async () => {
   const pending = prepare("late");
-  await Promise.all([pending, manager.cleanSlate()]);
+  const cleaning = manager.cleanSlate();
+  await expect(pending).rejects.toThrow("cancelled");
+  await cleaning;
   expect(manager.hasInstance("late")).toBe(false);
   expect(getWorkspaceSync(spec.environmentId!)).toBeNull();
 });

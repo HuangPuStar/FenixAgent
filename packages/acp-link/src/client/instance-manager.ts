@@ -33,7 +33,7 @@ export interface EngineStartContext {
  */
 export interface EngineHandler {
   /** 准备 workspace 配置文件 */
-  prepareWorkspace(workspace: string, launchSpec: AgentLaunchSpec): Promise<void>;
+  prepareWorkspace(workspace: string, launchSpec: AgentLaunchSpec, signal?: AbortSignal): Promise<void>;
   /** 启动引擎实例，返回 capabilities */
   startInstance(ctx: EngineStartContext): Promise<{ capabilities: Record<string, unknown> }>;
   /** 停止引擎实例（可选，默认只清理 state） */
@@ -47,6 +47,7 @@ interface InstanceState {
   launchSpec: AgentLaunchSpec;
   workspace: string;
   lease?: WorkspaceLease;
+  stopping: boolean;
   process: ChildProcess | null;
   connection: acp.ClientSideConnection | null;
   capabilities: Record<string, unknown> | null;
@@ -60,6 +61,12 @@ interface InstanceState {
   serverEpoch: string;
 }
 
+interface Preparation {
+  runtimeGeneration: number;
+  serverEpoch: string;
+  controller: AbortController;
+}
+
 // ── InstanceManager ───────────────────────────────────────────
 
 /**
@@ -71,6 +78,7 @@ interface InstanceState {
  */
 export class InstanceManager {
   private instances = new Map<string, InstanceState>();
+  private readonly preparations = new Map<string, Set<Preparation>>();
   private readonly pending = new Map<string, Promise<unknown>>();
   private readonly workspaceRoot: string;
   private readonly defaultEngine: string;
@@ -81,7 +89,12 @@ export class InstanceManager {
    * @param workspaceRoot workspace 根目录
    * @param defaultEngine 默认引擎类型（未指定 engineType 时使用）
    */
-  constructor(handlers: Record<string, EngineHandler>, workspaceRoot: string, defaultEngine = "peri") {
+  constructor(
+    handlers: Record<string, EngineHandler>,
+    workspaceRoot: string,
+    defaultEngine = "peri",
+    private readonly timeouts: { prepareMs?: number; cancelMs?: number } = {},
+  ) {
     this.handlers = new Map(Object.entries(handlers));
     this.workspaceRoot = workspaceRoot;
     this.defaultEngine = defaultEngine;
@@ -113,18 +126,35 @@ export class InstanceManager {
     runtimeGeneration: number,
     serverEpoch: string,
   ): Promise<void> {
-    return this.serialize(instanceId, () =>
-      this.prepareInstance(instanceId, launchSpec, engineType, runtimeGeneration, serverEpoch),
+    // 入队就登记，确保 stop 也能取消尚未轮到的刷新，且不影响后提交的新任务。
+    const tasks = this.preparations.get(instanceId) ?? new Set<Preparation>();
+    const controller = new AbortController();
+    const task = { runtimeGeneration, serverEpoch, controller };
+    tasks.add(task);
+    this.preparations.set(instanceId, tasks);
+    const timer = setTimeout(
+      () => controller.abort(new Error("Workspace preparation timed out")),
+      // 主服务 prepare 在 60 秒后放弃等待，预留清理和回传时间。
+      this.timeouts.prepareMs ?? 55_000,
     );
+    return this.serialize(instanceId, async () => {
+      try {
+        await this.prepareInstance(instanceId, launchSpec, engineType, task);
+      } finally {
+        clearTimeout(timer);
+        tasks.delete(task);
+        if (!tasks.size) this.preparations.delete(instanceId);
+      }
+    });
   }
 
   private async prepareInstance(
     instanceId: string,
     launchSpec: AgentLaunchSpec,
     engineType: string | undefined,
-    runtimeGeneration: number,
-    serverEpoch: string,
+    { runtimeGeneration, serverEpoch, controller: { signal } }: Preparation,
   ): Promise<void> {
+    signal.throwIfAborted();
     const effectiveType = (engineType ?? this.defaultEngine) as AgentType;
     const handler = this.getHandler(effectiveType);
     const workspace = this.resolveWorkspace(launchSpec);
@@ -137,7 +167,9 @@ export class InstanceManager {
     if (existing && (existing.runtimeGeneration !== runtimeGeneration || existing.serverEpoch !== serverEpoch)) {
       await this.stopInstance(instanceId, existing.runtimeGeneration, existing.serverEpoch);
     }
+    signal.throwIfAborted();
     const current = this.instances.get(instanceId);
+    if (current?.stopping) throw new Error("Instance cleanup pending");
 
     if (current?.agentType !== undefined && current.agentType !== effectiveType) {
       throw new Error(`Cannot change engine type for running instance ${instanceId}`);
@@ -151,7 +183,9 @@ export class InstanceManager {
     try {
       await mkdir(workspace, { recursive: true });
       if (environmentId) await registerWorkspace(environmentId, workspace);
-      await handler.prepareWorkspace(workspace, launchSpec);
+      signal.throwIfAborted();
+      await handler.prepareWorkspace(workspace, launchSpec, signal);
+      signal.throwIfAborted();
     } catch (error) {
       if (!current) {
         try {
@@ -176,6 +210,7 @@ export class InstanceManager {
       launchSpec,
       workspace,
       lease,
+      stopping: false,
       process: null,
       connection: null,
       capabilities: null,
@@ -204,6 +239,7 @@ export class InstanceManager {
         (state.runtimeGeneration !== runtimeGeneration || state.serverEpoch !== serverEpoch)
       )
         throw new Error("Agent runtime fence mismatch; start rejected");
+      if (state.stopping) throw new Error("Instance cleanup pending");
       if (state.capabilities) return { capabilities: state.capabilities };
       const handler = this.getHandler(state.agentType);
       const result = await handler.startInstance({ state, instanceId, send }).catch(async (error: unknown) => {
@@ -233,7 +269,25 @@ export class InstanceManager {
   }
 
   stop(instanceId: string, runtimeGeneration?: number, serverEpoch?: string): Promise<void> {
-    return this.serialize(instanceId, () => this.stopInstance(instanceId, runtimeGeneration, serverEpoch));
+    const tasks = this.preparations.get(instanceId);
+    const cancelled = [...(tasks ?? [])].filter(
+      (task) =>
+        runtimeGeneration === undefined ||
+        (task.runtimeGeneration === runtimeGeneration && task.serverEpoch === serverEpoch),
+    );
+    for (const task of cancelled) task.controller.abort(new Error("Workspace preparation cancelled"));
+
+    const stopping = this.serialize(instanceId, () => this.stopInstance(instanceId, runtimeGeneration, serverEpoch));
+    if (!cancelled.length) return stopping;
+
+    // 只限制调用方等待取消的时间。未收尾的写操作仍占用队列和引用，禁止提前确认清场。
+    let timer: ReturnType<typeof setTimeout>;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        if (cancelled.some((task) => tasks?.has(task))) reject(new Error("Workspace cancellation timed out"));
+      }, this.timeouts.cancelMs ?? 5_000);
+    });
+    return Promise.race([stopping, timeout]).finally(() => clearTimeout(timer));
   }
 
   private async stopInstance(instanceId: string, runtimeGeneration?: number, serverEpoch?: string): Promise<void> {
@@ -246,6 +300,9 @@ export class InstanceManager {
       throw new Error("Agent runtime fence mismatch; stop cannot be confirmed");
     }
 
+    // 退出未确认时保留句柄和引用供重试，但不能重启或参与工作区自愈。
+    state.stopping = true;
+    if (state.lease) state.lease.running = false;
     // 先完成公共 ACP EOF 收尾，handler 不得抢先杀父进程而跳过派生进程清理。
     await state.dispatcher?.handleMessage({ type: "cancel_pending_permissions" });
     if (state.process) await stopAgentProcess(state.process);

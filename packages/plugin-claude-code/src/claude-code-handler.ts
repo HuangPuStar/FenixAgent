@@ -16,9 +16,10 @@ import { prepareLaunchWorkspace } from "./runtime/environment";
  */
 export function createClaudeCodeHandler(): EngineHandler {
   return {
-    async prepareWorkspace(workspace: string, launchSpec: AgentLaunchSpec): Promise<void> {
+    async prepareWorkspace(workspace: string, launchSpec: AgentLaunchSpec, signal?: AbortSignal): Promise<void> {
       launchSpec = await prepareLaunchWorkspace(workspace, launchSpec);
-      const installedSkills = await installClaudeCodeSkills(workspace, launchSpec.skills);
+      const installedSkills = await installClaudeCodeSkills(workspace, launchSpec.skills, { signal });
+      signal?.throwIfAborted();
       const runtimeConfig = buildClaudeCodeSettings(launchSpec, installedSkills);
       await writeClaudeCodeSettings(workspace, runtimeConfig);
 

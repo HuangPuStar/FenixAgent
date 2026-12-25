@@ -269,13 +269,6 @@ export function createAcpClient(config: ServerConfig): AcpServerHandle {
     typeof msg.runtime_generation === "number" &&
     Number.isSafeInteger(msg.runtime_generation) &&
     msg.runtime_generation > 0;
-  // 实例 start 完成前到达的 connect 帧缓存（instId → payload）。
-  // relay 的 connect 帧只在实例 dispatcher 就绪后才会被消费；若在前端建连
-  // （spawn + connection.initialize 耗时秒级）期间到达，会被静默丢弃，
-  // 导致 status（含 capabilities）永不发送、前端能力信息缺失（"not supported"）。
-  // start 成功后补发缓存帧，保证能力信息最终到达前端。
-  const pendingConnects = new Map<string, unknown>();
-
   function setupSessionCallbacks(): void {
     sessionMgr.on("session_data", (sessionId: string, payload: unknown) => {
       if (ws && ws.readyState === 1) {
@@ -321,6 +314,20 @@ export function createAcpClient(config: ServerConfig): AcpServerHandle {
     const socket = new WebSocket(url);
     ws = socket;
     serverEpoch = null;
+
+    // 实例 start 完成前到达的 connect 帧缓存（instId → payload）。
+    // relay 的 connect 帧只在实例 dispatcher 就绪后才会被消费；若在前端建连
+    // （spawn + connection.initialize 耗时秒级）期间到达，会被静默丢弃，
+    // 导致 status（含 capabilities）永不发送、前端能力信息缺失（"not supported"）。
+    // start 成功后补发缓存帧，保证能力信息最终到达前端。
+    const pendingConnects = new Map<string, unknown>();
+
+    // 重连清场会取消旧 prepare。旧回执若进入新连接，主服务会在清场确认前拒绝该连接。
+    const sendLifecycle = (data: string) => {
+      if (!manualClose && ws === socket && socket.readyState === 1 && registered && serverEpoch !== null) {
+        socket.send(data);
+      }
+    };
 
     ws.onopen = () => {
       reconnectAttempt = 0;
@@ -639,7 +646,7 @@ export function createAcpClient(config: ServerConfig): AcpServerHandle {
                 msg.runtime_generation as number,
                 msg.server_epoch as string,
               );
-              ws!.send(
+              sendLifecycle(
                 JSON.stringify({
                   type: "prepare_result",
                   request_id: msg.request_id,
@@ -649,7 +656,7 @@ export function createAcpClient(config: ServerConfig): AcpServerHandle {
                 }),
               );
             } catch (err) {
-              ws!.send(
+              sendLifecycle(
                 JSON.stringify({
                   type: "prepare_result",
                   request_id: msg.request_id,
@@ -668,11 +675,11 @@ export function createAcpClient(config: ServerConfig): AcpServerHandle {
             try {
               // start 统一走 InstanceManager（稳定路径）
               const relaySend = (msgObj: unknown) => {
-                if (ws && ws.readyState === 1) {
+                if (ws === socket && socket.readyState === 1) {
                   const sessId = instanceMgr.getSessionId(instId) ?? instId;
                   const fence = instanceMgr.getRuntimeFence(instId);
                   if (!fence) return;
-                  ws.send(
+                  sendLifecycle(
                     JSON.stringify({
                       type: "relay",
                       instance_id: instId,
@@ -691,7 +698,7 @@ export function createAcpClient(config: ServerConfig): AcpServerHandle {
                 msg.runtime_generation as number,
                 msg.server_epoch as string,
               );
-              ws!.send(
+              sendLifecycle(
                 JSON.stringify({
                   type: "start_result",
                   request_id: msg.request_id,
@@ -714,7 +721,7 @@ export function createAcpClient(config: ServerConfig): AcpServerHandle {
                   try {
                     await dispatcher.handleMessage(pendingConnect);
                   } catch (err) {
-                    ws!.send(
+                    sendLifecycle(
                       JSON.stringify({
                         type: "relay",
                         instance_id: instId,
@@ -726,7 +733,7 @@ export function createAcpClient(config: ServerConfig): AcpServerHandle {
                 }
               }
             } catch (err) {
-              ws!.send(
+              sendLifecycle(
                 JSON.stringify({
                   type: "start_result",
                   request_id: msg.request_id,
@@ -744,7 +751,7 @@ export function createAcpClient(config: ServerConfig): AcpServerHandle {
             const instId = msg.instance_id as string;
             try {
               await instanceMgr.stop(instId, msg.runtime_generation as number, msg.server_epoch as string);
-              ws!.send(
+              sendLifecycle(
                 JSON.stringify({
                   type: "stop_result",
                   request_id: msg.request_id,
@@ -754,7 +761,7 @@ export function createAcpClient(config: ServerConfig): AcpServerHandle {
                 }),
               );
             } catch (err) {
-              ws!.send(
+              sendLifecycle(
                 JSON.stringify({
                   type: "stop_result",
                   request_id: msg.request_id,
@@ -787,7 +794,7 @@ export function createAcpClient(config: ServerConfig): AcpServerHandle {
                 try {
                   await dispatcher.handleMessage(relayPayload);
                 } catch (err) {
-                  ws!.send(
+                  sendLifecycle(
                     JSON.stringify({
                       type: "relay",
                       instance_id: instId,

@@ -5,7 +5,6 @@ import { createElicitationHandler } from "../elicitation.js";
 import { ACP_METHOD, createNotification } from "../json-rpc.js";
 import { buildPeriCapabilityMeta, isPeriTaskNotificationMethod } from "../peri-task-capability.js";
 import { buildAgentProcessEnv } from "../spawn-env.js";
-import { stopAgentProcess } from "../stop-agent-process.js";
 
 /** 仅提取安全的事件 discriminator，诊断日志不得输出 event_json 内容。 */
 function readPeriAgentEventType(eventJson: unknown): string {
@@ -40,12 +39,12 @@ const PERMISSION_TIMEOUT_MS = 30_000;
 
 /**
  * spawn ACP 子进程并初始化 ClientSideConnection。
- * opencode 和 ccb handler 共用此逻辑。
+ * 调用方在握手失败时仍持有进程，负责等待退出或保留句柄重试。
  */
 export async function spawnAcpAgent(
   executable: string,
   args: string[],
-  workspace: string,
+  owner: { workspace: string; process: ChildProcess | null },
   launchSpecEnv: Record<string, string> | undefined,
   send: (message: unknown) => void,
   initializeTimeoutMs = 30_000,
@@ -53,11 +52,13 @@ export async function spawnAcpAgent(
   const spawnEnv = buildAgentProcessEnv(launchSpecEnv);
 
   const proc = spawn(executable, args, {
-    cwd: workspace,
+    cwd: owner.workspace,
     stdio: ["pipe", "pipe", "inherit"],
     env: spawnEnv,
   });
 
+  // 在任何可能失败的流初始化和 ACP 握手之前交给 InstanceManager。
+  owner.process = proc;
   const input = Writable.toWeb(proc.stdin!) as unknown as WritableStream<Uint8Array>;
   const output = Readable.toWeb(proc.stdout!) as unknown as ReadableStream<Uint8Array>;
   const stream = acp.ndJsonStream(input, output);
@@ -190,21 +191,11 @@ export async function spawnAcpAgent(
       ...(Object.keys(periMeta).length > 0 ? { _meta: periMeta } : {}),
     },
   });
-  // 同实例 stop 排在 start 后。未交付给 handler 的进程必须在握手失败时由这里回收。
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error("ACP initialization timed out")), initializeTimeoutMs);
   });
-  const initResult = await Promise.race([initializing, timeout])
-    .catch(async (error: unknown) => {
-      try {
-        await stopAgentProcess(proc);
-      } catch (cleanupError) {
-        throw new AggregateError([error, cleanupError], "ACP initialization and cleanup failed");
-      }
-      throw error;
-    })
-    .finally(() => clearTimeout(timer));
+  const initResult = await Promise.race([initializing, timeout]).finally(() => clearTimeout(timer));
   console.log(
     "[acp-spawn-helper] agent initialized:",
     `protocolVersion=${initResult.protocolVersion}`,

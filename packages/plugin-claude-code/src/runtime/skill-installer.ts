@@ -1,23 +1,12 @@
-import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { promisify } from "node:util";
 import type { SkillConfig } from "@fenix/plugin-sdk";
+import { type SkillArchiveDependencies, stageSkillArchive } from "@fenix/plugin-sdk/skill-archive";
 import { ensureWorkspaceRuntimeDirs } from "./environment";
 import type { InstalledSkillReference } from "./settings";
 
-const execFileAsync = promisify(execFile);
-
-export interface SkillInstallerDependencies {
-  fetch?: typeof fetch;
-  extractArchive?: (archivePath: string, targetDir: string) => Promise<void>;
-}
-
-async function defaultExtractArchive(archivePath: string, targetDir: string): Promise<void> {
-  await mkdir(targetDir, { recursive: true });
-  await execFileAsync("unzip", ["-oq", archivePath, "-d", targetDir]);
-}
+export type SkillInstallerDependencies = SkillArchiveDependencies;
 
 async function replaceInstalledSkills(skillsDir: string, stagedSkillsDir: string): Promise<void> {
   const backupDir = `${skillsDir}.backup-${randomUUID()}`;
@@ -41,9 +30,8 @@ export async function installSkills(
   skills: SkillConfig[],
   dependencies: SkillInstallerDependencies = {},
 ): Promise<InstalledSkillReference[]> {
+  dependencies.signal?.throwIfAborted();
   const { skillsDir } = await ensureWorkspaceRuntimeDirs(workspace);
-  const fetchImpl = dependencies.fetch ?? fetch;
-  const extractArchive = dependencies.extractArchive ?? defaultExtractArchive;
   // 暂存目录必须与 .claude/skills 同属 workspace 文件系统，目录替换才能安全使用 rename。
   const tempRoot = await mkdtemp(join(dirname(skillsDir), ".claude-code-skills-"));
   const stagedSkillsDir = join(tempRoot, "skills");
@@ -51,6 +39,7 @@ export async function installSkills(
 
   if (skills.length === 0) {
     try {
+      dependencies.signal?.throwIfAborted();
       await replaceInstalledSkills(skillsDir, stagedSkillsDir);
       console.log(`[claude-code-skill-installer] 无 skills 需要安装, workspace=${workspace}`);
       return [];
@@ -75,18 +64,7 @@ export async function installSkills(
       await mkdir(stagedTargetDir, { recursive: true });
       await mkdir(dirname(archivePath), { recursive: true });
 
-      const response = await fetchImpl(skill.url);
-      if (!response.ok) {
-        console.error(
-          `[claude-code-skill-installer] 下载 skill "${skill.name}" 失败: status=${response.status} ${response.statusText}`,
-        );
-        throw new Error(`Failed to download skill '${skill.name}': ${response.status} ${response.statusText}`);
-      }
-
-      const archiveBuffer = Buffer.from(await response.arrayBuffer());
-      console.log(`[claude-code-skill-installer] 下载 skill "${skill.name}" 成功: 大小=${archiveBuffer.length} bytes`);
-      await writeFile(archivePath, archiveBuffer);
-      await extractArchive(archivePath, stagedTargetDir);
+      await stageSkillArchive(skill.name, skill.url, archivePath, stagedTargetDir, dependencies);
       console.log(`[claude-code-skill-installer] 解压 skill "${skill.name}" 完成: targetDir=${installedTargetDir}`);
 
       installed.push({
@@ -95,6 +73,7 @@ export async function installSkills(
       });
     }
 
+    dependencies.signal?.throwIfAborted();
     await replaceInstalledSkills(skillsDir, stagedSkillsDir);
     console.log(`[claude-code-skill-installer] 全部 skills 安装完成: 共 ${installed.length} 个`);
     return installed;
