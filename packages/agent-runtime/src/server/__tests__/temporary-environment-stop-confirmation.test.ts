@@ -126,7 +126,10 @@ test("TTL failure logs identify each failed instance and preserve the reclamatio
             code: "RELAY_UNAVAILABLE",
             detail: "synthetic-extra-field",
           };
-          throw new AggregateError([new Error("Worker stop failed", { cause }), rejection], "Strict stop failed", {
+          const revoked = Proxy.revocable({}, {});
+          revoked.revoke();
+          const longErrors = Array.from({ length: 20 }, () => new Error("diagnostic ".repeat(1000)));
+          throw new AggregateError([new Error("Worker stop failed", { cause }), rejection, revoked.proxy, ...longErrors], "Strict stop failed", {
             cause: aggregateCause,
           });
         }
@@ -163,6 +166,12 @@ test("TTL failure logs identify each failed instance and preserve the reclamatio
     expect(stdout).not.toContain("synthetic-marker");
     expect(stdout).not.toContain("synthetic-object-marker");
     expect(stdout).not.toContain("synthetic-extra-field");
+    expect(
+      stdout
+        .trim()
+        .split("\n")
+        .every((line) => Buffer.byteLength(line) < 8_000),
+    ).toBe(true);
     const entries = stdout
       .trim()
       .split("\n")
@@ -188,6 +197,7 @@ test("TTL failure logs identify each failed instance and preserve the reclamatio
             environmentId: "temp-log-regression",
             instanceId: "failed",
             err: expect.objectContaining({ message: "Strict stop failed", stack: expect.any(String) }),
+            causesTruncated: true,
             causes: expect.arrayContaining([
               expect.objectContaining({
                 code: "ETIMEDOUT",
@@ -196,6 +206,7 @@ test("TTL failure logs identify each failed instance and preserve the reclamatio
               }),
               expect.objectContaining({ message: "Worker stop failed" }),
               { message: "relay unavailable token=[REDACTED]", code: "RELAY_UNAVAILABLE" },
+              { message: "Stop failure details unavailable" },
               expect.objectContaining({
                 code: "EIO",
                 message: "worker unavailable token=[REDACTED]",

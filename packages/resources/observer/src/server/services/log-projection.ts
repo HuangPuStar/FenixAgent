@@ -34,8 +34,8 @@ export const REDACTION_MARKER = "[REDACTED]";
 /** 裁剪标记：说明该字段被截断，避免被误读成日志原文如此。 */
 export const TRUNCATION_SUFFIX = "…[truncated]";
 
-/** 单行解析前的最大长度：超长行只取前缀再解析，防止畸形行把单条记录撑爆。 */
-export const MAX_LINE_LENGTH = 8_000;
+/** 结构化记录必须完整解析才能执行字段白名单。超出此上限只输出固定占位。 */
+export const MAX_LINE_LENGTH = 64 * 1024;
 const SHORT_FIELD_LIMIT = 200;
 const MESSAGE_FIELD_LIMIT = 2_000;
 const STACK_FIELD_LIMIT = 4_000;
@@ -104,8 +104,8 @@ function toRecord(value: unknown): Record<string, unknown> | null {
  * 这正是「不得直读文件」的关键——不存在「解析失败就原样放行」的旁路。
  */
 export function projectLogLine(line: string): ProjectedLogEntry {
-  const raw = line.slice(0, MAX_LINE_LENGTH);
-  const record = parseJsonObject(raw);
+  const structured = line.trimStart().startsWith("{");
+  const record = structured && line.length <= MAX_LINE_LENGTH ? parseJsonObject(line) : null;
 
   if (!record) {
     return {
@@ -113,7 +113,9 @@ export function projectLogLine(line: string): ProjectedLogEntry {
       level: null,
       module: null,
       requestId: null,
-      message: crop(redactLogText(raw), MESSAGE_FIELD_LIMIT),
+      message: structured
+        ? "[Unavailable structured log record]"
+        : crop(redactLogText(line.slice(0, MAX_LINE_LENGTH)), MESSAGE_FIELD_LIMIT),
       error: null,
     };
   }
@@ -125,7 +127,7 @@ export function projectLogLine(line: string): ProjectedLogEntry {
     level: projectedField(record.levelLabel ?? record.level, SHORT_FIELD_LIMIT),
     module: projectedField(record.module, SHORT_FIELD_LIMIT),
     requestId: projectedField(record.requestId, SHORT_FIELD_LIMIT),
-    message: crop(redactLogText(typeof record.msg === "string" ? record.msg : raw), MESSAGE_FIELD_LIMIT),
+    message: projectedField(record.msg, MESSAGE_FIELD_LIMIT) ?? "",
     error: errorRecord
       ? {
           type: projectedField(errorRecord.type, SHORT_FIELD_LIMIT),
@@ -136,7 +138,7 @@ export function projectLogLine(line: string): ProjectedLogEntry {
   };
 }
 
-/** 解析 JSON 对象行；失败或非对象返回 null（调用方回退到裸文本投影）。 */
+/** 解析 JSON 对象行；失败时由调用方输出固定占位。 */
 function parseJsonObject(line: string): Record<string, unknown> | null {
   try {
     const value: unknown = JSON.parse(line);

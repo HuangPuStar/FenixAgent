@@ -1,4 +1,5 @@
 import { createLogger } from "@fenix/logger";
+import { sanitizeLogText, sanitizeLogValue } from "@fenix/logger/sanitize";
 import { getAgentRuntimeConfig } from "../config";
 import {
   environmentRepo,
@@ -20,47 +21,84 @@ export class TemporaryEnvironmentStopError extends AggregateError {
   }
 }
 
-function stopErrorDiagnostic(error: unknown): Error | string | { message?: string; code?: string } | undefined {
-  if (error instanceof Error || typeof error === "string") return error;
-  if (typeof error !== "object" || error === null) return;
-  const message: unknown = Object.getOwnPropertyDescriptor(error, "message")?.value;
-  const code: unknown = Object.getOwnPropertyDescriptor(error, "code")?.value;
-  const safeMessage =
-    "query" in error || "params" in error
-      ? "Database operation failed"
-      : typeof message === "string"
-        ? message
-        : undefined;
-  const safeCode = typeof code === "string" && /^[A-Z0-9_]{1,32}$/.test(code) ? code : undefined;
-  if (safeMessage !== undefined || safeCode !== undefined) return { message: safeMessage, code: safeCode };
+type StopDiagnostic = { type?: string; message?: string; code?: string; stack?: string };
+
+function inspectStopError(error: unknown): {
+  diagnostic?: StopDiagnostic;
+  causes?: readonly unknown[];
+  causesTruncated?: boolean;
+} {
+  try {
+    if (error instanceof Error) {
+      // 复用统一日志器对驱动异常、错误码和自由文本的裁决，再约束回收日志体积。
+      const safe = sanitizeLogValue(error) as StopDiagnostic;
+      return {
+        diagnostic: {
+          type: safe.type ? sanitizeLogText(safe.type, 64) : undefined,
+          message: safe.message ? sanitizeLogText(safe.message, 200) : undefined,
+          code: safe.code,
+          stack: safe.stack ? sanitizeLogText(safe.stack, 600) : undefined,
+        },
+        causes: error instanceof AggregateError ? [error.cause, ...error.errors.slice(0, 32)] : [error.cause],
+        causesTruncated: error instanceof AggregateError && error.errors.length > 32,
+      };
+    }
+    if (typeof error === "string") return { diagnostic: { message: sanitizeLogText(error, 200) } };
+    if (typeof error !== "object" || error === null) return {};
+    const message: unknown = Object.getOwnPropertyDescriptor(error, "message")?.value;
+    const code: unknown = Object.getOwnPropertyDescriptor(error, "code")?.value;
+    const safeMessage =
+      "query" in error || "params" in error
+        ? "Database operation failed"
+        : typeof message === "string"
+          ? sanitizeLogText(message, 200)
+          : undefined;
+    const safeCode = typeof code === "string" && /^[A-Z0-9_]{1,32}$/.test(code) ? code : undefined;
+    return safeMessage !== undefined || safeCode !== undefined
+      ? { diagnostic: { message: safeMessage, code: safeCode } }
+      : {};
+  } catch {
+    // 拒绝值可能是撤销的 Proxy，诊断读取失败不能阻断其他实例的回收日志。
+    return { diagnostic: { message: "Stop failure details unavailable" } };
+  }
 }
 
-function stopErrorCauses(error: unknown): NonNullable<ReturnType<typeof stopErrorDiagnostic>>[] {
-  if (!(error instanceof Error)) return [];
-  // 展开严格停止的聚合错误，按统一日志器的数组上限收集原因。
-  const maxCauses = 32;
-  const seen = new Set<unknown>([error]);
-  const errors = [error];
-  const diagnostics: NonNullable<ReturnType<typeof stopErrorDiagnostic>>[] = [];
-  function add(cause: unknown): void {
-    if (seen.has(cause)) return;
-    const diagnostic = stopErrorDiagnostic(cause);
-    if (diagnostic === undefined) return;
+function boundedStopDiagnostics(reason: unknown): {
+  err: StopDiagnostic;
+  causes?: StopDiagnostic[];
+  causesTruncated?: boolean;
+} {
+  const { diagnostic, causes, causesTruncated } = inspectStopError(reason);
+  const err = diagnostic ?? { message: "Unknown stop failure" };
+  // 为信封字段留余量，并按序列化后的字节计算转义字符的真实开销。
+  const maxBytes = 5_000;
+  let remaining = maxBytes - Buffer.byteLength(JSON.stringify(err));
+  if (remaining < 0) {
+    delete err.stack;
+    remaining = maxBytes - Buffer.byteLength(JSON.stringify(err));
+  }
+  const seen = new Set<unknown>([reason]);
+  const pending = [...(causes ?? [])].reverse();
+  const details: StopDiagnostic[] = [];
+  let truncated = causesTruncated ?? false;
+  // 先记录当前分支的底层错误，避免较长的兄弟分支先用完预算。
+  while (pending.length > 0) {
+    const cause = pending.pop();
+    if (seen.has(cause)) continue;
     seen.add(cause);
-    diagnostics.push(diagnostic);
-    if (cause instanceof Error) errors.push(cause);
-  }
-  for (const current of errors) {
-    add(current.cause);
-    if (diagnostics.length === maxCauses) return diagnostics;
-    if (current instanceof AggregateError) {
-      for (const cause of current.errors as unknown[]) {
-        add(cause);
-        if (diagnostics.length === maxCauses) return diagnostics;
-      }
+    const next = inspectStopError(cause);
+    if (!next.diagnostic) continue;
+    const bytes = Buffer.byteLength(JSON.stringify(next.diagnostic)) + 1;
+    if (details.length === 32 || bytes > remaining) {
+      truncated = true;
+      break;
     }
+    remaining -= bytes;
+    details.push(next.diagnostic);
+    if (next.causesTruncated) truncated = true;
+    if (next.causes) pending.push(...[...next.causes].reverse());
   }
-  return diagnostics;
+  return { err, causes: details.length ? details : undefined, causesTruncated: truncated || undefined };
 }
 
 function logReclamationFailure(message: string, environmentId: string, error: unknown): void {
@@ -71,12 +109,10 @@ function logReclamationFailure(message: string, environmentId: string, error: un
 
   // 每个实例单独记录，避免日志器的数组长度限制吞掉后续失败。
   for (const { instanceId, error: reason } of error.failures) {
-    const causes = stopErrorCauses(reason);
     logger.error(message, {
       environmentId,
       instanceId,
-      err: stopErrorDiagnostic(reason) ?? "Unknown stop failure",
-      causes: causes.length > 0 ? causes : undefined,
+      ...boundedStopDiagnostics(reason),
     });
   }
 }
