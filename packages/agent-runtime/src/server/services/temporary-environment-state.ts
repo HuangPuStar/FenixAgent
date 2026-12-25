@@ -26,8 +26,10 @@ function stopErrorCauses(error: unknown): Error[] {
   const maxCauses = 32;
   const errors = new Set([error]);
   for (const current of errors) {
-    const causes: readonly unknown[] = current instanceof AggregateError ? current.errors : [current.cause];
-    for (const cause of causes) {
+    if (current.cause instanceof Error) errors.add(current.cause);
+    if (errors.size > maxCauses) return [...errors].slice(1);
+    if (!(current instanceof AggregateError)) continue;
+    for (const cause of current.errors as unknown[]) {
       if (cause instanceof Error) errors.add(cause);
       if (errors.size > maxCauses) return [...errors].slice(1);
     }

@@ -120,7 +120,10 @@ test("TTL failure logs identify each failed instance and preserve the reclamatio
       stopInstance: async (id) => {
         if (id === "failed" && stopFails) {
           const cause = Object.assign(new Error("worker unavailable token=synthetic-marker"), { code: "EIO" });
-          throw new AggregateError([new Error("Worker stop failed", { cause })], "Strict stop failed");
+          const aggregateCause = Object.assign(new Error("Stop acknowledgement timed out"), { code: "ETIMEDOUT" });
+          throw new AggregateError([new Error("Worker stop failed", { cause })], "Strict stop failed", {
+            cause: aggregateCause,
+          });
         }
         active.delete(id);
         if (id === "stopped") stopped.resolve();
@@ -178,14 +181,19 @@ test("TTL failure logs identify each failed instance and preserve the reclamatio
             environmentId: "temp-log-regression",
             instanceId: "failed",
             err: expect.objectContaining({ message: "Strict stop failed", stack: expect.any(String) }),
-            causes: [
+            causes: expect.arrayContaining([
+              expect.objectContaining({
+                code: "ETIMEDOUT",
+                message: "Stop acknowledgement timed out",
+                stack: expect.stringContaining("Stop acknowledgement timed out"),
+              }),
               expect.objectContaining({ message: "Worker stop failed" }),
               expect.objectContaining({
                 code: "EIO",
                 message: "worker unavailable token=[REDACTED]",
                 stack: expect.stringContaining("worker unavailable"),
               }),
-            ],
+            ]),
           }),
         ]),
       );
