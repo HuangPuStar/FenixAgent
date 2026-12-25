@@ -97,11 +97,18 @@ async function opList(workspace: string, params: Record<string, unknown>): Promi
   return { entries };
 }
 
-async function opDelete(workspace: string, params: Record<string, unknown>): Promise<{ ok: boolean }> {
+async function opDelete(
+  workspace: string,
+  params: Record<string, unknown>,
+  onDeleted: (path: string) => void,
+): Promise<{ ok: boolean }> {
   const filePath = resolveAndValidate(workspace, params.path as string);
   if (!filePath) throw new Error("Invalid path: path traversal detected");
 
   await rm(filePath, { recursive: true, force: true });
+  // 幂等递归删除无法区分目标已缺失和本次移除，事前检查也有竞态。
+  // 重试可能多触发一次刷新，若出现明显开销或副作用再评估（#452）。
+  onDeleted(relative(workspace, filePath) || ".");
   return { ok: true };
 }
 
@@ -115,6 +122,7 @@ export function setDirectoryRenameBeforeMoveHookForTest(hook?: (destination: str
 async function opRename(
   workspace: string,
   params: Record<string, unknown>,
+  onMoved: (oldPath: string, newPath: string) => void,
 ): Promise<{ oldPath: string; newPath: string }> {
   const oldFilePath = resolveAndValidate(workspace, params.oldPath as string);
   const newFilePath = resolveAndValidate(workspace, params.newPath as string);
@@ -147,7 +155,9 @@ async function opRename(
     }
   }
 
-  return { oldPath: params.oldPath as string, newPath: params.newPath as string };
+  const result = { oldPath: params.oldPath as string, newPath: params.newPath as string };
+  onMoved(relative(workspace, oldFilePath), relative(workspace, newFilePath));
+  return result;
 }
 
 async function opMkdir(workspace: string, params: Record<string, unknown>): Promise<{ path: string }> {
@@ -355,6 +365,23 @@ export async function handleFileOp(
 ): Promise<FileOpResult> {
   const { request_id, operation, params } = msg;
   const environmentId = params.environmentId as string;
+  function notify(kind: FileTransferChange["kind"], path: string, to?: string) {
+    try {
+      onCommitted?.({
+        type: "file_changed",
+        environment_id: environmentId,
+        path,
+        kind,
+        source: msg.source === "agent" || msg.source === "api" ? msg.source : "user",
+        ...(msg.actor_id ? { actor_id: msg.actor_id } : {}),
+        ...(to !== undefined ? { to } : {}),
+      });
+    } catch (error) {
+      // 事件投递失败不能把已提交的文件操作报告为失败。
+      console.error("[file-op] event delivery failed", { kind, requestId: request_id, error });
+    }
+  }
+
   const controller = new AbortController();
 
   if (
@@ -399,15 +426,7 @@ export async function handleFileOp(
           opId: msg.op_id,
           signal: controller.signal,
           limits,
-          onCommitted: () =>
-            onCommitted?.({
-              type: "file_changed",
-              environment_id: environmentId,
-              path: params.path as string,
-              kind: "upload",
-              source: msg.source === "agent" || msg.source === "api" ? msg.source : "user",
-              ...(msg.actor_id ? { actor_id: msg.actor_id } : {}),
-            }),
+          onCommitted: () => notify("upload", params.path as string),
         });
         break;
       case "list":
@@ -426,14 +445,15 @@ export async function handleFileOp(
         data = await opWrite(workspace, params, msg.op_id, controller.signal);
         break;
       case "upload":
-        data = await opUpload(workspace, params, msg.op_id, controller.signal);
+        data = await opUpload(workspace, params, msg.op_id, controller.signal, (path) => notify("upload", path));
         break;
       case "delete":
-        data = await opDelete(workspace, params);
+        data = await opDelete(workspace, params, (path) => notify("delete", path));
         break;
-      case "rename":
-        data = await opRename(workspace, params);
+      case "rename": {
+        data = await opRename(workspace, params, (oldPath, newPath) => notify("rename", oldPath, newPath));
         break;
+      }
       case "mkdir":
         data = await opMkdir(workspace, params);
         break;

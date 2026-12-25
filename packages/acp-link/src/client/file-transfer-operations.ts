@@ -7,12 +7,13 @@ import {
 } from "@fenix/plugin-sdk/workspace-file-transfer";
 import { FileOpError, isErrnoException, mapContentError } from "./file-operation-errors";
 
-/** Upload notification emitted only after a new file has been atomically published. */
+/** Committed workspace change sent over the file WebSocket. */
 export interface FileTransferChange {
   type: "file_changed";
   environment_id: string;
   path: string;
-  kind: "upload";
+  kind: "upload" | "rename" | "delete";
+  to?: string;
   source: "user" | "agent" | "api";
   actor_id?: string;
 }
