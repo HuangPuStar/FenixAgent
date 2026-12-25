@@ -97,11 +97,18 @@ async function opList(workspace: string, params: Record<string, unknown>): Promi
   return { entries };
 }
 
-async function opDelete(workspace: string, params: Record<string, unknown>): Promise<{ ok: boolean }> {
+async function opDelete(
+  workspace: string,
+  params: Record<string, unknown>,
+  onDeleted: (path: string) => void,
+): Promise<{ ok: boolean }> {
   const filePath = resolveAndValidate(workspace, params.path as string);
   if (!filePath) throw new Error("Invalid path: path traversal detected");
 
   await rm(filePath, { recursive: true, force: true });
+  // 幂等递归删除无法区分目标已缺失和本次移除，事前检查也有竞态。
+  // 重试可能多触发一次刷新，若出现明显开销或副作用再评估（#452）。
+  onDeleted(relative(workspace, filePath) || ".");
   return { ok: true };
 }
 
@@ -149,7 +156,7 @@ async function opRename(
   }
 
   const result = { oldPath: params.oldPath as string, newPath: params.newPath as string };
-  onMoved(result.oldPath, result.newPath);
+  onMoved(relative(workspace, oldFilePath), relative(workspace, newFilePath));
   return result;
 }
 
@@ -441,10 +448,7 @@ export async function handleFileOp(
         data = await opUpload(workspace, params, msg.op_id, controller.signal, (path) => notify("upload", path));
         break;
       case "delete":
-        data = await opDelete(workspace, params);
-        // 幂等递归删除无法区分目标已缺失和本次移除，事前检查也有竞态。
-        // 重试可能多触发一次刷新，若出现明显开销或副作用再评估（#452）。
-        notify("delete", params.path as string);
+        data = await opDelete(workspace, params, (path) => notify("delete", path));
         break;
       case "rename": {
         data = await opRename(workspace, params, (oldPath, newPath) => notify("rename", oldPath, newPath));
