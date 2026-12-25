@@ -121,7 +121,12 @@ test("TTL failure logs identify each failed instance and preserve the reclamatio
         if (id === "failed" && stopFails) {
           const cause = Object.assign(new Error("worker unavailable token=synthetic-marker"), { code: "EIO" });
           const aggregateCause = Object.assign(new Error("Stop acknowledgement timed out"), { code: "ETIMEDOUT" });
-          throw new AggregateError([new Error("Worker stop failed", { cause })], "Strict stop failed", {
+          const rejection = {
+            message: "relay unavailable token=synthetic-object-marker",
+            code: "RELAY_UNAVAILABLE",
+            detail: "synthetic-extra-field",
+          };
+          throw new AggregateError([new Error("Worker stop failed", { cause }), rejection], "Strict stop failed", {
             cause: aggregateCause,
           });
         }
@@ -156,6 +161,8 @@ test("TTL failure logs identify each failed instance and preserve the reclamatio
     expect({ exit, stderr }).toEqual({ exit: 0, stderr: "" });
     const stdout = await Bun.file(join(logDir, "stdout.jsonl")).text();
     expect(stdout).not.toContain("synthetic-marker");
+    expect(stdout).not.toContain("synthetic-object-marker");
+    expect(stdout).not.toContain("synthetic-extra-field");
     const entries = stdout
       .trim()
       .split("\n")
@@ -188,6 +195,7 @@ test("TTL failure logs identify each failed instance and preserve the reclamatio
                 stack: expect.stringContaining("Stop acknowledgement timed out"),
               }),
               expect.objectContaining({ message: "Worker stop failed" }),
+              { message: "relay unavailable token=[REDACTED]", code: "RELAY_UNAVAILABLE" },
               expect.objectContaining({
                 code: "EIO",
                 message: "worker unavailable token=[REDACTED]",

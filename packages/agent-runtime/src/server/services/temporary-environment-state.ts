@@ -20,21 +20,47 @@ export class TemporaryEnvironmentStopError extends AggregateError {
   }
 }
 
-function stopErrorCauses(error: unknown): Error[] {
+function stopErrorDiagnostic(error: unknown): Error | string | { message?: string; code?: string } | undefined {
+  if (error instanceof Error || typeof error === "string") return error;
+  if (typeof error !== "object" || error === null) return;
+  const message: unknown = Object.getOwnPropertyDescriptor(error, "message")?.value;
+  const code: unknown = Object.getOwnPropertyDescriptor(error, "code")?.value;
+  const safeMessage =
+    "query" in error || "params" in error
+      ? "Database operation failed"
+      : typeof message === "string"
+        ? message
+        : undefined;
+  const safeCode = typeof code === "string" && /^[A-Z0-9_]{1,32}$/.test(code) ? code : undefined;
+  if (safeMessage !== undefined || safeCode !== undefined) return { message: safeMessage, code: safeCode };
+}
+
+function stopErrorCauses(error: unknown): NonNullable<ReturnType<typeof stopErrorDiagnostic>>[] {
   if (!(error instanceof Error)) return [];
   // 展开严格停止的聚合错误，按统一日志器的数组上限收集原因。
   const maxCauses = 32;
-  const errors = new Set([error]);
+  const seen = new Set<unknown>([error]);
+  const errors = [error];
+  const diagnostics: NonNullable<ReturnType<typeof stopErrorDiagnostic>>[] = [];
+  function add(cause: unknown): void {
+    if (seen.has(cause)) return;
+    const diagnostic = stopErrorDiagnostic(cause);
+    if (diagnostic === undefined) return;
+    seen.add(cause);
+    diagnostics.push(diagnostic);
+    if (cause instanceof Error) errors.push(cause);
+  }
   for (const current of errors) {
-    if (current.cause instanceof Error) errors.add(current.cause);
-    if (errors.size > maxCauses) return [...errors].slice(1);
-    if (!(current instanceof AggregateError)) continue;
-    for (const cause of current.errors as unknown[]) {
-      if (cause instanceof Error) errors.add(cause);
-      if (errors.size > maxCauses) return [...errors].slice(1);
+    add(current.cause);
+    if (diagnostics.length === maxCauses) return diagnostics;
+    if (current instanceof AggregateError) {
+      for (const cause of current.errors as unknown[]) {
+        add(cause);
+        if (diagnostics.length === maxCauses) return diagnostics;
+      }
     }
   }
-  return [...errors].slice(1);
+  return diagnostics;
 }
 
 function logReclamationFailure(message: string, environmentId: string, error: unknown): void {
@@ -49,7 +75,7 @@ function logReclamationFailure(message: string, environmentId: string, error: un
     logger.error(message, {
       environmentId,
       instanceId,
-      err: reason instanceof Error || typeof reason === "string" ? reason : "Unknown stop failure",
+      err: stopErrorDiagnostic(reason) ?? "Unknown stop failure",
       causes: causes.length > 0 ? causes : undefined,
     });
   }
