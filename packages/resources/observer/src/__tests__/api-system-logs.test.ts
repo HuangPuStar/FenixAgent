@@ -167,6 +167,58 @@ describe("API System Logs", () => {
     expect(JSON.stringify(body)).not.toContain("用户的完整提问正文");
   });
 
+  // 长 JSON、损坏 JSON 和缺少消息字段的记录都不能把原始结构化字段带进检索或导出。
+  test("结构化日志始终按字段白名单投影", async () => {
+    const sourceId = "app-2026-09-16";
+    const hidden = "observer-hidden-instance";
+    await writeFile(
+      join(logRoot, "rcs.2026-09-16.log"),
+      [
+        JSON.stringify({
+          levelLabel: "error",
+          instanceId: hidden,
+          causes: [{ message: hidden, stack: "x".repeat(9_000) }],
+          msg: "Stop failed",
+        }),
+        JSON.stringify({ level: 50, levelLabel: "error", instanceId: hidden, stack: "x".repeat(70_000) }),
+        JSON.stringify({ instanceId: hidden, err: { levelLabel: "error", stack: "x".repeat(70_000) } }),
+        JSON.stringify({ instanceId: hidden }),
+        `{"level":50,"levelLabel":"error","instanceId":"${hidden}",`,
+        JSON.stringify({ levelLabel: "info", msg: "Previous error recovered" }),
+      ].join("\n"),
+    );
+    const hiddenSearch = await request(`/api/system/logs/search?sourceId=${sourceId}&q=${hidden}`);
+    expect(await hiddenSearch.json()).toMatchObject({ data: { totalMatches: 0, entries: [] } });
+    const errors = await request(`/api/system/logs/search?sourceId=${sourceId}&errorOnly=true`);
+    expect(await errors.json()).toMatchObject({
+      data: {
+        totalMatches: 3,
+        entries: [
+          { level: "error", message: "Stop failed" },
+          { level: "error", message: "[Unavailable structured log record]" },
+          { level: "error", message: "[Unavailable structured log record]" },
+        ],
+      },
+    });
+    const download = await request(`/api/system/logs/download?sourceId=${sourceId}`);
+    expect(download.status).toBe(200);
+    const text = await download.text();
+    expect(text).not.toContain(hidden);
+    expect(
+      text
+        .trimEnd()
+        .split("\n")
+        .map((line) => JSON.parse(line).message),
+    ).toEqual([
+      "Stop failed",
+      "[Unavailable structured log record]",
+      "[Unavailable structured log record]",
+      "",
+      "[Unavailable structured log record]",
+      "Previous error recovered",
+    ]);
+  });
+
   // §7 红线：token / Cookie / 密码 / 连接串不得出现在响应里——写入侧可能已经违规记了这些内容，
   // 投影层不假定上游干净，出站前按形状脱敏（保留键名与位置，只抹值）。
   test("检索结果对红线内容脱敏", async () => {

@@ -1,4 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
+import { mkdtemp, open, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { resetAllStubs, stubDb } from "@fenix/platform-sdk/testing";
 import { registerCreatedTemporaryEnvironment } from "../../facades/temporary-environment-facade";
 import { createAgentRuntimeModule } from "../../runtime";
@@ -69,6 +72,156 @@ test("TTL assembly retains historical work when runtime termination is unknown",
     "Temporary environment stop failed",
   );
   expect(confirmations).toEqual([]);
+});
+
+// 定时到期和补扫都必须在真实日志中区分未确认实例与严格停止失败，并保留待办直至确认。
+test("TTL failure logs identify each failed instance and preserve the reclamation retry", async () => {
+  const logDir = await mkdtemp(join(tmpdir(), "temporary-environment-log-"));
+  const env = { NODE_ENV: "production", LOG_FORMAT: "json", LOG_DIR: logDir };
+  const code = `
+    import assert from "node:assert/strict";
+    import { initializeApplicationInfrastructure } from "@fenix/platform-sdk/server";
+    import { createAgentRuntimeModule } from "../../runtime";
+    import { bindAgentInstanceRuntimeOperations } from "../services/agent-instance-service";
+    import {
+      recoverExpiredTemporaryEnvironments,
+      scheduleTemporaryEnvironmentExpiry,
+      startTemporaryEnvironmentMaintenance,
+      stopTemporaryEnvironmentMaintenance,
+    } from "../services/temporary-environment-state";
+    import { stubCoreRuntimeFacade, stubEnvironmentRepo } from "../testing";
+
+    const environment = { id: "temp-log-regression", expiresAt: new Date(0), expiryReclaimedAt: null };
+    const instances = ["unconfirmed", "failed", "stopped"].map((id) => ({ id, environmentId: environment.id }));
+    const active = new Set(["failed", "stopped"]);
+    const stopped = Promise.withResolvers();
+    let stopFails = true;
+    const database = {
+      select: (fields) => ({
+        from: () => ({
+          where: () => fields
+            ? Object.assign(Promise.resolve([]), {
+                orderBy: () => ({ limit: async () => environment.expiryReclaimedAt ? [] : [environment] }),
+              })
+            : Promise.resolve(instances),
+        }),
+      }),
+      update: () => ({
+        set: ({ expiryReclaimedAt }) => ({ where: async () => { environment.expiryReclaimedAt = expiryReclaimedAt; } }),
+      }),
+    };
+    initializeApplicationInfrastructure({ database, moduleConfigs: {}, redisConnection: null });
+    stubEnvironmentRepo({ getById: async () => environment });
+    stubCoreRuntimeFacade({ getInstance: (id) => active.has(id) ? { status: "running" } : null });
+    createAgentRuntimeModule();
+    bindAgentInstanceRuntimeOperations({
+      spawnInstance: async () => {},
+      hasActiveInstance: (id) => active.has(id),
+      stopInstance: async (id) => {
+        if (id === "failed" && stopFails) {
+          const cause = Object.assign(new Error("worker unavailable token=synthetic-marker"), { code: "EIO" });
+          const aggregateCause = Object.assign(new Error("Stop acknowledgement timed out"), { code: "ETIMEDOUT" });
+          const rejection = {
+            message: "relay unavailable token=synthetic-object-marker",
+            code: "RELAY_UNAVAILABLE",
+            detail: "synthetic-extra-field",
+          };
+          const revoked = Proxy.revocable({}, {});
+          revoked.revoke();
+          const longErrors = Array.from({ length: 20 }, () => new Error("diagnostic ".repeat(1000)));
+          const late = Object.assign(new Error("relay disconnected"), { code: "RELAY_DISCONNECTED" });
+          throw new AggregateError([new Error("Worker stop failed", { cause }), rejection, revoked.proxy, ...longErrors, late], "Strict stop failed", {
+            cause: aggregateCause,
+          });
+        }
+        active.delete(id);
+        if (id === "stopped") stopped.resolve();
+      },
+    });
+    const deadline = setTimeout(() => { throw new Error("Expiry timer did not stop the instance"); }, 2000);
+    scheduleTemporaryEnvironmentExpiry(environment.id, environment.expiresAt);
+    await stopped.promise;
+    clearTimeout(deadline);
+    await new Promise(setImmediate);
+    assert.equal(environment.expiryReclaimedAt, null);
+    await startTemporaryEnvironmentMaintenance();
+    assert.equal(environment.expiryReclaimedAt, null);
+    active.add("unconfirmed");
+    stopFails = false;
+    await recoverExpiredTemporaryEnvironments();
+    assert.ok(environment.expiryReclaimedAt instanceof Date);
+    stopTemporaryEnvironmentMaintenance();
+  `;
+
+  try {
+    await using output = await open(join(logDir, "stdout.jsonl"), "w+");
+    const child = Bun.spawn([process.execPath, "--eval", code], {
+      cwd: import.meta.dir,
+      env,
+      stdout: output.fd,
+      stderr: "pipe",
+    });
+    const [stderr, exit] = await Promise.all([new Response(child.stderr).text(), child.exited]);
+    expect({ exit, stderr }).toEqual({ exit: 0, stderr: "" });
+    const stdout = await Bun.file(join(logDir, "stdout.jsonl")).text();
+    expect(stdout).not.toContain("synthetic-marker");
+    expect(stdout).not.toContain("synthetic-object-marker");
+    expect(stdout).not.toContain("synthetic-extra-field");
+    expect(
+      stdout
+        .trim()
+        .split("\n")
+        .every((line) => Buffer.byteLength(line) < 8_000),
+    ).toBe(true);
+    const entries = stdout
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    for (const msg of [
+      "Temporary environment stop failed; durable sweep will retry",
+      "Temporary environment reclamation remains pending",
+    ]) {
+      const failures = entries.filter((entry) => entry.msg === msg);
+      expect(failures).toHaveLength(2);
+      expect(failures).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            environmentId: "temp-log-regression",
+            instanceId: "unconfirmed",
+            err: expect.objectContaining({
+              code: "ENVIRONMENT_RUNTIME_UNCONFIRMED",
+              message: "Previous runtime termination is not confirmed",
+              stack: expect.stringContaining("runtime.ts"),
+            }),
+          }),
+          expect.objectContaining({
+            environmentId: "temp-log-regression",
+            instanceId: "failed",
+            err: expect.objectContaining({ message: "Strict stop failed", stack: expect.any(String) }),
+            causesTruncated: true,
+            causes: expect.arrayContaining([
+              expect.objectContaining({
+                code: "ETIMEDOUT",
+                message: "Stop acknowledgement timed out",
+                stack: expect.stringContaining("Stop acknowledgement timed out"),
+              }),
+              expect.objectContaining({ message: "Worker stop failed" }),
+              { message: "relay unavailable token=[REDACTED]", code: "RELAY_UNAVAILABLE" },
+              { message: "Stop failure details unavailable" },
+              expect.objectContaining({ code: "RELAY_DISCONNECTED" }),
+              expect.objectContaining({
+                code: "EIO",
+                message: "worker unavailable token=[REDACTED]",
+                stack: expect.stringContaining("worker unavailable"),
+              }),
+            ]),
+          }),
+        ]),
+      );
+    }
+  } finally {
+    await rm(logDir, { recursive: true, force: true });
+  }
 });
 
 // 本控制面提交的新建冷环境不可能含有上一控制面的进程，允许确认无需启动的环境。

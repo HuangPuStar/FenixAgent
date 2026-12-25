@@ -26,7 +26,10 @@ import {
   listEnvironmentsWithInstances,
   updateWebEnvironment,
 } from "./server/services/environment-web";
-import { bindTemporaryEnvironmentStop } from "./server/services/temporary-environment-state";
+import {
+  bindTemporaryEnvironmentStop,
+  TemporaryEnvironmentStopError,
+} from "./server/services/temporary-environment-state";
 import {
   closeAcpConnectionsForEnvironments,
   closeAllAcpConnections,
@@ -205,12 +208,11 @@ export function createAgentRuntimeModule(): AgentRuntimeModule {
         await agentInstanceService.stopInstanceRuntime(instance, "strict");
       }),
     );
-    const failures = results.filter((result): result is PromiseRejectedResult => result.status === "rejected");
-    if (failures.length)
-      throw new AggregateError(
-        failures.map((result) => result.reason),
-        "Temporary environment stop failed",
-      );
+    const failures = instances.flatMap(({ id: instanceId }, index) => {
+      const result = results[index];
+      return result?.status === "rejected" ? [{ instanceId, error: result.reason as unknown }] : [];
+    });
+    if (failures.length > 0) throw new TemporaryEnvironmentStopError(failures);
   });
   if (!boundRuntime) {
     boundRuntime = createAgentRuntime();
