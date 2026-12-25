@@ -15,7 +15,7 @@ class InMemoryWebSocket {
   sent: string[] = [];
   closeCalls = 0;
   onopen: ((event: Event) => void) | null = null;
-  onmessage: ((event: MessageEvent<string>) => void) | null = null;
+  onmessage: ((event: MessageEvent<string>) => void | Promise<void>) | null = null;
   onerror: ((event: Event) => void) | null = null;
   onclose: ((event: CloseEvent) => void) | null = null;
 
@@ -41,8 +41,8 @@ class InMemoryWebSocket {
     this.onopen?.(new Event("open"));
   }
 
-  message(data: string): void {
-    this.onmessage?.(new MessageEvent("message", { data }));
+  message(data: string) {
+    return this.onmessage?.(new MessageEvent("message", { data }));
   }
 
   error(): void {
@@ -100,7 +100,7 @@ function runIntervals(): void {
 describe("createAcpClient round 68 离线生命周期分支", () => {
   beforeEach(() => {
     // 本组只验证文件通道生命周期，避免聊天转发启动外部 Agent 进程。
-    const sessionSend = spyOn(SessionManager.prototype, "sendData").mockImplementation(() => {});
+    const sessionSend = spyOn(SessionManager.prototype, "sendData").mockResolvedValue(true);
     restoreSessionSend = () => sessionSend.mockRestore();
     InMemoryWebSocket.instances = [];
     InMemoryWebSocket.remainingFileWsConstructionFailures = 0;
@@ -154,10 +154,9 @@ describe("createAcpClient round 68 离线生命周期分支", () => {
     const mainSocket = InMemoryWebSocket.instances[0];
     if (!mainSocket) throw new Error("main socket was not created");
     mainSocket.open();
-    mainSocket.message(
+    await mainSocket.message(
       '{"type":"registered","protocol_version":2,"server_epoch":"epoch-test","clean_slate_required":true}',
     );
-    await Bun.sleep(0);
     const fileSocket = InMemoryWebSocket.instances[1];
     if (!fileSocket) throw new Error("file socket was not created");
     fileSocket.open();
@@ -175,10 +174,9 @@ describe("createAcpClient round 68 离线生命周期分支", () => {
     const mainSocket = InMemoryWebSocket.instances[0];
     if (!mainSocket) throw new Error("main socket was not created");
     mainSocket.open();
-    mainSocket.message(
+    await mainSocket.message(
       '{"type":"registered","protocol_version":2,"server_epoch":"epoch-test","clean_slate_required":true}',
     );
-    await Bun.sleep(0);
     const fileSocket = InMemoryWebSocket.instances[1];
     if (!fileSocket) throw new Error("file socket was not created");
     fileSocket.open();
@@ -196,10 +194,9 @@ describe("createAcpClient round 68 离线生命周期分支", () => {
     await waitForSockets(1);
     const mainSocket = InMemoryWebSocket.instances[0];
     if (!mainSocket) throw new Error("main socket was not created");
-    mainSocket.message(
+    await mainSocket.message(
       '{"type":"registered","protocol_version":2,"server_epoch":"epoch-test","clean_slate_required":true}',
     );
-    await Bun.sleep(0);
     const fileSocket = InMemoryWebSocket.instances[1];
     if (!fileSocket) throw new Error("file socket was not created");
 
@@ -220,10 +217,9 @@ describe("createAcpClient round 68 离线生命周期分支", () => {
     await waitForSockets(1);
     const mainSocket = InMemoryWebSocket.instances[0];
     if (!mainSocket) throw new Error("main socket was not created");
-    mainSocket.message(
+    await mainSocket.message(
       '{"type":"registered","protocol_version":2,"server_epoch":"epoch-test","clean_slate_required":true}',
     );
-    await Bun.sleep(0);
     const fileSocket = InMemoryWebSocket.instances[1];
     if (!fileSocket) throw new Error("file socket was not created");
     if (readyState === 1) fileSocket.open();
@@ -257,15 +253,14 @@ describe("createAcpClient round 68 离线生命周期分支", () => {
       await release;
     });
 
-    const handle = createAcpClient(config);
+    const handle = createAcpClient({ ...config, cwd: registryRoot });
     handles.push(handle);
     await waitForSockets(1);
     const mainSocket = InMemoryWebSocket.instances[0];
     if (!mainSocket) throw new Error("main socket was not created");
-    mainSocket.message(
+    await mainSocket.message(
       '{"type":"registered","protocol_version":2,"server_epoch":"epoch-test","clean_slate_required":true}',
     );
-    await Bun.sleep(0);
     const operation = handleFileOp({
       type: "file_op",
       request_id: "zip-close",
@@ -300,14 +295,13 @@ describe("createAcpClient round 68 离线生命周期分支", () => {
       await release;
     });
 
-    handles.push(createAcpClient(config));
+    handles.push(createAcpClient({ ...config, cwd: registryRoot }));
     await waitForSockets(1);
     const mainSocket = InMemoryWebSocket.instances[0];
     if (!mainSocket) throw new Error("main socket was not created");
-    mainSocket.message(
+    await mainSocket.message(
       '{"type":"registered","protocol_version":2,"server_epoch":"epoch-test","clean_slate_required":true}',
     );
-    await Bun.sleep(0);
     const operation = handleFileOp({
       type: "file_op",
       request_id: "zip-reconnect",
@@ -329,10 +323,9 @@ describe("createAcpClient round 68 离线生命周期分支", () => {
     handles.push(createAcpClient(config));
     await waitForSockets(1);
     const mainSocket = InMemoryWebSocket.instances[0]!;
-    mainSocket.message(
+    await mainSocket.message(
       '{"type":"registered","protocol_version":2,"server_epoch":"epoch-test","clean_slate_required":true}',
     );
-    await Bun.sleep(0);
     InMemoryWebSocket.instances[1]!.closed();
     expect(timeoutCallbacks.size).toBe(1);
     mainSocket.message(
@@ -351,10 +344,9 @@ describe("createAcpClient round 68 离线生命周期分支", () => {
     const mainSocket = InMemoryWebSocket.instances[0];
     if (!mainSocket) throw new Error("main socket was not created");
 
-    mainSocket.message(
+    await mainSocket.message(
       '{"type":"registered","protocol_version":2,"server_epoch":"epoch-test","clean_slate_required":true}',
     );
-    await Bun.sleep(0);
 
     expect(timeoutCallbacks.size).toBe(1);
 

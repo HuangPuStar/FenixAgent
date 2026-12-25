@@ -1,11 +1,17 @@
 import type { ChildProcess } from "node:child_process";
+import type { EventEmitter } from "node:events";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import type * as acp from "@agentclientprotocol/sdk";
 import { type AgentLaunchSpec, bindWorkspaceFiles } from "@fenix/plugin-sdk";
 import { type AcpDispatcher, type AcpSessionState, createAcpSessionState } from "../acp-dispatcher.js";
 import { stopAgentProcess } from "../stop-agent-process.js";
-import { registerWorkspace, unregisterWorkspace } from "./workspace-registry.js";
+import {
+  acquireWorkspace,
+  registerWorkspace,
+  retryWorkspacePersistence,
+  type WorkspaceLease,
+} from "./workspace-registry.js";
 
 // 四种引擎类型
 export type AgentType = "opencode" | "ccb" | "claude-code" | "peri";
@@ -40,6 +46,7 @@ interface InstanceState {
   instanceId: string;
   launchSpec: AgentLaunchSpec;
   workspace: string;
+  lease?: WorkspaceLease;
   process: ChildProcess | null;
   connection: acp.ClientSideConnection | null;
   capabilities: Record<string, unknown> | null;
@@ -64,6 +71,7 @@ interface InstanceState {
  */
 export class InstanceManager {
   private instances = new Map<string, InstanceState>();
+  private readonly pending = new Map<string, Promise<unknown>>();
   private readonly workspaceRoot: string;
   private readonly defaultEngine: string;
   private readonly handlers: Map<string, EngineHandler>;
@@ -88,7 +96,29 @@ export class InstanceManager {
     return handler;
   }
 
-  async prepare(
+  // 同一实例的 refresh、换代与清场必须排队，不同实例仍可并行准备。
+  private serialize<T>(id: string, operation: () => Promise<T>): Promise<T> {
+    const previous = this.pending.get(id);
+    const result = (previous ? previous.then(operation, operation) : operation()).finally(() => {
+      if (this.pending.get(id) === result) this.pending.delete(id);
+    });
+    this.pending.set(id, result);
+    return result;
+  }
+
+  prepare(
+    instanceId: string,
+    launchSpec: AgentLaunchSpec,
+    engineType: string | undefined,
+    runtimeGeneration: number,
+    serverEpoch: string,
+  ): Promise<void> {
+    return this.serialize(instanceId, () =>
+      this.prepareInstance(instanceId, launchSpec, engineType, runtimeGeneration, serverEpoch),
+    );
+  }
+
+  private async prepareInstance(
     instanceId: string,
     launchSpec: AgentLaunchSpec,
     engineType: string | undefined,
@@ -101,8 +131,11 @@ export class InstanceManager {
     // 传输 DTO 在机器边界重定位，start 与 refresh 保存的都是实际 workspace 的环境快照。
     launchSpec = bindWorkspaceFiles(launchSpec, workspace);
     const existing = this.instances.get(instanceId);
+    if (existing && existing.serverEpoch === serverEpoch && existing.runtimeGeneration > runtimeGeneration) {
+      throw new Error("Agent runtime fence mismatch; prepare rejected");
+    }
     if (existing && (existing.runtimeGeneration !== runtimeGeneration || existing.serverEpoch !== serverEpoch)) {
-      await this.stop(instanceId, existing.runtimeGeneration, existing.serverEpoch);
+      await this.stopInstance(instanceId, existing.runtimeGeneration, existing.serverEpoch);
     }
     const current = this.instances.get(instanceId);
 
@@ -113,13 +146,22 @@ export class InstanceManager {
       throw new Error(`Cannot change workspace for running instance ${instanceId}`);
     }
 
-    await mkdir(workspace, { recursive: true });
-
-    if (launchSpec.environmentId) {
-      await registerWorkspace(launchSpec.environmentId, workspace);
+    const environmentId = launchSpec.environmentId;
+    const lease = current?.lease ?? (environmentId ? acquireWorkspace(environmentId, workspace) : undefined);
+    try {
+      await mkdir(workspace, { recursive: true });
+      if (environmentId) await registerWorkspace(environmentId, workspace);
+      await handler.prepareWorkspace(workspace, launchSpec);
+    } catch (error) {
+      if (!current) {
+        try {
+          await lease?.release();
+        } catch (cleanupError) {
+          throw new AggregateError([error, cleanupError], "Workspace preparation and cleanup failed");
+        }
+      }
+      throw error;
     }
-
-    await handler.prepareWorkspace(workspace, launchSpec);
 
     if (current) {
       // 在线实例刷新只替换配置快照，必须保留 process/connection/dispatcher/sessionState；
@@ -133,6 +175,7 @@ export class InstanceManager {
       instanceId,
       launchSpec,
       workspace,
+      lease,
       process: null,
       connection: null,
       capabilities: null,
@@ -150,17 +193,52 @@ export class InstanceManager {
   async start(
     instanceId: string,
     send: (message: unknown) => void,
+    runtimeGeneration?: number,
+    serverEpoch?: string,
   ): Promise<{ capabilities: Record<string, unknown> }> {
-    const state = this.instances.get(instanceId);
-    if (!state) throw new Error(`Instance ${instanceId} not prepared`);
-
-    const handler = this.getHandler(state.agentType);
-    return handler.startInstance({ state, instanceId, send });
+    return this.serialize(instanceId, async () => {
+      const state = this.instances.get(instanceId);
+      if (!state) throw new Error(`Instance ${instanceId} not prepared`);
+      if (
+        runtimeGeneration !== undefined &&
+        (state.runtimeGeneration !== runtimeGeneration || state.serverEpoch !== serverEpoch)
+      )
+        throw new Error("Agent runtime fence mismatch; start rejected");
+      if (state.capabilities) return { capabilities: state.capabilities };
+      const handler = this.getHandler(state.agentType);
+      const result = await handler.startInstance({ state, instanceId, send }).catch(async (error: unknown) => {
+        try {
+          await this.stopInstance(instanceId, state.runtimeGeneration, state.serverEpoch);
+        } catch (cleanupError) {
+          throw new AggregateError([error, cleanupError], "Instance startup and cleanup failed");
+        }
+        throw error;
+      });
+      state.capabilities = result.capabilities;
+      if (state.lease) state.lease.running = true;
+      if (state.process) {
+        // Bun 的 ChildProcess 类型缺少 EventEmitter 成员。旧代迟到的退出不能清理后继实例。
+        const child = state.process as unknown as Pick<EventEmitter, "once">;
+        const exited = () => {
+          if (state.lease) state.lease.running = false;
+          void this.serialize(instanceId, async () => {
+            if (this.instances.get(instanceId) === state) await this.stopInstance(instanceId);
+          }).catch((error) => console.error("[instance-manager] exit cleanup failed", error));
+        };
+        if (state.process.exitCode != null || state.process.signalCode != null) exited();
+        else child.once("exit", exited);
+      }
+      return result;
+    });
   }
 
-  async stop(instanceId: string, runtimeGeneration?: number, serverEpoch?: string): Promise<void> {
+  stop(instanceId: string, runtimeGeneration?: number, serverEpoch?: string): Promise<void> {
+    return this.serialize(instanceId, () => this.stopInstance(instanceId, runtimeGeneration, serverEpoch));
+  }
+
+  private async stopInstance(instanceId: string, runtimeGeneration?: number, serverEpoch?: string): Promise<void> {
     const state = this.instances.get(instanceId);
-    if (!state) return;
+    if (!state) return retryWorkspacePersistence();
     if (
       runtimeGeneration !== undefined &&
       (state.runtimeGeneration !== runtimeGeneration || state.serverEpoch !== serverEpoch)
@@ -176,21 +254,20 @@ export class InstanceManager {
       await handler.stopInstance(state);
     }
 
-    if (state.launchSpec?.environmentId) {
-      await unregisterWorkspace(state.launchSpec.environmentId).catch(() => {});
-    }
-
     state.process = null;
     state.connection = null;
     state.dispatcher = null;
 
     this.instances.delete(instanceId);
+    await state.lease?.release();
     console.log(`[instance-manager] stopped: ${instanceId}`);
   }
 
   /** 服务 epoch 切换时停止并遗忘全部旧 runtime，完成后才允许确认 clean-slate。 */
   async cleanSlate(): Promise<void> {
-    await Promise.all([...this.instances.keys()].map((instanceId) => this.stop(instanceId)));
+    const ids = new Set([...this.instances.keys(), ...this.pending.keys()]);
+    await Promise.all([...ids].map((instanceId) => this.stop(instanceId)));
+    await retryWorkspacePersistence();
   }
 
   getConnection(instanceId: string): acp.ClientSideConnection | null {

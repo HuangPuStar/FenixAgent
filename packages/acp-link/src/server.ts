@@ -243,10 +243,6 @@ export function createAcpClient(config: ServerConfig): AcpServerHandle {
   };
   const instanceMgr = new InstanceManager(handlers, config.cwd || process.cwd(), config.agentType ?? "peri");
 
-  // 从磁盘加载 workspace 映射（acp-link 重启后恢复）
-  initRegistry(cwd).catch((err) => {
-    console.error("[acp-client] Failed to load workspace registry:", err);
-  });
   const url = `${config.rcsUrl}/acp/ws?secret=${encodeURIComponent(config.rcsSecret ?? "")}`;
   let ws: WebSocket | null = null;
   let fileWs: WebSocket | null = null;
@@ -322,7 +318,9 @@ export function createAcpClient(config: ServerConfig): AcpServerHandle {
     if (manualClose) return;
     const connectionStartedAt = Date.now();
     let registered = false;
-    ws = new WebSocket(url);
+    const socket = new WebSocket(url);
+    ws = socket;
+    serverEpoch = null;
 
     ws.onopen = () => {
       reconnectAttempt = 0;
@@ -340,6 +338,7 @@ export function createAcpClient(config: ServerConfig): AcpServerHandle {
     };
 
     ws.onmessage = async (event) => {
+      if (ws !== socket || manualClose) return;
       try {
         const msg = JSON.parse(event.data as string);
         switch (msg.type) {
@@ -352,8 +351,18 @@ export function createAcpClient(config: ServerConfig): AcpServerHandle {
               ws?.close(4406, "incompatible machine protocol");
               break;
             }
+            serverEpoch = null;
+            await registryReady;
+            if (manualClose || ws !== socket || socket.readyState >= 2) return;
+            try {
+              await instanceMgr.cleanSlate();
+            } catch (error) {
+              console.error("[acp-client] clean slate failed", error);
+              socket.close();
+              return;
+            }
+            if (manualClose || ws !== socket || socket.readyState >= 2) return;
             serverEpoch = msg.server_epoch;
-            await instanceMgr.cleanSlate();
             ws!.send(
               JSON.stringify({
                 type: "clean_slate_confirmed",
@@ -610,7 +619,7 @@ export function createAcpClient(config: ServerConfig): AcpServerHandle {
           case "session_end": {
             const instId = (msg.instance_id as string) ?? (msg.session_id as string);
             if (instId && instanceMgr.hasInstance(instId)) {
-              instanceMgr.stop(instId);
+              await instanceMgr.stop(instId);
             } else {
               sessionMgr.endSession(msg.session_id as string);
             }
@@ -676,7 +685,12 @@ export function createAcpClient(config: ServerConfig): AcpServerHandle {
                   );
                 }
               };
-              const result = await instanceMgr.start(instId, relaySend);
+              const result = await instanceMgr.start(
+                instId,
+                relaySend,
+                msg.runtime_generation as number,
+                msg.server_epoch as string,
+              );
               ws!.send(
                 JSON.stringify({
                   type: "start_result",
@@ -874,6 +888,10 @@ export function createAcpClient(config: ServerConfig): AcpServerHandle {
     console.log(`[acp-client] disconnected (${reason}), reconnecting in ${delay}ms (attempt ${reconnectAttempt})`);
   }
 
+  // 晚到的旧快照不能覆盖新 prepare 或 stop 已提交的映射。
+  const registryReady = initRegistry(cwd).catch((error) => {
+    console.error("[acp-client] Failed to load workspace registry:", error);
+  });
   connect();
 
   return {

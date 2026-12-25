@@ -5,6 +5,7 @@ import { createElicitationHandler } from "../elicitation.js";
 import { ACP_METHOD, createNotification } from "../json-rpc.js";
 import { buildPeriCapabilityMeta, isPeriTaskNotificationMethod } from "../peri-task-capability.js";
 import { buildAgentProcessEnv } from "../spawn-env.js";
+import { stopAgentProcess } from "../stop-agent-process.js";
 
 /** 仅提取安全的事件 discriminator，诊断日志不得输出 event_json 内容。 */
 function readPeriAgentEventType(eventJson: unknown): string {
@@ -47,6 +48,7 @@ export async function spawnAcpAgent(
   workspace: string,
   launchSpecEnv: Record<string, string> | undefined,
   send: (message: unknown) => void,
+  initializeTimeoutMs = 30_000,
 ): Promise<SpawnResult> {
   const spawnEnv = buildAgentProcessEnv(launchSpecEnv);
 
@@ -174,7 +176,7 @@ export async function spawnAcpAgent(
   );
 
   const periMeta = buildPeriCapabilityMeta();
-  const initResult = await connection.initialize({
+  const initializing = connection.initialize({
     protocolVersion: acp.PROTOCOL_VERSION,
     clientInfo: { name: "rcs-remote", version: "1.0.0" },
     clientCapabilities: {
@@ -188,6 +190,21 @@ export async function spawnAcpAgent(
       ...(Object.keys(periMeta).length > 0 ? { _meta: periMeta } : {}),
     },
   });
+  // 同实例 stop 排在 start 后。未交付给 handler 的进程必须在握手失败时由这里回收。
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("ACP initialization timed out")), initializeTimeoutMs);
+  });
+  const initResult = await Promise.race([initializing, timeout])
+    .catch(async (error: unknown) => {
+      try {
+        await stopAgentProcess(proc);
+      } catch (cleanupError) {
+        throw new AggregateError([error, cleanupError], "ACP initialization and cleanup failed");
+      }
+      throw error;
+    })
+    .finally(() => clearTimeout(timer));
   console.log(
     "[acp-spawn-helper] agent initialized:",
     `protocolVersion=${initResult.protocolVersion}`,

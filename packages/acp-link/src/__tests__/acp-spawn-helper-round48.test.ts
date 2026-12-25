@@ -11,7 +11,7 @@ interface Harness {
 }
 
 class TestAgent {
-  initialize(params: acp.schema.InitializeRequest) {
+  initialize(params: Parameters<acp.ClientSideConnection["initialize"]>[0]) {
     return {
       protocolVersion: params.protocolVersion,
       agentCapabilities: { loadSession: true, sessionCapabilities: { list: {} } },
@@ -39,10 +39,12 @@ function createHarness(): Harness {
   const stdout = new PassThrough();
   const process = { stdin, stdout } as unknown as childProcess.ChildProcess;
   const calls: Harness["calls"] = [];
-  spyOn(childProcess, "spawn").mockImplementation((executable, args, options) => {
+  // 测试管道只实现 helper 使用的三参数重载。
+  const spawn = (executable: string, args: readonly string[], options: childProcess.SpawnOptions) => {
     calls.push({ executable, args: [...(args ?? [])], options: options ?? {} });
     return process;
-  });
+  };
+  spyOn(childProcess, "spawn").mockImplementation(spawn as typeof childProcess.spawn);
   const agent = new acp.AgentSideConnection(
     () => new TestAgent() as never,
     acp.ndJsonStream(Writable.toWeb(stdout), Readable.toWeb(stdin)),
@@ -289,4 +291,18 @@ describe("spawnAcpAgent round48 内存 ACP 管道", () => {
 
     expect(harness.sent).toEqual([]);
   });
+});
+
+// 初始化卡住不能无限阻塞同实例的 stop 和清场；真实子进程须收到 EOF。
+test("ACP 初始化超时后回收未就绪进程", async () => {
+  const { mkdtemp, rm, readFile } = await import("node:fs/promises");
+  const dir = await mkdtemp("/tmp/acp-init-");
+  try {
+    const script =
+      'process.stdin.resume();process.stdin.on("end",()=>require("node:fs").writeFileSync("drained","yes"));setTimeout(()=>process.exit(1),2500).unref()';
+    await expect(spawnAcpAgent(process.execPath, ["-e", script], dir, {}, () => {}, 500)).rejects.toThrow("timed out");
+    expect(await readFile(`${dir}/drained`, "utf8")).toBe("yes");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
