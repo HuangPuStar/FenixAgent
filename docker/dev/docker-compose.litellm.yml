@@ -39,7 +39,7 @@ services:
 
     litellm:
         # 发布版本（固定 tag）：升级时更新本行，与 docker/litellm/ 的同名服务保持一致（文档 §13 硬约束 7）。
-        image: ghcr.io/berriai/litellm:v1.93.0
+        image: ghcr.io/berriai/litellm:v1.108.35
         container_name: fenix-litellm
         profiles: ["litellm"]
         restart: unless-stopped

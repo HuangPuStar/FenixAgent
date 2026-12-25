@@ -40,8 +40,8 @@ compose 的项目目录就是本目录，插值只读同目录 `.env`，不需�
   `docker/main/docker-compose.yml`），本目录的编排只以 `external: true` 引用它。单独跑本目录前先起主服务项目，
   否则 `up` 会报 `network fenix-server declared as external, but could not be found`。
 - `LITELLM_MASTER_KEY` / `LITELLM_SALT_KEY` / `LITELLM_DB_PASSWORD` 都在本目录 `.env` 里填（三者缺失即启动失败）。
-- 宿主可拉取 `ghcr.io/berriai/litellm:v1.93.0` 与 `postgres:16-alpine`（后者是栈内 `litellm-postgres` 用的镜像）。
-- 宿主端口：本目录只发布 `LITELLM_PORT`（默认 4000，只绑回环）；`litellm-postgres` 不发布任何宿主端口。
+- 宿主可拉取 `ghcr.io/berriai/litellm:v1.108.35`（LTS）与 `postgres:16-alpine`。
+- 生产编排默认向所有宿主网卡发布 `LITELLM_PORT`（默认 4000），供外部沙盒访问。部署前请限制访问来源并设置 `LITELLM_UI_PASSWORD`。`litellm-postgres` 不发布宿主端口。
 
 **库与角色不用手工建，也没有一次性初始化服务**：库 `litellm` 与角色 `litellm` 由 `litellm-postgres` 镜像的
 `POSTGRES_USER` / `POSTGRES_DB` 在数据目录初始化时直接建好（原先的 `litellm-db-init` 与 `init-db.sh` 已删除），
@@ -54,8 +54,8 @@ compose 的项目目录就是本目录，插值只读同目录 `.env`，不需�
 | `LITELLM_MASTER_KEY` | 本目录 `.env` | 必需 | 网关管理密钥；必须与主服务 env 的 `RCS_MODEL_GATEWAY_ADMIN_KEY` 同值（随主服务启动时由 `deploy.sh` 导出主服务 env 带入） |
 | `LITELLM_SALT_KEY` | 本目录 `.env` | 必需 | 库内 Provider 凭据的加密盐；已有数据时填回原值，换值后旧凭据解不开 |
 | `LITELLM_DB_PASSWORD` | 本目录 `.env` | 必需 | 栈内 `litellm-postgres` 里 `litellm` 角色的口令：实例的 `POSTGRES_PASSWORD` 与 `DATABASE_URL` 两处同值，取值要 URL 安全（嵌进连接串），用 `openssl rand -hex 32` 生成。改动只在数据目录为空时写入数据库（见「本目录自带的 PostgreSQL」） |
-| `LITELLM_PORT` | 本目录 `.env` | 默认 4000 | 宿主回环端口（`127.0.0.1`），本地源码运行与管理页用 |
-| `LITELLM_UI_PASSWORD` | 本目录 `.env` | 默认 `admin`（compose 内置） | 控制台口令；对回环以外暴露前必须改 |
+| `LITELLM_PORT` | 本目录 `.env` | 默认 4000 | 宿主发布端口，开发编排才只绑定回环地址 |
+| `LITELLM_UI_PASSWORD` | 本目录 `.env` | 默认 `admin`（compose 内置） | 生产部署前请设置独立强口令 |
 | `RCS_MODEL_GATEWAY_BASE_URL` | 主服务 env | 启用网关时必填 | 平台访问网关的**基址**，取值见下节 |
 | `RCS_MODEL_GATEWAY_ADMIN_KEY` | 主服务 env | 启用网关时必填 | = `LITELLM_MASTER_KEY` |
 | `RCS_MODEL_GATEWAY_CREDENTIAL_ENCRYPTION_KEY` | 主服务 env | 启用网关时必填 | Virtual Key 的本地加密密钥（32 字节随机串，`openssl rand -hex 32`） |
@@ -134,22 +134,8 @@ docker compose -f docker/litellm/docker-compose.yml exec -T litellm-postgres \
 两个键的区别是**给谁用**：`RCS_MODEL_GATEWAY_BASE_URL` 由平台进程访问（容器形态用服务名 `litellm`），
 `RCS_MODEL_GATEWAY_ADMIN_UI_URL` 由**管理员浏览器**访问（必须是浏览器能解析的地址，不能用服务名）。
 
-（表里的 `/litellm` 前缀来自 compose 的 `SERVER_ROOT_PATH`，依据与判定方法见下一小节；首次部署请先跑那条命令确认。）
-
-### 待确认：`/litellm` 前缀
-
-`SERVER_ROOT_PATH: "/litellm"` 写死在本目录 compose 里，而适配器是纯字符串拼接（`${baseUrl}${path}`，路径不含
-前缀，见 `packages/model-gateway-litellm/src/client.ts` 与它 `__tests__` 里断言的 `http://litellm.test/key/generate`），
-所以平台基址与浏览器 UI 地址**要么都带 `/litellm`、要么都不带**。现有证据只够指向「都带」：提交 `904aecd1b`
-（`docs: 模型网关部署相关`）给当时的生产模板（`docker/prod/.env.example`，已退役）的示例把 UI 写成 `…/litellm/ui/`；但同一提交里基址又
-写作 `http://litellm:4000`（不带前缀），两者只有一个是当前镜像 v1.93.0 的实际行为。**确认方法**（启动后一条命令
-即可判定，200 的那个是对的）：
-
-```bash
-for u in http://127.0.0.1:4000/litellm/health http://127.0.0.1:4000/health; do
-  printf '%s -> ' "$u"; curl -s -o /dev/null -w '%{http_code}\n' "$u"
-done
-```
+本编排使用 `SERVER_ROOT_PATH=/litellm`，平台基址和浏览器控制台地址都带 `/litellm` 前缀。
+适配器直接将路径拼到平台基址后，例如 `/litellm/model/info`。首次部署按「验证」检查就绪状态。
 
 ## 数据与迁移
 
@@ -226,14 +212,22 @@ docker volume rm litellm_litellm-postgres-data   # 不可逆：删掉这一份�
 数据在本目录 `./data/postgres`（共享实例时期在 `docker/common/data/postgres`，那边的备份口径已作废）：
 
 ```bash
-# 只备份网关库（在本目录的实例里导出；容器内 local socket 免口令）
+# 只备份网关库，导出成功后将备份妥善保存在受限目录。
+umask 077
 docker compose -f docker/litellm/docker-compose.yml exec -T litellm-postgres \
-  pg_dump -U litellm -Fc litellm > litellm-$(date +%Y%m%d).dump
-
-# 恢复（先删库里已有对象；恢复后 LITELLM_SALT_KEY 必须与备份时同值）
-docker compose -f docker/litellm/docker-compose.yml exec -T litellm-postgres \
-  pg_restore -U litellm -d litellm --clean --if-exists < litellm-YYYYmmdd.dump
+  pg_dump -U litellm -Fc litellm > litellm-$(date +%Y%m%d-%H%M%S).dump
 ```
+
+恢复时保持网关停机，**只向空的 `litellm` 库恢复**。旧备份不含新版新增的表和外键，直接覆盖会残留对象或触发依赖错误。
+在本编排中，先停止网关及其数据库容器，再将原 `docker/litellm/data/postgres` 目录移到安全位置保留。
+确认挂载源为空后，只启动 `litellm-postgres`，等其健康后再导入。将下方文件名换成实际备份路径。
+
+```bash
+docker compose -f docker/litellm/docker-compose.yml exec -T litellm-postgres \
+  pg_restore -U litellm -d litellm --single-transaction --exit-on-error < litellm-YYYYmmdd-HHMMSS.dump
+```
+
+恢复失败时保持网关停机。确认命令成功、关键表记录与备份一致后，使用与备份匹配的镜像和原 `LITELLM_SALT_KEY` 启动网关。
 
 整实例口径见 `docs/operations/backup-and-restore.md`，但那里的 PostgreSQL 指**主服务自己的**实例
 （`docker/main/data/postgres`，dev 形态在仓库根 `./data/postgres`）：网关库不在那份目录里，要单独备份——或者按
@@ -251,7 +245,8 @@ docker compose -f docker/litellm/docker-compose.yml exec -T litellm-postgres \
 ## 验证
 
 ```bash
-curl -fsS http://127.0.0.1:4000/litellm/health        # 预期 200（前缀语义见「待确认」）
+# 就绪探针预期 200。模型检查 /litellm/health 需要认证，匿名访问会返回 401。
+curl -fsS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:4000/litellm/health/readiness
 
 # 栈内实例先健康（litellm 以它为准）
 docker compose -f docker/litellm/docker-compose.yml ps litellm-postgres    # 期望 healthy
@@ -273,14 +268,20 @@ docker compose -f docker/litellm/docker-compose.yml ps
 
 ## 升级
 
-改本目录 `docker-compose.yml` 的 `image` 行为目标版本（固定版本，不用 `latest`、不做变量插值），然后：
+先暂停网关业务流量和 Fenix 侧密钥、预算等管理操作，等待在途请求结束，按「备份与恢复」单独备份网关库并保留原 `LITELLM_SALT_KEY`。
+新镜像启动时会自动执行待应用的网关库迁移。
+生产与开发编排使用相同的固定镜像版本。在仓库根目录执行：
 
 ```bash
-cd <仓库根>
-docker compose -f docker/litellm/docker-compose.yml pull
-docker compose -f docker/litellm/docker-compose.yml up -d
+docker compose -f docker/litellm/docker-compose.yml pull litellm
+docker compose -f docker/litellm/docker-compose.yml up -d litellm
 ```
 
-升级不需要额外的建库步骤：库与角色由 `litellm-postgres` 镜像在数据目录初始化时建好，`up -d` 会先等它 healthy
-（见「数据与迁移」）。升级后核对管理页与平台的模型同步；跨大版本前先备份（口径见「备份与恢复」——网关库在本目录
-`./data/postgres`，PostgreSQL 数据目录不能降级）。
+放行业务流量前核对模型目录、用户预算和密钥归属。恢复流量后验证已有 Virtual Key 的调用和用量入账。
+
+### 回滚
+
+1. **尚未恢复业务写入**时，停止网关，按「备份与恢复」将升级前备份导入空库。恢复成功后，再用旧镜像启动并验证。
+2. **已有业务写入**时，先暂停流量与管理操作，保留当前网关库和 Fenix 凭证映射。旧快照会丢失期间的变更，优先在当前库上修复。
+   如必须恢复旧快照，保持隔离，核对快照后的密钥变更、预算和消费记录。在 LiteLLM 重新禁用期间撤销的密钥，
+   对 Fenix 中仍有效但网关缺失的密钥映射逐一作废并重新签发。确认撤销仍生效、有效映射可用、账目已核对后才恢复流量。
