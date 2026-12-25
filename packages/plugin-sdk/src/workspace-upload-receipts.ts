@@ -37,6 +37,7 @@ export async function runWorkspaceUpload(
       while (receipts.size >= MAX_RECEIPTS) receipts.delete(receipts.keys().next().value!);
       receipts.set(key, { fingerprint, result: { ...result }, expiresAt: now + RECEIPT_TTL_MS });
     }
+    options.onCommitted?.();
     return result;
   } finally {
     release();

@@ -89,6 +89,8 @@ export async function resolveWorkspaceFileParent(workspace: string, path: string
 
 /** Explicit overwrite is required for conditional replacement. */
 export interface WorkspaceUploadOptions {
+  /** Called after publication, excluding receipt replays. */
+  onCommitted?: () => void;
   /** Cancellation fences the final rename even if a pending filesystem call completes later. */
   signal?: AbortSignal;
   overwrite?: boolean;
