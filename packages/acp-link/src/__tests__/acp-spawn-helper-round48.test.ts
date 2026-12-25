@@ -3,6 +3,7 @@ import * as childProcess from "node:child_process";
 import { PassThrough, Readable, Writable } from "node:stream";
 import * as acp from "@agentclientprotocol/sdk";
 import { spawnAcpAgent } from "../client/acp-spawn-helper.js";
+import { InstanceManager } from "../client/instance-manager.js";
 
 interface Harness {
   agent: acp.AgentSideConnection;
@@ -11,7 +12,7 @@ interface Harness {
 }
 
 class TestAgent {
-  initialize(params: acp.schema.InitializeRequest) {
+  initialize(params: Parameters<acp.ClientSideConnection["initialize"]>[0]) {
     return {
       protocolVersion: params.protocolVersion,
       agentCapabilities: { loadSession: true, sessionCapabilities: { list: {} } },
@@ -39,10 +40,12 @@ function createHarness(): Harness {
   const stdout = new PassThrough();
   const process = { stdin, stdout } as unknown as childProcess.ChildProcess;
   const calls: Harness["calls"] = [];
-  spyOn(childProcess, "spawn").mockImplementation((executable, args, options) => {
+  // 测试管道只实现 helper 使用的三参数重载。
+  const spawn = (executable: string, args: readonly string[], options: childProcess.SpawnOptions) => {
     calls.push({ executable, args: [...(args ?? [])], options: options ?? {} });
     return process;
-  });
+  };
+  spyOn(childProcess, "spawn").mockImplementation(spawn as typeof childProcess.spawn);
   const agent = new acp.AgentSideConnection(
     () => new TestAgent() as never,
     acp.ndJsonStream(Writable.toWeb(stdout), Readable.toWeb(stdin)),
@@ -61,7 +64,7 @@ async function start(
   const result = await spawnAcpAgent(
     "safe-agent-command",
     ["--safe", "value"],
-    "/tmp/round48-workspace",
+    { workspace: "/tmp/round48-workspace", process: null },
     env,
     (message) => {
       harness.sent.push(message);
@@ -152,7 +155,13 @@ describe("spawnAcpAgent round48 内存 ACP 管道", () => {
   test("initialize 声明客户端能力", async () => {
     const harness = createHarness();
     const initialize = spyOn(TestAgent.prototype, "initialize");
-    await spawnAcpAgent("safe-agent-command", [], "/tmp/round48-workspace", undefined, () => {});
+    await spawnAcpAgent(
+      "safe-agent-command",
+      [],
+      { workspace: "/tmp/round48-workspace", process: null },
+      undefined,
+      () => {},
+    );
 
     expect(initialize).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -289,4 +298,44 @@ describe("spawnAcpAgent round48 内存 ACP 管道", () => {
 
     expect(harness.sent).toEqual([]);
   });
+});
+
+// 初始化卡住不能无限阻塞同实例的 stop 和清场；真实子进程须收到 EOF。
+test("ACP 初始化超时后回收未就绪进程", async () => {
+  const { mkdtemp, rm, readFile } = await import("node:fs/promises");
+  const dir = await mkdtemp("/tmp/acp-init-");
+  try {
+    const script =
+      'process.stdin.resume();process.stdin.on("end",()=>require("node:fs").writeFileSync("drained","yes"));setTimeout(()=>process.exit(1),2500).unref()';
+    const manager = new InstanceManager(
+      {
+        peri: {
+          async prepareWorkspace() {},
+          async startInstance({ state, send }) {
+            return spawnAcpAgent(process.execPath, ["-e", script], state, {}, send, 500);
+          },
+        },
+      },
+      dir,
+    );
+    await manager.prepare(
+      "init",
+      {
+        organizationId: "org",
+        userId: "user",
+        env: {},
+        agent: { name: "test", prompt: "" },
+        model: { provider: "test", protocol: "openai", model: "test", baseUrl: "", apiKey: "" },
+        skills: [],
+        mcpServers: [],
+      },
+      "peri",
+      1,
+      "epoch",
+    );
+    await expect(manager.start("init", () => {})).rejects.toThrow("timed out");
+    expect(await readFile(`${dir}/org/user/drained`, "utf8")).toBe("yes");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

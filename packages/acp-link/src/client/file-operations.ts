@@ -40,7 +40,7 @@ interface FileOpMessage {
 // Workspace Registry (delegated to workspace-registry.ts)
 // ============================================================================
 
-import { getWorkspaceSync } from "./workspace-registry.js";
+import { getWorkspaceSync, recoverWorkspace } from "./workspace-registry.js";
 
 // 重新导出供 instance-manager 使用
 export { registerWorkspace, unregisterWorkspace } from "./workspace-registry.js";
@@ -357,16 +357,6 @@ export async function handleFileOp(
   const environmentId = params.environmentId as string;
   const controller = new AbortController();
 
-  const workspace = getWorkspaceSync(environmentId);
-  if (!workspace) {
-    return {
-      type: "file_op_result",
-      request_id,
-      status: "error",
-      error: `Workspace not found for environment: ${environmentId}`,
-    };
-  }
-
   if (
     operation === "zip" &&
     [...activeFileOps.values()].filter((active) => active.operation === "zip").length >= MAX_CONCURRENT_ZIPS
@@ -382,6 +372,24 @@ export async function handleFileOp(
   }
   activeFileOps.set(request_id, { controller, operation });
   try {
+    let workspace = getWorkspaceSync(environmentId);
+    if (!workspace) {
+      try {
+        workspace = await recoverWorkspace(environmentId);
+      } catch (error) {
+        console.error("[file-op] workspace recovery failed", error);
+        throw new FileOpError("File service unavailable", "file_service_unavailable", 503);
+      }
+      if (!workspace) {
+        return {
+          type: "file_op_result",
+          request_id,
+          status: "error",
+          error: `Workspace not found for environment: ${environmentId}`,
+        };
+      }
+      if (controller.signal.aborted) throw new FileOpError("File operation cancelled", "operation_timeout", 503);
+    }
     let data: unknown;
 
     switch (operation) {

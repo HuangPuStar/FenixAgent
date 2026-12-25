@@ -33,11 +33,13 @@ export function createOpencodeHandler(
   const args = extraArgs ?? ["acp"];
 
   return {
-    async prepareWorkspace(workspace: string, launchSpec: AgentLaunchSpec): Promise<void> {
+    async prepareWorkspace(workspace: string, launchSpec: AgentLaunchSpec, signal?: AbortSignal): Promise<void> {
       launchSpec = await prepareLaunchWorkspace(workspace, launchSpec);
       const installedSkills = await installSkills(workspace, launchSpec.skills, {
+        signal,
         downloadOrigin: options.downloadOrigin,
       });
+      signal?.throwIfAborted();
       const runtimeConfig = buildOpencodeRuntimeConfig(launchSpec, installedSkills);
       await writeOpencodeConfig(workspace, runtimeConfig);
     },
@@ -52,7 +54,7 @@ export function createOpencodeHandler(
         connection: rawConnection,
         capabilities,
         resolvePermissionOutcome,
-      } = await spawnAcpAgent(resolved, args, state.workspace, state.launchSpec.env, send);
+      } = await spawnAcpAgent(resolved, args, state, state.launchSpec.env, send);
       const connection = adaptOpencodeConnection(rawConnection);
 
       // biome-ignore lint/suspicious/noExplicitAny: Bun.ChildProcess 不继承 EventEmitter，需 cast 监听 exit
@@ -62,7 +64,6 @@ export function createOpencodeHandler(
         state.connection = null;
       });
 
-      state.process = proc;
       state.connection = connection;
       state.capabilities = capabilities;
       state.sessionState.connection = connection;
