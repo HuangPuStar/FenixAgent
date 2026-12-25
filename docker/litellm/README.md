@@ -212,14 +212,22 @@ docker volume rm litellm_litellm-postgres-data   # 不可逆：删掉这一份�
 数据在本目录 `./data/postgres`（共享实例时期在 `docker/common/data/postgres`，那边的备份口径已作废）：
 
 ```bash
-# 只备份网关库（在本目录的实例里导出；容器内 local socket 免口令）
+# 只备份网关库，导出成功后将备份妥善保存在受限目录。
+umask 077
 docker compose -f docker/litellm/docker-compose.yml exec -T litellm-postgres \
-  pg_dump -U litellm -Fc litellm > litellm-$(date +%Y%m%d).dump
-
-# 恢复（先删库里已有对象；恢复后 LITELLM_SALT_KEY 必须与备份时同值）
-docker compose -f docker/litellm/docker-compose.yml exec -T litellm-postgres \
-  pg_restore -U litellm -d litellm --clean --if-exists < litellm-YYYYmmdd.dump
+  pg_dump -U litellm -Fc litellm > litellm-$(date +%Y%m%d-%H%M%S).dump
 ```
+
+恢复时保持网关停机，**只向空的 `litellm` 库恢复**。旧备份不含新版新增的表和外键，直接覆盖会残留对象或触发依赖错误。
+在本编排中，先停止网关及其数据库容器，再将原 `docker/litellm/data/postgres` 目录移到安全位置保留。
+确认挂载源为空后，只启动 `litellm-postgres`，等其健康后再导入。将下方文件名换成实际备份路径。
+
+```bash
+docker compose -f docker/litellm/docker-compose.yml exec -T litellm-postgres \
+  pg_restore -U litellm -d litellm --single-transaction --exit-on-error < litellm-YYYYmmdd-HHMMSS.dump
+```
+
+恢复失败时保持网关停机。确认命令成功、关键表记录与备份一致后，使用与备份匹配的镜像和原 `LITELLM_SALT_KEY` 启动网关。
 
 整实例口径见 `docs/operations/backup-and-restore.md`，但那里的 PostgreSQL 指**主服务自己的**实例
 （`docker/main/data/postgres`，dev 形态在仓库根 `./data/postgres`）：网关库不在那份目录里，要单独备份——或者按
@@ -260,7 +268,8 @@ docker compose -f docker/litellm/docker-compose.yml ps
 
 ## 升级
 
-先暂停网关写入，按「备份与恢复」单独备份网关库并保留原 `LITELLM_SALT_KEY`。新镜像启动时会自动执行待应用的网关库迁移。
+先暂停网关业务流量和 Fenix 侧密钥、预算等管理操作，等待在途请求结束，按「备份与恢复」单独备份网关库并保留原 `LITELLM_SALT_KEY`。
+新镜像启动时会自动执行待应用的网关库迁移。
 生产与开发编排使用相同的固定镜像版本。在仓库根目录执行：
 
 ```bash
@@ -268,4 +277,11 @@ docker compose -f docker/litellm/docker-compose.yml pull litellm
 docker compose -f docker/litellm/docker-compose.yml up -d litellm
 ```
 
-升级后核对模型同步、用户预算和已有 Virtual Key 的调用与用量归属。如需回滚，先停网关，恢复升级前的网关库备份和镜像版本，再启动验证。
+放行业务流量前核对模型目录、用户预算和密钥归属。恢复流量后验证已有 Virtual Key 的调用和用量入账。
+
+### 回滚
+
+1. **尚未恢复业务写入**时，停止网关，按「备份与恢复」将升级前备份导入空库。恢复成功后，再用旧镜像启动并验证。
+2. **已有业务写入**时，先暂停流量与管理操作，保留当前网关库和 Fenix 凭证映射。旧快照会丢失期间的变更，优先在当前库上修复。
+   如必须恢复旧快照，保持隔离，核对快照后的密钥变更、预算和消费记录。在 LiteLLM 重新禁用期间撤销的密钥，
+   对 Fenix 中仍有效但网关缺失的密钥映射逐一作废并重新签发。确认撤销仍生效、有效映射可用、账目已核对后才恢复流量。
