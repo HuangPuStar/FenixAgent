@@ -46,6 +46,28 @@ afterEach(async () => {
 });
 
 describe("handleFileOp", () => {
+  // 远程操作成功后订阅者需要收到源路径、目标路径和操作者信息。
+  test("上传、重命名和删除按提交顺序发出文件事件", async () => {
+    const { environmentId } = await createWorkspace();
+    const frames: unknown[] = [];
+    const upload = (name: string) => createMessage(environmentId, "upload", { files: [{ name, content: "YQ==" }] });
+    for (const message of [
+      upload("a.txt"),
+      createMessage(environmentId, "rename", { oldPath: "a.txt", newPath: "b.txt" }),
+      createMessage(environmentId, "delete", { path: "b.txt" }),
+      { ...upload("c.txt"), source: "api" as const, actor_id: "actor" },
+    ]) {
+      expect(await handleFileOp(message, (frame) => frames.push(frame))).toMatchObject({ status: "ok" });
+    }
+    const event = { type: "file_changed", environment_id: environmentId, source: "user" };
+    expect(frames).toEqual([
+      { ...event, kind: "upload", path: "a.txt" },
+      { ...event, kind: "rename", path: "a.txt", to: "b.txt" },
+      { ...event, kind: "delete", path: "b.txt" },
+      { ...event, kind: "upload", path: "c.txt", source: "api", actor_id: "actor" },
+    ]);
+  });
+
   // 文本写入不经过 Base64 编码，不能继承上传文件的 92 MiB 容量限制。
   test("旧文本写入保留超过 92 MiB 的能力", async () => {
     const { workspace, environmentId } = await createWorkspace();
@@ -115,13 +137,15 @@ describe("handleFileOp", () => {
         },
       ],
     });
-    const result = await handleFileOp({ ...message, op_id: "save-1" });
+    const frames: unknown[] = [];
+    const result = await handleFileOp({ ...message, op_id: "save-1" }, (frame) => frames.push(frame));
     expect(result).toMatchObject({
       status: "ok",
       data: { files: [{ path: "data.txt", size: 5, version: expect.stringMatching(/^[a-f0-9]{64}$/) }] },
     });
     await writeFile(join(workspace, "data.txt"), "other");
-    expect(await handleFileOp({ ...message, op_id: "save-1" })).toEqual(result);
+    expect(await handleFileOp({ ...message, op_id: "save-1" }, (frame) => frames.push(frame))).toEqual(result);
+    expect(frames).toHaveLength(1);
     expect(await readFile(join(workspace, "data.txt"), "utf8")).toBe("other");
     expect(await handleFileOp({ ...message, op_id: "save-2" })).toMatchObject({
       status: "error",
@@ -134,12 +158,15 @@ describe("handleFileOp", () => {
   test("覆盖上传返回部分成功并在写入前拒绝重复目标", async () => {
     const { workspace, environmentId } = await createWorkspace();
     const file = (name: string, expectedVersion?: string) => ({ name, content: "", expectedVersion });
+    const frames: unknown[] = [];
     const result = await handleFileOp(
       createMessage(environmentId, "upload", {
         overwrite: true,
         files: [file("a.txt"), file("b.txt", "0".repeat(64)), file("c.txt")],
       }),
+      (frame) => frames.push(frame),
     );
+    expect(frames).toMatchObject([{ kind: "upload", path: "a.txt" }]);
     expect(result).toMatchObject({
       status: "error",
       error_code: "version_conflict",

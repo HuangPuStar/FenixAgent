@@ -355,6 +355,23 @@ export async function handleFileOp(
 ): Promise<FileOpResult> {
   const { request_id, operation, params } = msg;
   const environmentId = params.environmentId as string;
+  function notify(kind: FileTransferChange["kind"], path: string, to?: string) {
+    try {
+      onCommitted?.({
+        type: "file_changed",
+        environment_id: environmentId,
+        path,
+        kind,
+        source: msg.source === "agent" || msg.source === "api" ? msg.source : "user",
+        ...(msg.actor_id ? { actor_id: msg.actor_id } : {}),
+        ...(to !== undefined ? { to } : {}),
+      });
+    } catch (error) {
+      // 事件投递失败不能把已提交的文件操作报告为失败。
+      console.error("[file-op] event delivery failed", { kind, requestId: request_id, error });
+    }
+  }
+
   const controller = new AbortController();
 
   if (
@@ -399,15 +416,7 @@ export async function handleFileOp(
           opId: msg.op_id,
           signal: controller.signal,
           limits,
-          onCommitted: () =>
-            onCommitted?.({
-              type: "file_changed",
-              environment_id: environmentId,
-              path: params.path as string,
-              kind: "upload",
-              source: msg.source === "agent" || msg.source === "api" ? msg.source : "user",
-              ...(msg.actor_id ? { actor_id: msg.actor_id } : {}),
-            }),
+          onCommitted: () => notify("upload", params.path as string),
         });
         break;
       case "list":
@@ -426,14 +435,18 @@ export async function handleFileOp(
         data = await opWrite(workspace, params, msg.op_id, controller.signal);
         break;
       case "upload":
-        data = await opUpload(workspace, params, msg.op_id, controller.signal);
+        data = await opUpload(workspace, params, msg.op_id, controller.signal, (path) => notify("upload", path));
         break;
       case "delete":
         data = await opDelete(workspace, params);
+        notify("delete", params.path as string);
         break;
-      case "rename":
-        data = await opRename(workspace, params);
+      case "rename": {
+        const renamed = await opRename(workspace, params);
+        data = renamed;
+        if (renamed.oldPath !== renamed.newPath) notify("rename", renamed.oldPath, renamed.newPath);
         break;
+      }
       case "mkdir":
         data = await opMkdir(workspace, params);
         break;

@@ -151,6 +151,7 @@ export async function opUpload(
   params: Record<string, unknown>,
   opId?: string,
   signal?: AbortSignal,
+  onCommitted?: (path: string) => void,
 ) {
   const dir = (params.dir as string) ?? "";
   const dirPath = resolveAndValidate(workspace, dir);
@@ -195,7 +196,13 @@ export async function opUpload(
         workspace,
         item.path,
         item.content,
-        { overwrite: params.overwrite === true, expectedVersion: item.file.expectedVersion, opId, signal },
+        {
+          overwrite: params.overwrite === true,
+          expectedVersion: item.file.expectedVersion,
+          opId,
+          signal,
+          onCommitted: () => onCommitted?.(item.path),
+        },
         async () => {
           await uploadBeforeWriteHook?.(item.target);
           if (item.file.expectedVersion === undefined) await assertUploadDestination(workspace, item.target);
