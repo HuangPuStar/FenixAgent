@@ -88,7 +88,7 @@ function entryMatchesQuery(entry: ProjectedLogEntry, query: string): boolean {
 }
 
 function isErrorEntry(entry: ProjectedLogEntry): boolean {
-  return entry.level?.toLocaleLowerCase() === "error" || /error/i.test(entry.message);
+  return entry.level === null ? /error/i.test(entry.message) : entry.level.toLocaleLowerCase() === "error";
 }
 
 /**

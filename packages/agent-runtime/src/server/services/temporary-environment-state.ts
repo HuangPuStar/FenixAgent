@@ -1,4 +1,5 @@
 import { createLogger } from "@fenix/logger";
+import { sanitizeLogText, sanitizeLogValue } from "@fenix/logger/sanitize";
 import { getAgentRuntimeConfig } from "../config";
 import {
   environmentRepo,
@@ -9,6 +10,127 @@ import {
 import { TemporaryEnvironmentLifecycle } from "./temporary-environment-lifecycle";
 
 const logger = createLogger("temporary-environment");
+
+/** 保留失败与实例的对应关系，供两种到期回收入口记录诊断。 */
+export class TemporaryEnvironmentStopError extends AggregateError {
+  constructor(readonly failures: readonly { instanceId: string; error: unknown }[]) {
+    super(
+      failures.map(({ error }) => error),
+      "Temporary environment stop failed",
+    );
+  }
+}
+
+type StopDiagnostic = { type?: string; message?: string; code?: string; stack?: string };
+
+function inspectStopError(error: unknown): {
+  diagnostic?: StopDiagnostic;
+  causes?: readonly unknown[];
+  causesTruncated?: boolean;
+} {
+  try {
+    if (error instanceof Error) {
+      // 复用统一日志器对驱动异常、错误码和自由文本的裁决，再约束回收日志体积。
+      const safe = sanitizeLogValue(error) as StopDiagnostic;
+      return {
+        diagnostic: {
+          type: safe.type ? sanitizeLogText(safe.type, 64) : undefined,
+          message: safe.message ? sanitizeLogText(safe.message, 200) : undefined,
+          code: safe.code,
+          stack: safe.stack ? sanitizeLogText(safe.stack, 600) : undefined,
+        },
+        causes: error instanceof AggregateError ? [error.cause, ...error.errors.slice(0, 32)] : [error.cause],
+        causesTruncated: error instanceof AggregateError && error.errors.length > 32,
+      };
+    }
+    if (typeof error === "string") return { diagnostic: { message: sanitizeLogText(error, 200) } };
+    if (typeof error !== "object" || error === null) return {};
+    const message: unknown = Object.getOwnPropertyDescriptor(error, "message")?.value;
+    const code: unknown = Object.getOwnPropertyDescriptor(error, "code")?.value;
+    const safeMessage =
+      "query" in error || "params" in error
+        ? "Database operation failed"
+        : typeof message === "string"
+          ? sanitizeLogText(message, 200)
+          : undefined;
+    const safeCode = typeof code === "string" && /^[A-Z0-9_]{1,32}$/.test(code) ? code : undefined;
+    return safeMessage !== undefined || safeCode !== undefined
+      ? { diagnostic: { message: safeMessage, code: safeCode } }
+      : {};
+  } catch {
+    // 拒绝值可能是撤销的 Proxy，诊断读取失败不能阻断其他实例的回收日志。
+    return { diagnostic: { message: "Stop failure details unavailable" } };
+  }
+}
+
+function boundedStopDiagnostics(reason: unknown): {
+  err: StopDiagnostic;
+  causes?: StopDiagnostic[];
+  causesTruncated?: boolean;
+} {
+  const { diagnostic, causes, causesTruncated } = inspectStopError(reason);
+  const err = diagnostic ?? { message: "Unknown stop failure" };
+  const seen = new Set<unknown>([reason]);
+  const pending = [...(causes ?? [])].reverse();
+  const details: StopDiagnostic[] = [];
+  let truncated = causesTruncated ?? false;
+  // 先记录当前分支的底层错误，避免较长的兄弟分支先用完预算。
+  while (pending.length > 0) {
+    const cause = pending.pop();
+    if (seen.has(cause)) continue;
+    seen.add(cause);
+    const next = inspectStopError(cause);
+    if (!next.diagnostic) continue;
+    if (details.length === 32) {
+      truncated = true;
+      break;
+    }
+    details.push(next.diagnostic);
+    if (next.causesTruncated) truncated = true;
+    if (next.causes) pending.push(...[...next.causes].reverse());
+  }
+  // 先为所有已收集的错误码预留空间，再按顺序补消息和堆栈。
+  const maxBytes = 5_000;
+  const bytes = (value: StopDiagnostic | undefined) => (value ? Buffer.byteLength(JSON.stringify(value)) + 1 : 0);
+  const compact = details.map(({ code }) => (code ? { code } : undefined));
+  let used = bytes(err) + compact.reduce((total, cause) => total + bytes(cause), 0);
+  if (used > maxBytes) {
+    used -= bytes(err);
+    delete err.stack;
+    used += bytes(err);
+  }
+  const bounded = details.flatMap((detail, index) => {
+    const fallback = compact[index];
+    const stackless = { ...detail, stack: undefined };
+    for (const candidate of [detail, stackless]) {
+      const nextUsed = used + bytes(candidate) - bytes(fallback);
+      if (nextUsed > maxBytes) continue;
+      used = nextUsed;
+      if (candidate !== detail) truncated = true;
+      return [candidate];
+    }
+    truncated = true;
+    return fallback ? [fallback] : [];
+  });
+  return { err, causes: bounded.length ? bounded : undefined, causesTruncated: truncated || undefined };
+}
+
+function logReclamationFailure(message: string, environmentId: string, error: unknown): void {
+  if (!(error instanceof TemporaryEnvironmentStopError)) {
+    logger.error(message, error, { environmentId });
+    return;
+  }
+
+  // 每个实例单独记录，避免日志器的数组长度限制吞掉后续失败。
+  for (const { instanceId, error: reason } of error.failures) {
+    logger.error(message, {
+      environmentId,
+      instanceId,
+      ...boundedStopDiagnostics(reason),
+    });
+  }
+}
+
 let stopEnvironment: ((id: string) => Promise<void>) | undefined;
 /** Runtime 装配严格停止回调；TTL 不复用 idle 的可回收判据。 */
 export function bindTemporaryEnvironmentStop(stop: (id: string) => Promise<void>): void {
@@ -57,7 +179,7 @@ async function expireScheduled(id: string, wakeup: ExpiryWakeup): Promise<void> 
     }
   } catch (error) {
     if (wakeups.get(id) === wakeup) wakeups.delete(id);
-    logger.error("Temporary environment stop failed; durable sweep will retry", error, { environmentId: id });
+    logReclamationFailure("Temporary environment stop failed; durable sweep will retry", id, error);
   }
 }
 /** 只保存活动期限的唤醒句柄；续期替换旧回调，停止前仍由 lifecycle 重读 DB。 */
@@ -92,7 +214,7 @@ export function recoverExpiredTemporaryEnvironments(): Promise<void> {
           if (!maintenanceActive || maintenanceGeneration !== generation) return;
           if (expiry) scheduleTemporaryEnvironmentExpiry(id, expiry);
         } catch (error) {
-          logger.error("Temporary environment reclamation remains pending", error, { environmentId: id });
+          logReclamationFailure("Temporary environment reclamation remains pending", id, error);
         }
       }
       if (batch.length < RECOVERY_BATCH_SIZE) return;
