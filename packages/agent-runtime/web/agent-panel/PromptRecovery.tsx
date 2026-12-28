@@ -1,4 +1,5 @@
 import { Button } from "@fenix/ui-components/ui/button";
+import { X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { AGENT_CHAT_NS } from "../i18n/namespace";
 import type { PreservedPrompt } from "./chat-panel-runtime-types";
@@ -18,17 +19,33 @@ export function PromptRecovery({
   const { t } = useTranslation(AGENT_CHAT_NS);
   return (
     <div role="status" className="mx-4 mt-3 rounded-md border p-3 text-sm">
-      <p>{prompt.outcomeUnknown ? t("promptRecoveryUnknown") : t("promptRecoverySaved")}</p>
-      <div className="mt-2 flex gap-2">
-        {!prompt.outcomeUnknown && (
-          <Button size="sm" disabled={disabled} onClick={retry}>
-            {t("promptRecoverySendCurrent")}
+      {prompt.outcomeUnknown ? (
+        <div className="flex items-start justify-between gap-2">
+          <p>{t("promptRecoveryUnknown")}</p>
+          <Button
+            size="icon-sm"
+            variant="ghost"
+            className="-mt-1 -mr-1 text-muted-foreground"
+            aria-label={t("promptRecoveryClose")}
+            title={t("promptRecoveryClose")}
+            onClick={dismiss}
+          >
+            <X aria-hidden="true" />
           </Button>
-        )}
-        <Button size="sm" variant="outline" onClick={dismiss}>
-          {t("promptRecoveryDiscard")}
-        </Button>
-      </div>
+        </div>
+      ) : (
+        <>
+          <p>{t("promptRecoverySaved")}</p>
+          <div className="mt-2 flex gap-2">
+            <Button size="sm" disabled={disabled} onClick={retry}>
+              {t("promptRecoverySendCurrent")}
+            </Button>
+            <Button size="sm" variant="outline" onClick={dismiss}>
+              {t("promptRecoveryDiscard")}
+            </Button>
+          </div>
+        </>
+      )}
     </div>
   );
 }

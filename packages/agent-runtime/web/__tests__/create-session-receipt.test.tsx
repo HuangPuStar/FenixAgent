@@ -312,7 +312,7 @@ describe("旧目标输入恢复", () => {
   });
 
   // 明确放弃旧未知输入意味着结束该意图；后续相同文本应有新身份而非永久被旧结果拦截。
-  test("点击放弃未知草稿后相同文本发送获得新命令 ID", () => {
+  test("关闭结果未确认提示不重发消息，再次发送同文使用新命令 ID", () => {
     const { latest, socket, unmount, container } = connect();
     setProjectedSession("ses-a");
     const content = [{ type: "text", text: "继续" }];
@@ -326,10 +326,15 @@ describe("旧目标输入恢复", () => {
       }),
     );
     expect(latest.current?.preservedPrompt).toMatchObject({ commandId: original.commandId });
-    const dismiss = container.querySelector("button");
-    expect(dismiss?.textContent).toBe("promptRecoveryDiscard");
+    const sentCount = socket.sent.length;
+    const dismiss = [...container.querySelectorAll("button")].find(
+      (button) => button.getAttribute("aria-label") === "promptRecoveryClose",
+    );
+    expect(dismiss).toBeDefined();
     act(() => dismiss?.click());
+    expect(container.textContent).not.toContain("promptRecoveryUnknown");
     expect(latest.current?.preservedPrompt).toBeNull();
+    expect(socket.sent).toHaveLength(sentCount);
     act(() => latest.current?.callbacks.onSendPrompt(content));
     const current = lastPrompt(socket);
     expect(current.commandId).not.toBe(original.commandId);
