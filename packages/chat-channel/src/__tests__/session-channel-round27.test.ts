@@ -256,8 +256,14 @@ describe("SessionChannel 内存协议与状态边界", () => {
   // prompt 注册必须记录 RPC 与创建的 turnId。
   test("send_prompt 登记待决 prompt", async () => {
     const pending: Array<[number | string, string | undefined]> = [];
-    const harness = await createHarness({ registerPendingPrompt: (id, turnId) => pending.push([id, turnId]) });
-    await submit(harness, { action: "send_prompt", commandId: "pending-prompt", content: "记录" });
+    const harness = await createHarness({
+      registerPendingPrompt: (id) => ({ bindTurn: (turnId) => pending.push([id, turnId]), cancel() {} }),
+    });
+    await submit(harness, {
+      action: "send_prompt",
+      commandId: "pending-prompt",
+      content: [{ type: "text", text: "记录" }],
+    });
     expect(pending).toHaveLength(1);
     expect(pending[0]?.[0]).toBe(1);
     expect(pending[0]?.[1]).toBe(committed(harness)?.turnId);

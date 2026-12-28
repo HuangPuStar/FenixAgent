@@ -7,7 +7,7 @@ import {
   SessionChannel,
   YjsBroadcaster,
 } from "@fenix/chat-channel/server";
-import { createInMemoryAgentRelay } from "./fixtures/in-memory-agent-relay";
+import { createInMemoryAgentRelay, deferred } from "./fixtures/in-memory-agent-relay";
 
 /** 标准 ACP 仅以 prompt RPC result 结束回复，不依赖 Peri 扩展通知。 */
 async function fixture() {
@@ -96,6 +96,104 @@ async function fixture() {
     },
   };
 }
+
+// 最后一个页面在写入用户消息时断开，已受理的命令仍须恰好转发一次并在重连后可见终态。
+test("disconnect during user message write preserves exactly one prompt through refresh", async () => {
+  const h = await fixture();
+  const writing = deferred<void>();
+  const resume = deferred<void>();
+  try {
+    await h.open();
+    await h.action("load_session");
+    const register = h.docManager.registerUserMessage.bind(h.docManager);
+    h.docManager.registerUserMessage = async (...args) => {
+      writing.resolve();
+      await resume.promise;
+      return register(...args);
+    };
+    const sending = h.action("send_prompt", { content: [{ type: "text", text: "question" }] });
+    await writing.promise;
+    h.gateway.handleClose("page");
+    resume.resolve();
+    await sending;
+    expect(h.docManager.hasUserMessageText("rcs-test", "question")).toBe(true);
+    const prompts = h.relay.sent.filter((message) => "method" in message && message.method === "session/prompt");
+    expect(prompts).toHaveLength(1);
+    const prompt = prompts[0] as unknown as { id: number };
+    h.relay.emit({ jsonrpc: "2.0", id: prompt.id, result: { stopReason: "end_turn" } });
+    await Bun.sleep(0);
+    expect(h.registry.getShared("relay-boundary", "user", "rcs-test")).toBeUndefined();
+    await h.open();
+    await h.action("load_session");
+    expect(h.status()).toBe("completed");
+    expect(h.errors).toEqual([]);
+  } finally {
+    resume.resolve();
+    await h.dispose();
+  }
+});
+
+// 写入后转发失败必须终结对应轮次并清除在途回执，否则无人连接也会永久占用 relay。
+test("relay send failure closes the projected turn and releases the pending prompt", async () => {
+  const h = await fixture();
+  try {
+    await h.open();
+    await h.action("load_session");
+    const failure = new Error("relay send failed");
+    h.relay.physical.send = () => {
+      throw failure;
+    };
+    await h.action("send_prompt", { content: [{ type: "text", text: "question" }] });
+    expect(h.errors).toContain(failure);
+    expect(h.status()).toBe("failed");
+    h.gateway.handleClose("page");
+    expect(h.registry.getShared("relay-boundary", "user", "rcs-test")).toBeUndefined();
+  } finally {
+    await h.dispose();
+  }
+});
+
+// 首次异步准备期间断线且准备失败，没有 turn 更新可以触发回收，必须主动释放。
+test("failed prompt preparation after disconnect releases the idle relay without sending", async () => {
+  const h = await fixture();
+  try {
+    await h.open();
+    await h.action("load_session");
+    const failure = new Error("session unavailable");
+    h.docManager.openSession = async () => {
+      h.gateway.handleClose("page");
+      throw failure;
+    };
+    await h.action("send_prompt", { content: [{ type: "text", text: "question" }] });
+    expect(h.errors).toContain(failure);
+    expect(h.docManager.hasUserMessageText("rcs-test", "question")).toBe(false);
+    expect(h.relay.sent.some((message) => "method" in message && message.method === "session/prompt")).toBe(false);
+    expect(h.registry.getShared("relay-boundary", "user", "rcs-test")).toBeUndefined();
+  } finally {
+    await h.dispose();
+  }
+});
+
+// Agent 在写入窗口中失联时，迟到的用户消息不能遗留无执行者的活动轮次或被发往新进程。
+test("runtime invalidation during a prompt write terminates the unsent turn", async () => {
+  const h = await fixture();
+  try {
+    await h.open();
+    await h.action("load_session");
+    const register = h.docManager.registerUserMessage.bind(h.docManager);
+    h.docManager.registerUserMessage = async (...args) => {
+      h.relay.emit({ type: "status", payload: { connected: false } });
+      return register(...args);
+    };
+    await h.action("send_prompt", { content: [{ type: "text", text: "question" }] });
+    expect(h.relay.sent.some((message) => "method" in message && message.method === "session/prompt")).toBe(false);
+    expect(h.status()).toBe("interrupted");
+    h.gateway.handleClose("page");
+    expect(h.registry.getShared("relay-boundary", "user", "rcs-test")).toBeUndefined();
+  } finally {
+    await h.dispose();
+  }
+});
 
 // 回复在刷新间隙完成也必须被主服务接收，释放租约后再次进入仍可恢复完整终态。
 test.each([true, false])("refresh keeps standard ACP completion when reconnected first: %s", async (reconnectFirst) => {

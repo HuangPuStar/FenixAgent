@@ -1,3 +1,4 @@
+import type { NormalizedEvent } from "../schema";
 import type { DocManager } from "../state/doc-manager";
 import type { ProjectionDocs } from "../types";
 import type { SyncConnection, UserInputRequestHandle, UserInputRequestKind } from "./connection-types";
@@ -35,14 +36,13 @@ export interface SessionConnection {
    * 等其他携带 sessionId 的响应不得劫持该分支）。可选注入，宿主由 gateway 提供。
    */
   registerSessionSyncRpcId?: (rpcId: number | string, targetSessionId?: string) => void;
-  /**
-   * 登记在途 prompt 请求（send_prompt）的 rpcId 与对应 turnId：Agent 子进程死亡时
-   * acp-link 以 JSON-RPC error 响应拒绝 prompt，relay 按 id 匹配该登记并收敛
-   * turn_failed（防止 loading 永久卡死）；turnId 随终态事件回传聚合层，使终态
-   * 归属校验（连续 prompt 时旧 turn 的迟到终态不误伤新 turn）成为可能。
-   * 可选注入，宿主由 gateway 提供。
-   */
-  registerPendingPrompt?: (rpcId: number | string, turnId: string | undefined) => void;
+  /** 写入用户消息前占用 relay，turn 创建后绑定回执；发送失败时撤销该请求。 */
+  registerPendingPrompt?: (rpcId: number) =>
+    | {
+        bindTurn: (turnId: string) => void;
+        cancel: () => void;
+      }
+    | undefined;
   /** 登记会话变更响应；relay 断开或超时时以 false 完成。 */
   awaitSessionMutation?: (rpcId: number | string) => {
     completed: Promise<boolean>;
@@ -85,6 +85,8 @@ export interface SessionChannelDependencies {
    * 发起动作的旧 socket 通常没有 sync runtime，不能只写它自己的连接。
    */
   publishUserMessage?: (rcsSessionId: string, turnId: string, text: string) => void;
+  /** 将本地转发失败的终态同步到同会话的新协议连接。 */
+  onNormalizedEvent?: (rcsSessionId: string, event: NormalizedEvent) => void;
   reportError: (message: string, error: unknown) => void;
   /** 公开错误安全事件 sink；不得记录原始异常或 Action payload。 */
   reportLog?: (message: string) => void;

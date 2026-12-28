@@ -4,7 +4,7 @@ import { bumpProjectionVersion } from "../state/chat-writer";
 import { applyPermissionResolution } from "../state/permission";
 import { respondQuestion } from "../state/question";
 import { CommandCoordinator } from "./command-coordinator";
-import { normalizeSessionCommand } from "./session-command";
+import { normalizeSessionCommand, sendPrompt } from "./session-command";
 import type { SessionChannelDependencies, SessionConnection } from "./session-connection";
 import { SessionExpirations } from "./session-expirations";
 import { deleteSessionAction, renameSessionAction } from "./session-mutation-action";
@@ -253,20 +253,13 @@ export class SessionChannel {
       await this.prepareCreateSession(connection, assertCurrent);
     }
 
-    let turnId: string | undefined;
     if (command.type === "send_prompt") {
       // 浏览器所见目标可能在外层队列等待期间过期；它只作前置条件，路由仍以确认绑定为准。
       if (command.sessionId !== binding.sessionId) {
         this.dependencies.reportLog?.(`[SessionChannel] prompt target conflict: rcsSessionId=${command.rcsSessionId}`);
         throw new CommandExecutionError("ACTION.VERSION_CONFLICT");
       }
-      turnId = await this.writePromptText(connection, command.payload.content);
-      assertCurrent();
-      // 同一 relay 可承载多个 ACP 会话，出站目标必须来自本频道已确认绑定。
-      command.payload = {
-        ...command.payload,
-        sessionId: connection.acpSessionId ?? undefined,
-      };
+      return sendPrompt(this.dependencies, connection, command.payload.content, assertCurrent);
     }
 
     if (command.type === "respond_permission") {
@@ -328,9 +321,6 @@ export class SessionChannel {
     void Promise.all([loadReceipt?.completed, createReceipt?.completed]).finally(() =>
       signal.removeEventListener("abort", cancelReceipts),
     );
-    if (command.type === "send_prompt") {
-      connection.registerPendingPrompt?.(rpc.id as number | string, turnId);
-    }
     if (command.type === "delete_session") {
       await deleteSessionAction(docManager, connection, command.sessionId, rpc, this.dependencies.reportError);
       return {};
@@ -384,7 +374,7 @@ export class SessionChannel {
       assertCurrent();
       binding.loading = false;
       if (!createdSessionId) throw new CommandExecutionError("ACTION.AGENT_UNAVAILABLE");
-      if (createReceipt.isCurrent?.() === false) return { turnId, sessionId: createdSessionId };
+      if (createReceipt.isCurrent?.() === false) return { sessionId: createdSessionId };
       binding.sessionId = createdSessionId;
       binding.loaded = true;
       binding.confirmed = true;
@@ -392,11 +382,11 @@ export class SessionChannel {
       context.origin.sessionLoaded = true;
       this.dependencies.syncSessionId(connection, createdSessionId);
       this.restoration.remember(connection, createdSessionId);
-      return { turnId, sessionId: createdSessionId };
+      return { sessionId: createdSessionId };
     }
     if (command.type === "create_session") binding.loading = false;
 
-    return { turnId };
+    return {};
   }
 
   /** create_session：先同步运行环境，再换代 Chat/Session 投影，确保新会话冻结当前 Skills。 */
@@ -411,22 +401,6 @@ export class SessionChannel {
     const projection = await this.dependencies.docManager.replaceProjection(connection.rcsSessionId, null);
     assertCurrent();
     this.dependencies.replaceProjection(projection);
-  }
-
-  /** send_prompt：把用户消息写入 Chat Doc（服务端单写，前端不乐观写入）并返回 turnId */
-  private async writePromptText(connection: SessionConnection, content: unknown): Promise<string | undefined> {
-    const text = extractPromptText(content);
-    if (!text) return;
-    try {
-      await this.dependencies.docManager.openSession(connection.userId, connection.agentId, connection.rcsSessionId);
-    } catch (err) {
-      this.dependencies.reportError("[SessionChannel] Failed to ensure session doc for user message:", err);
-    }
-    const turnId = await this.dependencies.docManager.registerUserMessage(connection.rcsSessionId, text);
-    // 用户消息只由后端写入：turnId 来自 registerUserMessage 的可信绑定，Agent 回显不进入新协议入口。
-    // 同步连接可能属于另一个 socket，必须经会话级入口扇出，而不是查询发起动作的连接。
-    if (turnId) this.dependencies.publishUserMessage?.(connection.rcsSessionId, turnId, text);
-    return turnId;
   }
 
   // ── 权限 CAS（C5）──
@@ -486,15 +460,4 @@ export class SessionChannel {
 /** 服务端 Command → 旧协议 action 形状（translateSimpleAction 的输入） */
 function toLegacyAction(command: Command): Record<string, unknown> {
   return { action: command.type, ...command.payload };
-}
-
-/** 从 ACP content blocks 提取纯文本（供用户消息投影） */
-function extractPromptText(content: unknown): string {
-  if (!Array.isArray(content)) return "";
-
-  return content
-    .filter((block): block is Record<string, unknown> => typeof block === "object" && block !== null)
-    .filter((block) => block.type === "text" && typeof block.text === "string")
-    .map((block) => block.text)
-    .join("\n");
 }

@@ -30,15 +30,22 @@ export function toSessionConnection(
       if (shared) registerSessionSync(shared, rpcId, targetSessionId);
       if (targetSessionId) onLoadRegistered?.();
     },
-    registerPendingPrompt: (rpcId, turnId) => {
+    registerPendingPrompt: (rpcId) => {
       if (!shared) return;
       if (!shared.pendingPromptIds) shared.pendingPromptIds = new Set();
       shared.pendingPromptIds.add(rpcId);
-      if (turnId) {
-        shared.liveTurnId = turnId;
-        if (!shared.pendingPromptTurns) shared.pendingPromptTurns = new Map();
-        shared.pendingPromptTurns.set(rpcId, turnId);
-      }
+      return {
+        bindTurn(turnId) {
+          shared.liveTurnId = turnId;
+          shared.pendingPromptTurns ??= new Map();
+          shared.pendingPromptTurns.set(rpcId, turnId);
+        },
+        cancel() {
+          shared.pendingPromptIds?.delete(rpcId);
+          shared.pendingPromptTurns?.delete(rpcId);
+          shared.checkRetention?.();
+        },
+      };
     },
     awaitSessionMutation: (rpcId) => {
       if (!shared) return { completed: Promise.resolve(false), cancel: () => {} };

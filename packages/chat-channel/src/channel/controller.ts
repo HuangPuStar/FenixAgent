@@ -12,6 +12,7 @@
 // 权限超时迁移失效，因此一个进程内至多存在一个控制器实例。
 
 import type { SnapshotPersistConfigSource } from "../persist/snapshot-config";
+import type { NormalizedEvent } from "../schema";
 import type { DocManager } from "../state";
 import type { ProjectionDocs } from "../types";
 import { YjsBroadcaster } from "./broadcaster";
@@ -89,7 +90,13 @@ export class ChatChannelController {
     dependencies.docManager.setSnapshotPersistConfigSource(dependencies.snapshotPersist);
     // reportLog 注入 broadcaster：SP-0 帧打点与 SP-A7 lagging/resync 生命周期日志
     this.broadcaster = new YjsBroadcaster(this.registry, { reportLog: dependencies.log });
+    const onNormalizedEvent = (rcsSessionId: string, event: NormalizedEvent) => {
+      this.registry.forEachByRcsSession(rcsSessionId, (client) => {
+        client.syncConnection?.acceptNormalizedEvent(event);
+      });
+    };
     this.sessionChannel = new SessionChannel({
+      onNormalizedEvent,
       docManager: dependencies.docManager,
       refreshInstanceEnvironment: (connection) =>
         dependencies.refreshInstanceEnvironment(connection.instanceId, connection.agentId, connection.userId),
@@ -149,11 +156,7 @@ export class ChatChannelController {
       log: dependencies.log,
       touchInstanceActivity: dependencies.touchInstanceActivity,
       invalidateRuntimeSession: (rcsSessionId) => this.sessionChannel.invalidateRuntimeSession(rcsSessionId),
-      onNormalizedEvent: (rcsSessionId, event) => {
-        this.registry.forEachByRcsSession(rcsSessionId, (client) => {
-          client.syncConnection?.acceptNormalizedEvent(event);
-        });
-      },
+      onNormalizedEvent,
     });
     this.gateway = new Gateway({
       registry: this.registry,
