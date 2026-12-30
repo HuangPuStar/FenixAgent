@@ -219,12 +219,22 @@ for (const failure of ["cancel", "rpc-error", "stop", "timeout"] as const) {
     expect(results[2]).toContain("survivor-2");
     expect(results[3]).toContain("survivor-3");
     expect(results[0]).not.toContain("survivor-");
-    expect(() =>
-      apiChatSessions.acquire(handles[0], { organizationId: "org", userId: "user", agentConfigId: agent }),
-    ).toThrow("Session unavailable");
+    // prompt 发出后的取消/错误/超时保留句柄供续聊；显式 stop（invalidateInstance）仍立即失效。
+    if (failure === "stop") {
+      expect(() =>
+        apiChatSessions.acquire(handles[0], { organizationId: "org", userId: "user", agentConfigId: agent }),
+      ).toThrow("Session unavailable");
+    } else {
+      const lease = apiChatSessions.acquire(handles[0], {
+        organizationId: "org",
+        userId: "user",
+        agentConfigId: agent,
+      });
+      apiChatSessions.release(lease, "completed");
+    }
     for (const handle of handles.slice(2)) {
       const lease = apiChatSessions.acquire(handle, { organizationId: "org", userId: "user", agentConfigId: agent });
-      apiChatSessions.release(lease, true);
+      apiChatSessions.release(lease, "completed");
     }
     for (const relay of relays.values()) {
       expect(relay.listeners.size).toBe(0);

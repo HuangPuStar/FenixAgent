@@ -39,6 +39,7 @@ export function createOpenaiChatRoutes(deps: AgentRuntimeAuthDependencies) {
             instanceId: requestedInstance,
           })
         : undefined;
+      let prompted = false;
       let succeeded = false;
       const timeout = new AbortController();
       const deadline = setTimeout(
@@ -62,7 +63,10 @@ export function createOpenaiChatRoutes(deps: AgentRuntimeAuthDependencies) {
           try {
             await turn?.dispose();
           } finally {
-            if (lease) apiChatSessions.release(lease, succeeded);
+            // prompt 已发出后的中断（断连/取消/超时/流中错误）保留句柄供续聊恢复；
+            // 握手、session/load 失败或 prompt 发送本身失败（relay 已不可用）时句柄照旧失效。
+            const outcome = succeeded ? "completed" : prompted ? "interrupted" : "failed";
+            if (lease) apiChatSessions.release(lease, outcome);
           }
         })());
       try {
@@ -95,6 +99,7 @@ export function createOpenaiChatRoutes(deps: AgentRuntimeAuthDependencies) {
         set.headers["X-Request-Id"] = requestAls.getStore()?.requestId ?? crypto.randomUUID();
         signal.throwIfAborted();
         turn.prompt(adaptOpenAIHistory(body.messages));
+        prompted = true;
         if (body.stream) {
           const iterator = mapToSSEChunks(turn.events(), body.model, signal, () => {
             succeeded = true;
@@ -204,7 +209,8 @@ export function createOpenaiChatRoutes(deps: AgentRuntimeAuthDependencies) {
       detail: {
         tags: ["OpenAI Compatible"],
         summary: "Agent Chat Completions",
-        description: "model 为 Agent 配置 ID。支持有序纯文本历史、JSON 与 SSE；只接收 model/messages/stream/n=1。",
+        description:
+          "model 为 Agent 配置 ID。支持有序纯文本历史、JSON 与 SSE；只接收 model/messages/stream/n=1。携带 X-Session-Id 且恰好一条 user 消息即续聊上一会话：正常完成或中断（断连/取消/超时）后句柄均可续聊（实例重启/回收后经 session/load 接回存档）；握手或会话载入失败、显式 stop 实例后句柄失效。SSE 空闲期发送 `: ping` 注释帧保活。",
         responses: {
           200: {
             description: "Native OpenAI JSON or SSE",
