@@ -7,7 +7,12 @@ import {
   handleFileWsOpen,
   handleFileWsRegister,
 } from "../transport/file-ws-handler";
-import { pendingRequestCount, rejectPendingForWsId, sendFileOpAndWait } from "../transport/file-ws-requests";
+import {
+  DeleteResponseLostError,
+  pendingRequestCount,
+  rejectPendingForWsId,
+  sendFileOpAndWait,
+} from "../transport/file-ws-requests";
 
 beforeEach(() => initializeMachineModuleConfig());
 afterEach(closeAllFileWsConnections);
@@ -108,5 +113,18 @@ test.each([
   closeAllFileWsConnections();
   await expect(pending).rejects.toThrow("server shutdown");
   expect(frames).toContainEqual({ type: "file_op_cancel", request_id: requestId });
+  expect(pendingRequestCount()).toBe(0);
+});
+
+// 单帧删除已发出却没有回执时，批量调用方必须能与机器明确返回的错误区分。
+test("逐条删除超时与断线均标记为回执丢失", async () => {
+  const frames = connect();
+  await expect(sendFileOpAndWait("transfer-machine", "delete", { path: "first.txt" }, 5)).rejects.toBeInstanceOf(
+    DeleteResponseLostError,
+  );
+  const second = sendFileOpAndWait("transfer-machine", "delete", { path: "second.txt" });
+  expect(frames.filter((frame) => frame.type === "file_op")).toHaveLength(2);
+  rejectPendingForWsId("transfer-ws", new Error("Connection closed"));
+  await expect(second).rejects.toBeInstanceOf(DeleteResponseLostError);
   expect(pendingRequestCount()).toBe(0);
 });
