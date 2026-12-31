@@ -11,7 +11,6 @@ import { toast } from "sonner";
 import { fsApi } from "../api/fs";
 import { MACHINE_NS } from "../i18n/namespace";
 import { getFileOperationErrorMessage } from "../lib/file-operation-errors";
-import { randomUUID } from "../lib/random-uuid";
 import {
   planWorkspaceFileMoves,
   type WorkspaceFilesChange,
@@ -26,7 +25,7 @@ interface FileTreeOperationsOptions {
   getTree: () => ParsedFileNode[];
   onChanged: (change: WorkspaceFilesChange) => void;
   onSelectionChange: (paths: string[]) => void;
-  refreshTree: () => void;
+  refreshTree: (markStale?: boolean) => void;
   beforeMutation?: (paths: readonly string[], kind: "move" | "delete") => Promise<boolean>;
 }
 
@@ -45,7 +44,7 @@ export function useFileTreeOperations(options: FileTreeOperationsOptions) {
   const localLock = useFileMutationLock(options.envId);
   const mutationLock = options.mutationLock ?? localLock;
   const [kind, setKind] = useState<"delete" | "write" | null>(null);
-  const [deleteConfirm, setDeleteConfirm] = useState<{ paths: string[]; name: string; opId: string } | null>(null);
+  const [deleteConfirm, setDeleteConfirm] = useState<{ paths: string[]; name: string } | null>(null);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: 环境切换必须清空确认态，写请求取消由共享锁负责。
   useEffect(() => {
@@ -86,7 +85,11 @@ export function useFileTreeOperations(options: FileTreeOperationsOptions) {
         toast.error(
           outcomeUnknown ? t("fileTree.deleteOutcomeUnknown") : getFileOperationErrorMessage(error, t, fallback),
         );
-        optionsRef.current.refreshTree();
+        if (outcomeUnknown) {
+          setDeleteConfirm(null);
+          optionsRef.current.onSelectionChange([]);
+        }
+        optionsRef.current.refreshTree(outcomeUnknown);
       }
       return false;
     } finally {
@@ -125,29 +128,28 @@ export function useFileTreeOperations(options: FileTreeOperationsOptions) {
       toast.error(t("fileTree.deleteBatchLimit", { max: MAX_BATCH_DELETE_PATHS }));
       return;
     }
-    if (roots.length) setDeleteConfirm({ paths: roots, name: roots.join("、"), opId: randomUUID() });
+    if (roots.length) setDeleteConfirm({ paths: roots, name: roots.join("、") });
   }
 
   async function confirmDelete(): Promise<boolean> {
     if (!deleteConfirm) return false;
-    const { paths, opId } = deleteConfirm;
+    const { paths } = deleteConfirm;
     return run(
       "delete",
       t("fileTree.contextMenu.delete"),
       async (task) => {
-        const result = await unwrap(fsApi.batchDelete(task.envId, paths, task.controller.signal, opId));
+        const result = await unwrap(fsApi.batchDelete(task.envId, paths, task.controller.signal));
         if (!current(task)) return false;
         const failed = result.failed;
-        if (result.deleted.length) optionsRef.current.onChanged({ moved: [], deleted: result.deleted });
         setDeleteConfirm(
           failed.length
             ? {
                 paths: failed.map((item) => item.path),
                 name: failed.map((item) => item.path).join("、"),
-                opId: randomUUID(),
               }
             : null,
         );
+        if (result.deleted.length) optionsRef.current.onChanged({ moved: [], deleted: result.deleted });
         return complete(task, { moved: [], deleted: result.deleted }, failed, t("fileTree.deleteSucceeded"));
       },
       paths,

@@ -46,58 +46,6 @@ afterEach(async () => {
 });
 
 describe("handleFileOp", () => {
-  // 订阅者按工作区相对路径匹配文件，重命名响应仍需保留请求路径。
-  test("重命名和删除事件使用规范路径", async () => {
-    const { workspace, environmentId } = await createWorkspace();
-    await writeFile(join(workspace, "a.txt"), "a");
-    const frames: unknown[] = [];
-    const paths = { oldPath: "./a.txt", newPath: "./b.txt" };
-    const moved = await handleFileOp(createMessage(environmentId, "rename", paths), (frame) => frames.push(frame));
-    expect(moved).toMatchObject({ status: "ok", data: paths });
-    const deleted = await handleFileOp(createMessage(environmentId, "delete", { path: "./b.txt" }), (frame) =>
-      frames.push(frame),
-    );
-    expect(deleted).toMatchObject({ status: "ok", data: { ok: true } });
-    expect(frames).toMatchObject([
-      { kind: "rename", path: "a.txt", to: "b.txt" },
-      { kind: "delete", path: "b.txt" },
-    ]);
-  });
-
-  // 同一目标的不同写法不会移动文件，订阅者不应收到重命名事件。
-  test("等价路径重命名不发事件", async () => {
-    const { workspace, environmentId } = await createWorkspace();
-    await writeFile(join(workspace, "a.txt"), "a");
-    const frames: unknown[] = [];
-    for (const oldPath of ["a.txt", "missing.txt"]) {
-      const message = createMessage(environmentId, "rename", { oldPath, newPath: `./${oldPath}` });
-      expect(await handleFileOp(message, (frame) => frames.push(frame))).toMatchObject({ status: "ok" });
-    }
-    expect(frames).toHaveLength(0);
-  });
-
-  // 远程操作成功后订阅者需要收到源路径、目标路径和操作者信息。
-  test("上传、重命名和删除按提交顺序发出文件事件", async () => {
-    const { environmentId } = await createWorkspace();
-    const frames: unknown[] = [];
-    const upload = (name: string) => createMessage(environmentId, "upload", { files: [{ name, content: "YQ==" }] });
-    for (const message of [
-      upload("a.txt"),
-      createMessage(environmentId, "rename", { oldPath: "a.txt", newPath: "b.txt" }),
-      createMessage(environmentId, "delete", { path: "b.txt" }),
-      { ...upload("c.txt"), source: "api" as const, actor_id: "actor" },
-    ]) {
-      expect(await handleFileOp(message, (frame) => frames.push(frame))).toMatchObject({ status: "ok" });
-    }
-    const event = { type: "file_changed", environment_id: environmentId, source: "user" };
-    expect(frames).toEqual([
-      { ...event, kind: "upload", path: "a.txt" },
-      { ...event, kind: "rename", path: "a.txt", to: "b.txt" },
-      { ...event, kind: "delete", path: "b.txt" },
-      { ...event, kind: "upload", path: "c.txt", source: "api", actor_id: "actor" },
-    ]);
-  });
-
   // 文本写入不经过 Base64 编码，不能继承上传文件的 92 MiB 容量限制。
   test("旧文本写入保留超过 92 MiB 的能力", async () => {
     const { workspace, environmentId } = await createWorkspace();

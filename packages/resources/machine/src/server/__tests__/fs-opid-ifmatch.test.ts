@@ -354,12 +354,13 @@ describe("远程环境（stub file-ws）：op_id 帧透传 + remoteStat 比对",
     );
   });
 
-  // 旧机器忽略新帧参数，必须继续由主服务检查条件。
-  test("旧机器版本不匹配时只 stat，不发送 delete", async () => {
-    const send = mock(async () => ({
-      status: "ok",
-      data: { size: 5, isDirectory: false, modifiedAt: 1000 },
-    }));
+  // 旧机器由主服务校验版本，已知缺失的路径不会阻塞其它目标。
+  test("旧机器条件删除保留冲突，并在批次遇到 ENOENT 后继续", async () => {
+    const send = mock(async (_machine: string, operation: string, params: Record<string, unknown>) =>
+      params.path === "user/missing.txt"
+        ? { status: "error", error: "ENOENT: no such file or directory, stat" }
+        : { status: "ok", data: operation === "stat" ? { size: 5, modifiedAt: 1000 } : { ok: true } },
+    );
     stubFileWsTransport({
       getFileCapabilities: () => ({ uploadOverwrite: true, contentVersion: true }),
       sendFileOpAndWait: send,
@@ -369,14 +370,17 @@ describe("远程环境（stub file-ws）：op_id 帧透传 + remoteStat 比对",
       headers: { "X-File-Op-Id": "old-machine", "If-Match": '"5-999"' },
     });
     expect(res.status).toBe(409);
-    expect(send).toHaveBeenCalledTimes(1);
-    expect(send).toHaveBeenCalledWith(
-      MACHINE_ID,
-      "stat",
-      { path: "user/a.txt", environmentId: ENV_ID },
-      undefined,
-      undefined,
-    );
+    expect(send.mock.calls.map(([, operation]) => operation)).toEqual(["stat"]);
+    const batch = await handle("/fs/batch", {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json", "X-File-Op-Id": "old-batch", "If-Match": "*" },
+      body: JSON.stringify({ paths: ["user/missing.txt", "user/a.txt"] }),
+    });
+    expect(batch.status).toBe(200);
+    expect(await batch.json()).toMatchObject({
+      data: { deleted: ["user/a.txt"], failed: [{ path: "user/missing.txt", error: "文件不存在" }] },
+    });
+    expect(send.mock.calls.map(([, operation]) => operation)).toEqual(["stat", "stat", "stat", "delete"]);
   });
 
   // stat 在换线期间可能返回重建文件的版本，或报告目标已不存在；新连接应接收原始条件。

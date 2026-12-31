@@ -144,7 +144,10 @@ export function FileTreeTab({
     getTree: () => treeDataRef.current,
     onChanged: onFilesChanged,
     onSelectionChange: (paths) => interactions.setSelectedPaths(paths),
-    refreshTree,
+    refreshTree: (markStale) => {
+      if (markStale) setStale(true);
+      refreshTree();
+    },
     beforeMutation,
   });
   const interactions = useFileTreeInteractions({
