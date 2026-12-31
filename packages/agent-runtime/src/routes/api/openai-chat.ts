@@ -115,6 +115,12 @@ export function createOpenaiChatRoutes(deps: AgentRuntimeAuthDependencies) {
                 const abort = () => {
                   if (closed) return;
                   closed = true;
+                  // 终态已确认（finish chunk 已产出）时不再覆盖 succeeded、不追加错误帧：
+                  // 客户端已看到正常结束，补发失败帧只会造成帧序自相矛盾。
+                  if (succeeded) {
+                    void release().catch((error) => logError("[openai] Abort cleanup failed", error));
+                    return;
+                  }
                   succeeded = false;
                   controller.enqueue(
                     new TextEncoder().encode(
