@@ -55,6 +55,7 @@ export function buildModuleConfigs(env: ServerEnv, config: AppConfig): Readonly<
       acpIdleSweepIntervalSeconds: config.acpIdleSweepIntervalSeconds,
       acpActivityTimeoutSeconds: config.acpActivityTimeoutSeconds,
       wsKeepaliveInterval: config.wsKeepaliveInterval,
+      apiSseHeartbeatIntervalSeconds: readDeclaredEnv<number>(env, "RCS_SSE_PING_INTERVAL_SECONDS"),
       defaultMachineId: config.defaultMachineId,
       defaultEngineType: config.defaultEngineType,
       disableLocalExecution: config.disableLocalExecution,
