@@ -1,8 +1,9 @@
 import { spawn } from "node:child_process";
-import { link, lstat, mkdir, readdir, realpath, rename, rm, rmdir, stat, unlink } from "node:fs/promises";
+import { link, lstat, mkdir, readdir, realpath, rename, rmdir, stat, unlink } from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
 import type { WorkspaceFileTransferLimits } from "@fenix/plugin-sdk/workspace-file-transfer";
 import { opRead, opReadBinary, opStat, opUpload, opWrite } from "./file-content-operations";
+import { opDelete } from "./file-delete-operation";
 import { FileOpError, type FileOpResult, isErrnoException } from "./file-operation-errors";
 import { isWithinRoot, resolveAndValidate, shouldHideWorkspaceEntry } from "./file-operation-paths";
 import { executeFileTransfer, type FileTransferChange } from "./file-transfer-operations";
@@ -97,21 +98,6 @@ async function opList(workspace: string, params: Record<string, unknown>): Promi
   return { entries };
 }
 
-async function opDelete(
-  workspace: string,
-  params: Record<string, unknown>,
-  onDeleted: (path: string) => void,
-): Promise<{ ok: boolean }> {
-  const filePath = resolveAndValidate(workspace, params.path as string);
-  if (!filePath) throw new Error("Invalid path: path traversal detected");
-
-  await rm(filePath, { recursive: true, force: true });
-  // 幂等递归删除无法区分目标已缺失和本次移除，事前检查也有竞态。
-  // 重试可能多触发一次刷新，若出现明显开销或副作用再评估（#452）。
-  onDeleted(relative(workspace, filePath) || ".");
-  return { ok: true };
-}
-
 let directoryRenameBeforeMoveHook: ((destination: string) => Promise<void>) | undefined;
 
 /** 仅供目录占位后的并发冲突与清理行为测试注入变更。 */
@@ -160,11 +146,16 @@ async function opRename(
   return result;
 }
 
-async function opMkdir(workspace: string, params: Record<string, unknown>): Promise<{ path: string }> {
+async function opMkdir(
+  workspace: string,
+  params: Record<string, unknown>,
+  onCreated: (path: string) => void,
+): Promise<{ path: string }> {
   const dirPath = resolveAndValidate(workspace, params.path as string);
   if (!dirPath) throw new Error("Invalid path: path traversal detected");
 
-  await mkdir(dirPath, { recursive: true });
+  const created = await mkdir(dirPath, { recursive: true });
+  if (created !== undefined) onCreated(relative(workspace, dirPath));
   return { path: params.path as string };
 }
 
@@ -442,20 +433,20 @@ export async function handleFileOp(
         data = await opReadBinary(workspace, params);
         break;
       case "write":
-        data = await opWrite(workspace, params, msg.op_id, controller.signal);
+        data = await opWrite(workspace, params, msg.op_id, controller.signal, (path) => notify("write", path));
         break;
       case "upload":
         data = await opUpload(workspace, params, msg.op_id, controller.signal, (path) => notify("upload", path));
         break;
       case "delete":
-        data = await opDelete(workspace, params, (path) => notify("delete", path));
+        data = await opDelete(environmentId, workspace, params, msg.op_id, (path) => notify("delete", path));
         break;
       case "rename": {
         data = await opRename(workspace, params, (oldPath, newPath) => notify("rename", oldPath, newPath));
         break;
       }
       case "mkdir":
-        data = await opMkdir(workspace, params);
+        data = await opMkdir(workspace, params, (path) => notify("mkdir", path));
         break;
       case "tree":
         data = await opTree(workspace, params);

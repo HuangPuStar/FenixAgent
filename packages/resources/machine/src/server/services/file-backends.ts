@@ -24,9 +24,9 @@ import {
   type WriteResult,
 } from "./file-types";
 import { LocalBackend } from "./local-file-backend";
+import { remoteDeleteFile } from "./remote-file-delete";
 import {
   getRemoteMachineId,
-  remoteDeleteFile,
   remoteListDir,
   remoteMkdir,
   remoteReadBinaryFile,
@@ -213,8 +213,7 @@ class RemoteBackend implements BackEnd {
     );
   }
   async delete(envId: string, path: string, options?: FileWriteOptions): Promise<void> {
-    await this.assertRemoteIfMatch(envId, path, options?.ifMatch);
-    await remoteDeleteFile(this.machineId, envId, path, this.remoteOptions(options));
+    await remoteDeleteFile(this.machineId, envId, path, { ...this.remoteOptions(options), ifMatch: options?.ifMatch });
   }
   async mkdir(envId: string, path: string, options?: FileWriteOptions): Promise<void> {
     await this.assertRemoteIfMatch(envId, path, options?.ifMatch);

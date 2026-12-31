@@ -197,15 +197,7 @@ export function computeListFingerprint(
   return `"${hashOf(lines.join("\n"))}-${lines.length}"`;
 }
 
-/**
- * read 指纹："<size>-<mtimeMs>"（标准文件指纹）。
- * mtimeMs 缺失时退化为 size-only 标识 "<size>"，无法感知同大小内容变更；
- * HTTP 读取不得将该退化标识用于 304，必须改用 no-store。
- * 返回值即 HTTP ETag 标准格式（带引号）。
- */
-export function computeReadFingerprint(size: number, mtimeMs?: number): string {
-  return mtimeMs !== undefined && mtimeMs > 0 ? `"${size}-${mtimeMs}"` : `"${size}"`;
-}
+export { computeReadFingerprint } from "@fenix/plugin-sdk/file-delete-contract";
 
 // ── Path resolution ──────────────────────────────────────────────────────────
 

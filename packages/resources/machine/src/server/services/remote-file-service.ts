@@ -119,7 +119,7 @@ export async function getRemoteMachineId(envId: string, connectionWaitDeadline?:
  * 检查远程 machine 的 file-ws 是否可用。
  * 如果不可用，抛出带有明确提示的 Error。
  */
-function assertFileWsAvailable(machineId: string): void {
+export function assertFileWsAvailable(machineId: string): void {
   if (!isFileWsConnected(machineId)) {
     throw new Error(`远程机器文件服务不可用 (machine: ${machineId})，请检查远程机器是否在线`);
   }
@@ -367,25 +367,6 @@ export async function remoteUploadFiles(
     }
   }
   return { files: data.files as Array<{ name: string; path: string; size: number; version?: string }> };
-}
-
-/** 删除远程文件（options.opId 幂等键透传，§7.2） */
-export async function remoteDeleteFile(
-  machineId: string,
-  envId: string,
-  filePath: string,
-  options?: FileOpOptions,
-): Promise<{ ok: boolean }> {
-  assertFileWsAvailable(machineId);
-  const result = await sendFileOpAndWait(
-    machineId,
-    "delete",
-    { path: filePath, environmentId: envId },
-    undefined,
-    options,
-  );
-  if (result.status === "error") throw new Error(result.error as string);
-  return result.data as { ok: boolean };
 }
 
 /** 重命名远程文件/目录（options.opId 幂等键透传，§7.2） */

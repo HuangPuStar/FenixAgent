@@ -363,6 +363,78 @@ describe("createAcpClient round 68 离线生命周期分支", () => {
     await expect(operation).resolves.toMatchObject({ status: "ok" });
   });
 
+  // 删除与重命名可跨重连完成，提交事件和原请求响应具有不同的连接归属。
+  test.each(["delete", "rename"] as const)("重连后完成的 %s 通知发送到新 file-ws", async (operation) => {
+    const registryRoot = await mkdtemp(join(tmpdir(), "acp-link-delete-registry-"));
+    const workspace = await mkdtemp(join(tmpdir(), "acp-link-delete-reconnect-"));
+    temporaryDirectories.push(registryRoot, workspace);
+    const environmentId = `env-${crypto.randomUUID()}`;
+    const directory = join(workspace, "docs");
+    await mkdir(directory);
+    await writeFile(join(directory, "note.txt"), "delete");
+    handles.push(createAcpClient({ ...config, cwd: registryRoot }));
+    await waitForSockets(1);
+    await InMemoryWebSocket.instances[0]!.message(
+      JSON.stringify({
+        type: "registered",
+        machine_id: config.machineId,
+        protocol_version: 2,
+        server_epoch: "epoch-test",
+        clean_slate_required: true,
+      }),
+    );
+    await registerWorkspace(environmentId, workspace);
+
+    const request = {
+      type: "file_op",
+      request_id: `${operation}-original`,
+      op_id: `${operation}-reconnect`,
+      operation,
+      params:
+        operation === "delete"
+          ? { path: "docs", environmentId, ifMatch: "*" }
+          : { oldPath: "docs", newPath: "archive", environmentId },
+    };
+    const oldSocket = InMemoryWebSocket.instances[1]!;
+    oldSocket.open();
+    const pending = oldSocket.message(JSON.stringify(request));
+    // 在文件操作完成前同步替换连接，避免依赖目录大小或计时等待。
+    oldSocket.closed();
+    const [reconnect] = timeoutCallbacks.values();
+    reconnect?.();
+    const newSocket = InMemoryWebSocket.instances[2]!;
+    newSocket.open();
+    await newSocket.message('{"type":"registered"}');
+    await pending;
+
+    expect(oldSocket.sent.map((frame) => JSON.parse(frame).type)).toEqual(["register"]);
+    expect(newSocket.sent.map((frame) => JSON.parse(frame))).toMatchObject([
+      { type: "register", machine_id: config.machineId, capabilities: { conditionalDelete: true } },
+      {
+        type: "file_changed",
+        kind: operation,
+        path: "docs",
+        environment_id: environmentId,
+        ...(operation === "rename" ? { to: "archive" } : {}),
+      },
+    ]);
+    if (operation === "rename") {
+      expect(await Bun.file(join(workspace, "archive", "note.txt")).text()).toBe("delete");
+      return;
+    }
+
+    await mkdir(directory);
+    const rebuilt = join(directory, "replacement.txt");
+    await writeFile(rebuilt, "keep");
+    await newSocket.message(JSON.stringify({ ...request, request_id: "delete-retry" }));
+    expect(newSocket.sent.map((frame) => JSON.parse(frame))).toMatchObject([
+      { type: "register" },
+      { type: "file_changed", kind: "delete" },
+      { type: "file_op_result", request_id: "delete-retry", status: "ok" },
+    ]);
+    expect(await Bun.file(rebuilt).text()).toBe("keep");
+  });
+
   // 真正断开的文件通道仍应通过聊天连接立即恢复，而不等待退避计时器。
   test("chat relay connect 立即恢复已断开的文件通道", async () => {
     handles.push(createAcpClient(config));
