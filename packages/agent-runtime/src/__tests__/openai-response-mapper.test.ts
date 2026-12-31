@@ -144,10 +144,16 @@ describe("mapToSSEChunks heartbeat", () => {
     const consume = (async () => {
       for await (const frame of mapToSSEChunks(events, "agent-123", undefined, undefined, 5)) frames.push(frame);
     })();
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    release();
+    try {
+      // 按观察到的帧数条件等待而非固定睡眠，慢机不会提前放行导致帧数不足。
+      const deadline = Date.now() + 5000;
+      while (frames.filter((frame) => frame === ": ping\n\n").length < 2 && Date.now() < deadline)
+        await new Promise((resolve) => setTimeout(resolve, 2));
+      expect(frames.filter((frame) => frame === ": ping\n\n").length).toBeGreaterThanOrEqual(2);
+    } finally {
+      release();
+    }
     await consume;
-    expect(frames.filter((frame) => frame === ": ping\n\n").length).toBeGreaterThanOrEqual(2);
     expect(frames.at(-2)).toContain('"finish_reason":"stop"');
     expect(frames.at(-1)).toBe("data: [DONE]\n\n");
   });
@@ -162,6 +168,31 @@ describe("mapToSSEChunks heartbeat", () => {
     const frames: string[] = [];
     for await (const frame of mapToSSEChunks(events, "agent-123", undefined, undefined, 60_000)) frames.push(frame);
     expect(frames.filter((frame) => frame === ": ping\n\n").length).toBe(0);
+    expect(frames.at(-1)).toBe("data: [DONE]\n\n");
+  });
+
+  // 被过滤的事件（thought/tool）不落到响应流上，不能重置空闲窗口：长工具执行期仍按最后
+  // 产出帧起算发心跳，否则会重现 #456 的网关空闲断连。
+  test("仅有被过滤事件流动时仍按最后产出帧计时发心跳", async () => {
+    const thoughtEvent = {
+      type: "session_data",
+      payload: {
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: { update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "thinking" } } },
+      },
+    } as any;
+    const events = (async function* () {
+      yield chunkEvent("visible");
+      for (let i = 0; i < 40; i++) {
+        yield thoughtEvent;
+        await new Promise((resolve) => setTimeout(resolve, 2));
+      }
+      yield doneEvent;
+    })();
+    const frames: string[] = [];
+    for await (const frame of mapToSSEChunks(events, "agent-123", undefined, undefined, 20)) frames.push(frame);
+    expect(frames.filter((frame) => frame === ": ping\n\n").length).toBeGreaterThanOrEqual(1);
     expect(frames.at(-1)).toBe("data: [DONE]\n\n");
   });
 });

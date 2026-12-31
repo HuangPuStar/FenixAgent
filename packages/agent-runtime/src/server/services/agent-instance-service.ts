@@ -73,10 +73,12 @@ const runtimeAdapter: RuntimeAdapter = {
   getEngineType(instanceUid) {
     return getCoreRuntime().getInstance(instanceUid)?.engineType;
   },
-  onStopped(instanceUid) {
+  onStopped(instanceUid, stop) {
     releaseAgentExecutions(instanceUid);
     releaseAgentSessionTurns(instanceUid);
-    apiChatSessions.invalidateInstance(instanceUid);
+    // v1 会话句柄只在显式 stop/delete 时失效；restart 与空闲回收保留句柄，续聊经
+    // session/load 在重建的 runtime 上接回存档（validate 容忍代次变化）。
+    if (stop.manual || stop.deleting) apiChatSessions.invalidateInstance(instanceUid);
   },
   async start(instance, generation, signal) {
     signal.throwIfAborted();

@@ -66,6 +66,14 @@ export async function* mapToSSEChunks(
   };
   const chunk = (delta: Record<string, string>, reason: "stop" | "length" | null = null) =>
     `data: ${JSON.stringify({ ...identity, choices: [{ index: 0, delta, finish_reason: reason }] })}\n\n`;
+  // 空闲基准是最后产出的 SSE 帧而非最后消费的内部事件：tool_call/thought 等被过滤的事件
+  // 不落到响应流上，若按事件计时，长工具执行期（#456 的网关空闲断连窗口）会漏发心跳。
+  let lastFrameAt = Date.now();
+  let heartbeatDelay = heartbeatIntervalMs;
+  const markEmitted = () => {
+    lastFrameAt = Date.now();
+    heartbeatDelay = heartbeatIntervalMs;
+  };
   yield chunk({ role: "assistant" });
   const iterator = iterateWithSignal(events, signal)[Symbol.asyncIterator]();
   // 跨心跳循环复用同一个 pending next：async generator 的 next 排队消费事件，
@@ -75,7 +83,7 @@ export async function* mapToSSEChunks(
   try {
     while (true) {
       // 间隔下限 1ms：非正值会让 setTimeout(0) 在事件缺席时忙循环刷满下游队列。
-      // timer 在回调内自清理：真实帧先到时本 timer 只是 15s 后的空触发（resolve 已无人
+      // timer 在回调内自清理：真实帧先到时本 timer 只是到期后的空触发（resolve 已无人
       // 等待的 promise）；不用内层 try/finally 包 await——Bun 对 async generator 的该结构
       // 转译有 bug（race 结果会变成 undefined）。
       const heartbeat = new Promise<"heartbeat">((resolve) => {
@@ -84,13 +92,16 @@ export async function* mapToSSEChunks(
             clearTimeout(timer);
             resolve("heartbeat");
           },
-          Math.max(1, heartbeatIntervalMs),
+          Math.max(1, heartbeatDelay),
         );
       });
       pendingNext ??= iterator.next();
       const next = (await Promise.race([pendingNext, heartbeat])) as IteratorResult<RelayEvent> | "heartbeat";
       if (next === "heartbeat") {
+        heartbeatDelay = heartbeatIntervalMs - (Date.now() - lastFrameAt);
+        if (heartbeatDelay > 0) continue;
         yield ": ping\n\n";
+        markEmitted();
         continue;
       }
       pendingNext = undefined;
@@ -104,7 +115,13 @@ export async function* mapToSSEChunks(
         return;
       }
       const text = publicText(event);
-      if (text) yield chunk({ content: text });
+      if (text) {
+        yield chunk({ content: text });
+        markEmitted();
+      } else {
+        // 被过滤的事件不产出帧，也不重置空闲窗口。
+        heartbeatDelay = Math.max(1, heartbeatIntervalMs - (Date.now() - lastFrameAt));
+      }
     }
   } finally {
     // 迟到 rejection 无人消费（消费方已提前 return）时只吞掉这一个 promise，不影响主链路抛错。

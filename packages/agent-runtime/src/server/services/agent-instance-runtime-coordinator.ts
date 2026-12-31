@@ -176,7 +176,7 @@ export class AgentInstanceRuntimeCoordinator {
       entry.machineId = null;
       entry.pendingCleanSlate = false;
       entry.lastFailure = null;
-      this.adapter.onStopped?.(instanceUid);
+      this.adapter.onStopped?.(instanceUid, { manual: entry.manuallyStopped, deleting: entry.deleting });
       resolved.push(instanceUid);
     }
     return resolved;
@@ -258,7 +258,8 @@ export class AgentInstanceRuntimeCoordinator {
     entry.abortController?.abort(new Error(reason));
     entry.state = state;
     entry.stopConfirmed = state === "stopped";
-    if (state === "stopped") this.adapter.onStopped?.(instanceUid);
+    if (state === "stopped")
+      this.adapter.onStopped?.(instanceUid, { manual: entry.manuallyStopped, deleting: entry.deleting });
     // 归属只由不可用事件写入:death 传 null 即清空归属;新的不可用事件必须作废任何延后的
     // clean-slate 确认,否则旧确认会在条目之后再次进入 unknown 时被误用为"已确认无残留"。
     entry.machineId = machineId;
@@ -275,7 +276,7 @@ export class AgentInstanceRuntimeCoordinator {
     entry.machineId = null;
     entry.pendingCleanSlate = false;
     entry.lastFailure = null;
-    this.adapter.onStopped?.(instanceUid);
+    this.adapter.onStopped?.(instanceUid, { manual: entry.manuallyStopped, deleting: entry.deleting });
   }
 
   #run(
@@ -379,7 +380,12 @@ export class AgentInstanceRuntimeCoordinator {
       if (entry.operationId !== operationId) throw new Error("Runtime operation was superseded");
       if (!isStart || entry.state === "unknown") {
         entry.state = "stopping";
-        await this.#stopCurrent(instance.id, entry, signal);
+        // 只有显式 stop 算 manual：restart 不改变停止意图语义（restart 失败仍禁止 ensure），
+        // reclaim/delete 由 reclaim/deleting 表达，ensure 收尾的陈旧实体拆除更不是用户意图。
+        await this.#stopCurrent(instance.id, entry, signal, {
+          manual: entry.manuallyStopped && operation === "stop",
+          deleting: entry.deleting,
+        });
         signal.throwIfAborted();
         if (entry.operationId !== operationId) throw new Error("Runtime stop confirmation was superseded");
         entry.state = "stopped";
@@ -426,7 +432,7 @@ export class AgentInstanceRuntimeCoordinator {
           if (entry.generation === startingGeneration) {
             entry.runtimePresent = false;
             entry.stopConfirmed ||= observed; // 保留同代次已到达的权威死亡确认。
-            this.adapter.onStopped?.(instance.id);
+            this.adapter.onStopped?.(instance.id, { manual: entry.manuallyStopped, deleting: entry.deleting });
           }
         } catch (cleanupError) {
           failure = new AggregateError([error, cleanupError], "Runtime start cleanup could not be confirmed");
@@ -445,7 +451,12 @@ export class AgentInstanceRuntimeCoordinator {
     }
   }
 
-  async #stopCurrent(instanceUid: string, entry: RuntimeEntry, signal: AbortSignal): Promise<void> {
+  async #stopCurrent(
+    instanceUid: string,
+    entry: RuntimeEntry,
+    signal: AbortSignal,
+    stop: { manual: boolean; deleting: boolean } = { manual: false, deleting: entry.deleting },
+  ): Promise<void> {
     const active = this.adapter.hasActiveRuntime?.(instanceUid) === true;
     const observed = entry.runtimePresent || active;
     if (this.adapter.stopActiveRuntime && active) {
@@ -456,7 +467,7 @@ export class AgentInstanceRuntimeCoordinator {
     finishAgentRun(instanceUid, "success");
     entry.runtimePresent = false;
     if (observed) entry.stopConfirmed = true;
-    this.adapter.onStopped?.(instanceUid);
+    this.adapter.onStopped?.(instanceUid, stop);
   }
 
   #wait(operation: Promise<void>, signal?: AbortSignal): Promise<void> {

@@ -100,12 +100,15 @@ test("validate still rejects a different environment", () => {
   expect(() => registry.acquire(lease.handle, owner)).toThrow("Session unavailable");
 });
 // 实例维度之外的主体/Agent 绑定维度在 validate 阶段仍硬校验：resolved context 异常不得静默放行。
+// 每个维度用独立 registry 的独立 lease：mismatch 即 remove，复用同一条目会让后续断言落在
+// 「条目已删」而非目标维度校验上。
 test("validate still rejects changed subject or agent binding", () => {
   const registry = new ApiChatSessionRegistry();
-  const lease = registry.reserve(owner);
-  registry.confirm(lease, "ses_private");
-  registry.release(lease, "interrupted");
-  expect(() => registry.validate(lease, { ...owner, userId: "other" })).toThrow("Session unavailable");
-  expect(() => registry.validate(lease, { ...owner, agentConfigId: "agent_other" })).toThrow("Session unavailable");
-  expect(() => registry.acquire(lease.handle, owner)).toThrow("Session unavailable");
+  for (const mismatch of [{ userId: "other" }, { agentConfigId: "agent_other" }, { environmentId: "env_other" }]) {
+    const lease = registry.reserve(owner);
+    registry.confirm(lease, "ses_private");
+    registry.release(lease, "interrupted");
+    expect(() => registry.validate(lease, { ...owner, ...mismatch })).toThrow("Session unavailable");
+    expect(() => registry.acquire(lease.handle, owner)).toThrow("Session unavailable");
+  }
 });
