@@ -75,6 +75,7 @@ test("interrupted handle expires after the same idle ttl", () => {
   registry.release(lease, "interrupted");
   now = 249;
   expect(registry.acquire(lease.handle, owner)).toBe(lease);
+  registry.release(lease, "interrupted");
   now = 350;
   expect(() => registry.acquire(lease.handle, owner)).toThrow("Session unavailable");
 });
