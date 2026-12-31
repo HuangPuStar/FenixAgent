@@ -156,7 +156,7 @@ export class FileServiceError extends Error {
   }
 }
 
-/** The caller must retry the original batch because the machine may have committed some targets. */
+/** The machine may already have committed some targets; callers must refresh before a new delete. */
 export function batchDeleteOutcomeUnknown(): FileServiceError {
-  return new FileServiceError("删除结果未确认，请使用原操作编号和路径重试", "delete_outcome_unknown", 503);
+  return new FileServiceError("删除结果未确认，请刷新文件列表后重新选择并确认", "delete_outcome_unknown", 503);
 }

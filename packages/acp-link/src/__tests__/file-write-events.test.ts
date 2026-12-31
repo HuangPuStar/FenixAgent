@@ -22,14 +22,21 @@ afterEach(async () => {
   await rm(workspace, { recursive: true, force: true });
 });
 
-function execute(operation: string, opId: string, params: Record<string, unknown>) {
+function execute(
+  operation: string,
+  opId: string,
+  params: Record<string, unknown>,
+  source: "api" | "user" = "api",
+  actorId?: string,
+) {
   return handleFileOp(
     {
       type: "file_op",
       request_id: crypto.randomUUID(),
       operation,
       op_id: opId,
-      source: "api",
+      source,
+      actor_id: actorId,
       params: { ...params, environmentId },
     },
     (change) => events.push(change),
@@ -100,4 +107,46 @@ test("经目录别名删除符号链接仅删除请求的目录项", async () =>
   expect(await Bun.file(join(actual, "target.txt")).text()).toBe("keep");
   expect(await Bun.file(join(actual, "link.txt")).exists()).toBe(false);
   expect(events.map(({ path }) => path)).toEqual(["alias/link.txt", "real/link.txt"]);
+});
+
+// 订阅者按工作区相对路径匹配文件，重命名响应仍保留请求路径。
+test("重命名和删除事件使用规范路径", async () => {
+  await writeFile(join(workspace, "a.txt"), "a");
+  const paths = { oldPath: "./a.txt", newPath: "./b.txt" };
+  expect(await execute("rename", "move", paths)).toMatchObject({ status: "ok", data: paths });
+  expect(await execute("delete", "delete", { path: "./b.txt" })).toMatchObject({ status: "ok", data: { ok: true } });
+  expect(events).toMatchObject([
+    { kind: "rename", path: "a.txt", to: "b.txt" },
+    { kind: "delete", path: "b.txt" },
+  ]);
+});
+
+// 同一目标的不同写法不会移动文件，订阅者不应收到重命名事件。
+test("等价路径重命名不发事件", async () => {
+  await writeFile(join(workspace, "a.txt"), "a");
+  for (const oldPath of ["a.txt", "missing.txt"]) {
+    expect(await execute("rename", "same-path", { oldPath, newPath: `./${oldPath}` })).toMatchObject({
+      status: "ok",
+    });
+  }
+  expect(events).toHaveLength(0);
+});
+
+// 订阅者应按实际提交顺序收到源、目标和操作者。
+test("上传、重命名和删除按提交顺序发出文件事件", async () => {
+  const upload = (name: string) => ({ files: [{ name, content: "YQ==" }] });
+  expect(await execute("upload", "upload-a", upload("a.txt"), "user")).toMatchObject({ status: "ok" });
+  expect(await execute("rename", "rename-a", { oldPath: "a.txt", newPath: "b.txt" }, "user")).toMatchObject({
+    status: "ok",
+  });
+  expect(await execute("delete", "delete-b", { path: "b.txt" }, "user")).toMatchObject({ status: "ok" });
+  expect(await execute("upload", "upload-c", upload("c.txt"), "api", "actor")).toMatchObject({ status: "ok" });
+
+  const event = { type: "file_changed", environment_id: environmentId, source: "user" };
+  expect(events).toEqual([
+    { ...event, kind: "upload", path: "a.txt" },
+    { ...event, kind: "rename", path: "a.txt", to: "b.txt" },
+    { ...event, kind: "delete", path: "b.txt" },
+    { ...event, kind: "upload", path: "c.txt", source: "api", actor_id: "actor" },
+  ]);
 });

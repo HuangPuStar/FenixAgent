@@ -19,7 +19,7 @@
     "moveInvalidTarget": "目标文件夹不存在或不可用",
     "moveProtectedRoot": "不能移动固定文件分区",
     "moveMissingSource": "文件已不存在，请刷新后重试",
-    "deleteOutcomeUnknown": "删除结果未确认。重试会沿用原操作编号和路径。",
+    "deleteOutcomeUnknown": "删除结果未确认。请刷新文件列表，重新选择并确认要删除的文件。",
     "deleteBatchLimit": "每次最多删除 {{max}} 个文件或目录，请减少选择后重试。",
     "operationPartialFailed": "部分项目操作失败：{{details}}",
     "mkdirFailed": "创建文件夹失败",
