@@ -72,7 +72,7 @@ stop / restart 只影响指定实例，失效其对话句柄；请求结束或�
 | 响应 `X-Session-Expires-At` | 句柄过期时间提示 |
 | 响应 `X-Request-Id` | 请求诊断关联标识 |
 
-句柄绑定组织、用户、Agent、Environment，并跟踪实例与 runtime generation。同一会话重入返回 409；不同会话可以并发。句柄仅保存在当前服务进程。prompt 发出后中断（断连、取消、超时、流中错误）的句柄保留至空闲过期，续聊时在当前 runtime 上经 `session/load` 接回存档会话——实例被空闲回收或显式重启后 generation 变化不阻断恢复；握手 / `session/load` 失败、`session/prompt` 发送失败、显式 stop 实例、环境变化或进程重启后失效。续聊携带的 `X-Instance-Id` 若与句柄记录的实例不一致仍被拒绝。多副本部署需将续聊固定到同一进程，否则返回 SESSION_UNAVAILABLE，不能静默创建替代会话。
+句柄绑定组织、用户、Agent、Environment，并跟踪实例与 runtime generation。同一会话重入返回 409；不同会话可以并发。句柄仅保存在当前服务进程。prompt 发出后中断（断连、取消、超时、流中错误）的句柄保留至空闲过期，续聊时在当前 runtime 上经 `session/load` 接回存档会话——实例被空闲回收或显式重启后 generation 变化不阻断恢复；底层会话准入的 `AGENT_SESSION_BUSY`（上一轮取消终态未收口）同为保留口径，重试即可。握手 / `session/load` 失败、`session/prompt` 同步发送失败（未送达 Agent）、显式 stop 实例、环境变化或进程重启后失效。续聊携带的 `X-Instance-Id` 若与句柄记录的实例不一致仍被拒绝。多副本部署需将续聊固定到同一进程，否则返回 SESSION_UNAVAILABLE，不能静默创建替代会话。
 
 注册表限制为每组织 / 用户 256、进程 10000；只淘汰闲置句柄，不淘汰活动请求，活动占满时返回 429。请求总时限 300 秒，流式背压预算 64 KiB，非流式累计事件预算 16 MiB；终止独立于客户端继续读取，确保释放当前请求资源。
 
