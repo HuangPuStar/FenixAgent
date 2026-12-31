@@ -178,7 +178,7 @@ describe("AOS-BUG-002 主动停止", () => {
     await coordinator.ensureRuntime(instance);
     await coordinator.stopRuntime(instance, "strict");
     await coordinator.restartRuntime(instance);
-    const generation = coordinator.snapshot(instance.id).generation;
+    const generation = coordinator.snapshot(instance.id).runtimeGeneration;
     await coordinator.reclaimRuntime(instance, generation, () => true);
     expect(stops).toEqual([true, false, false]);
   });
