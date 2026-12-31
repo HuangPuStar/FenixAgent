@@ -136,6 +136,7 @@ export type FileErrorType =
   | "config_error"
   | "busy"
   | "file_service_unavailable"
+  | "delete_outcome_unknown"
   | "path_conflict"
   | "version_conflict";
 
@@ -153,4 +154,9 @@ export class FileServiceError extends Error {
     super(message);
     this.name = "FileServiceError";
   }
+}
+
+/** The caller must retry the original batch because the machine may have committed some targets. */
+export function batchDeleteOutcomeUnknown(): FileServiceError {
+  return new FileServiceError("删除结果未确认，请使用原操作编号和路径重试", "delete_outcome_unknown", 503);
 }

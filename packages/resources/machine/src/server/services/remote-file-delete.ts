@@ -1,10 +1,13 @@
+import { createLogger } from "@fenix/logger";
 import { DELETE_TARGET_OUTCOMES } from "@fenix/plugin-sdk/file-delete-contract";
 import * as z from "zod/v4";
 import { type FileOpOptions, getFileCapabilities, sendFileOpAndWait } from "../transport/file-ws-port";
+import { BusyError } from "../transport/file-ws-requests";
 import { assertVersionMatch } from "./file-preconditions";
-import { FileServiceError } from "./file-types";
+import { batchDeleteOutcomeUnknown, FileServiceError } from "./file-types";
 import { assertFileWsAvailable, remoteStat } from "./remote-file-service";
 
+const logger = createLogger("remote-file-delete");
 const deleteVersionSchema = z.object({ etag: z.string(), size: z.number(), mtimeMs: z.number() });
 
 /** Replay conditional deletes at the execution point when the current connection supports it. */
@@ -59,15 +62,22 @@ export async function remoteDeleteBatch(
 ): Promise<Array<string | undefined> | undefined> {
   if (!options.opId || getFileCapabilities(machineId).batchDelete !== true) return;
   const { ifMatch, ...transportOptions } = options;
-  const result = await sendFileOpAndWait(
-    machineId,
-    "delete_batch",
-    { paths, environmentId, ...(ifMatch !== undefined ? { ifMatch } : {}) },
-    120_000,
-    transportOptions,
-  );
-  if (result.status !== "ok") throw new Error(result.error ?? "Remote file batch delete failed");
-  const statuses = z.array(z.enum(DELETE_TARGET_OUTCOMES)).length(paths.length).parse(result.data);
+  let statuses: Array<(typeof DELETE_TARGET_OUTCOMES)[number]>;
+  try {
+    const result = await sendFileOpAndWait(
+      machineId,
+      "delete_batch",
+      { paths, environmentId, ...(ifMatch !== undefined ? { ifMatch } : {}) },
+      120_000,
+      transportOptions,
+    );
+    if (result.status !== "ok") throw new Error(result.errorCode ?? "Remote file batch delete failed");
+    statuses = z.array(z.enum(DELETE_TARGET_OUTCOMES)).length(paths.length).parse(result.data);
+  } catch (error) {
+    if (error instanceof BusyError) throw error;
+    logger.warn("远程批量删除结果未确认", { machineId, error });
+    throw batchDeleteOutcomeUnknown();
+  }
   const messages = {
     deleted: undefined,
     version_conflict: "文件已被修改，请刷新后重试",

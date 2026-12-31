@@ -53,7 +53,11 @@ test("conditional delete capability is scoped to the live registration", () => {
 });
 
 // 取消和超时必须通知执行端中止流，同时立即释放 pending 槽位。
-test.each(["import_file", "export_file"])("%s cancellation releases the stream and pending slot", async (operation) => {
+test.each([
+  "import_file",
+  "export_file",
+  "delete_batch",
+])("%s cancellation releases the stream and pending slot", async (operation) => {
   const frames = connect();
   const controller = new AbortController();
   const pending = sendFileOpAndWait("transfer-machine", operation, { environmentId: "env" }, 1000, {
@@ -78,7 +82,11 @@ test.each(["import_file", "export_file"])("%s connection rejection emits cancell
 });
 
 // 超时不得留下执行端后台传输，也不能自动重试新的 request_id。
-test.each(["import_file", "export_file"])("%s timeout cancels once without retry", async (operation) => {
+test.each([
+  "import_file",
+  "export_file",
+  "delete_batch",
+])("%s timeout cancels once without retry", async (operation) => {
   const frames = connect();
   await expect(sendFileOpAndWait("transfer-machine", operation, { environmentId: "env" }, 5)).rejects.toThrow(
     "file_op timeout",

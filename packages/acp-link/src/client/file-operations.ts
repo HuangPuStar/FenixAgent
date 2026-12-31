@@ -433,7 +433,9 @@ export async function handleFileOp(
         data = await opDelete(environmentId, workspace, params, msg.op_id, (path) => notify("delete", path));
         break;
       case "delete_batch":
-        data = await opDeleteBatch(environmentId, workspace, params, msg.op_id, (path) => notify("delete", path));
+        data = await opDeleteBatch(environmentId, workspace, params, msg.op_id, controller.signal, (path) =>
+          notify("delete", path),
+        );
         break;
       case "rename": {
         data = await opRename(workspace, params, (oldPath, newPath) => notify("rename", oldPath, newPath));

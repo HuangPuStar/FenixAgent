@@ -34,6 +34,7 @@ import {
 import {
   type AgentFileScope,
   type BatchDeleteResult,
+  batchDeleteOutcomeUnknown,
   type FileErrorType,
   type FileReadOptions,
   FileServiceError,
@@ -180,7 +181,7 @@ export interface AgentFileService {
   write(path: string, content: string, options?: FileWriteOptions): Promise<WriteResult>;
   upload(dir: string, files: UploadFileInput[], options?: FileUploadOptions): Promise<UploadResult>;
   delete(path: string, options?: FileWriteOptions): Promise<void>;
-  deleteBatch(paths: string[], options?: FileWriteOptions): Promise<BatchDeleteResult>;
+  deleteBatch(paths: string[], options?: FileWriteOptions, signal?: AbortSignal): Promise<BatchDeleteResult>;
   mkdir(path: string, options?: FileWriteOptions): Promise<void>;
   rename(oldPath: string, newPath: string, options?: FileWriteOptions): Promise<void>;
   stat(path: string, options?: FileReadOptions): Promise<StatResult>;
@@ -281,7 +282,7 @@ class AgentFileServiceImpl implements AgentFileService {
     );
   }
 
-  async deleteBatch(paths: string[], options?: FileWriteOptions): Promise<BatchDeleteResult> {
+  async deleteBatch(paths: string[], options?: FileWriteOptions, signal?: AbortSignal): Promise<BatchDeleteResult> {
     const valid: Array<{ path: string; index: number }> = [];
     const failures = new Map<number, string>();
     paths.forEach((path, index) => {
@@ -293,34 +294,34 @@ class AgentFileServiceImpl implements AgentFileService {
       }
     });
     if (valid.length > 0) {
-      try {
-        await this.run(async (backend) => {
-          const environmentId = this.scope.environmentId;
-          const writeOptions = this.writeOptions(options);
-          const nativeResult = await backend.deleteBatch?.(
-            environmentId,
-            valid.map(({ path }) => path),
-            writeOptions,
-          );
-          if (nativeResult) {
-            for (const [position, target] of valid.entries()) {
-              const error = nativeResult[position];
-              if (error !== undefined) failures.set(target.index, error);
-            }
-            return;
+      await this.run(async (backend) => {
+        if (signal?.aborted) throw batchDeleteOutcomeUnknown();
+        const environmentId = this.scope.environmentId;
+        const writeOptions = this.writeOptions(options);
+        const nativeResult = await backend.deleteBatch?.(
+          environmentId,
+          valid.map(({ path }) => path),
+          writeOptions,
+          signal,
+        );
+        if (nativeResult) {
+          for (const [position, target] of valid.entries()) {
+            const error = nativeResult[position];
+            if (error !== undefined) failures.set(target.index, error);
           }
-          for (const { path, index } of valid) {
-            try {
-              await backend.delete(environmentId, path, writeOptions);
-            } catch (error) {
-              failures.set(index, mapFileError(error).message);
-            }
+          return;
+        }
+        for (const { path, index } of valid) {
+          if (signal?.aborted) throw batchDeleteOutcomeUnknown();
+          try {
+            await backend.delete(environmentId, path, writeOptions);
+          } catch (error) {
+            const failure = mapFileError(error);
+            if (failure.type === "file_service_unavailable") throw batchDeleteOutcomeUnknown();
+            failures.set(index, failure.message);
           }
-        });
-      } catch (error) {
-        const message = mapFileError(error).message;
-        for (const { index } of valid) failures.set(index, message);
-      }
+        }
+      });
     }
 
     const result: BatchDeleteResult = { deleted: [], failed: [] };

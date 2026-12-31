@@ -314,15 +314,25 @@ describe("远程环境（stub file-ws）：op_id 帧透传 + remoteStat 比对",
   // 新机器收到整批有效路径和原条件，HTTP 仍逐项报告校验与执行失败。
   test("支持批量删除的机器仅收到一个 delete_batch 请求", async () => {
     const send = mock(async () => ({ status: "ok", data: ["deleted", "version_conflict"] }));
+    send.mockRejectedValueOnce(new Error("file_op timeout"));
     stubFileWsTransport({
       getFileCapabilities: () => ({ uploadOverwrite: true, contentVersion: true, batchDelete: true }),
       sendFileOpAndWait: send,
     });
-    const res = await handle("/fs/batch", {
-      method: "DELETE",
-      headers: { "Content-Type": "application/json", "X-File-Op-Id": "complete-batch", "If-Match": '"old"' },
-      body: JSON.stringify({ paths: ["user/first.txt", ".", "user/second.txt"] }),
+    const submit = () =>
+      handle("/fs/batch", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json", "X-File-Op-Id": "complete-batch", "If-Match": '"old"' },
+        body: JSON.stringify({ paths: ["user/first.txt", ".", "user/second.txt"] }),
+      });
+    const unknown = await submit();
+    expect(unknown.status).toBe(503);
+    expect(await unknown.json()).toMatchObject({
+      op_id: "complete-batch",
+      error: { type: "delete_outcome_unknown", code: "delete_outcome_unknown" },
     });
+
+    const res = await submit();
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({
       op_id: "complete-batch",
@@ -334,13 +344,13 @@ describe("远程环境（stub file-ws）：op_id 帧透传 + remoteStat 比对",
         ],
       },
     });
-    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledTimes(2);
     expect(send).toHaveBeenCalledWith(
       MACHINE_ID,
       "delete_batch",
       { environmentId: ENV_ID, paths: ["user/first.txt", "user/second.txt"], ifMatch: '"old"' },
       120_000,
-      expect.objectContaining({ opId: "complete-batch" }),
+      expect.objectContaining({ opId: "complete-batch", signal: expect.any(AbortSignal) }),
     );
   });
 

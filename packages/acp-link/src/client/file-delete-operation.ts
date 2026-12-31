@@ -84,6 +84,7 @@ async function deleteTarget(
   ifMatch: string | undefined,
   onDeleted: (path: string) => void,
   operation?: DeleteOperation,
+  signal?: AbortSignal,
 ): Promise<void> {
   const target = typeof path === "string" ? resolveAndValidate(workspace, path) : null;
   const requested = target && relative(workspace, target);
@@ -99,6 +100,7 @@ async function deleteTarget(
       if (!matchesFileVersion(ifMatch, etag))
         throw new FileOpError("File version has changed", "version_conflict", 409, { etag, size, mtimeMs });
     }
+    signal?.throwIfAborted();
     await rm(filePath, { recursive: true, force: true });
     if (operation) operation.committed = true;
     onDeleted(eventPath);
@@ -152,6 +154,7 @@ export async function opDeleteBatch(
   workspace: string,
   params: Record<string, unknown>,
   opId: string | undefined,
+  signal: AbortSignal,
   onDeleted: (path: string) => void,
 ): Promise<DeleteTargetOutcome[]> {
   const { paths } = params;
@@ -162,11 +165,14 @@ export async function opDeleteBatch(
   return withDeleteOperation(environmentId, workspace, opId, async (operation) => {
     const outcomes: DeleteTargetOutcome[] = [];
     for (const path of paths) {
+      if (signal.aborted) throw new FileOpError("Batch delete cancelled", "operation_timeout", 503);
       try {
         if (beforeBatchTargetForTest && typeof path === "string") await beforeBatchTargetForTest(path);
-        await deleteTarget(workspace, path, ifMatch, onDeleted, operation);
+        signal.throwIfAborted();
+        await deleteTarget(workspace, path, ifMatch, onDeleted, operation, signal);
         outcomes.push("deleted");
       } catch (error) {
+        if (signal.aborted) throw new FileOpError("Batch delete cancelled", "operation_timeout", 503);
         if (error instanceof FileOpError && error.errorCode === "version_conflict") outcomes.push("version_conflict");
         else if (error instanceof FileOpError && error.errorCode === "validation_error")
           outcomes.push("validation_error");

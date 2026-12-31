@@ -37,6 +37,7 @@ export function asEditingError(error: unknown): never {
       validation_error: "invalid-input",
       config_error: "unavailable",
       file_service_unavailable: "unavailable",
+      delete_outcome_unknown: "unavailable",
     } as const;
     throw new EditingError(code[error.type], error.message);
   }
