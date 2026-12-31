@@ -56,6 +56,9 @@ export function createOpenaiChatRoutes(deps: AgentRuntimeAuthDependencies) {
       let turn: Awaited<ReturnType<typeof openAgentSession>>["turn"] | undefined;
       let releasePromise: Promise<void> | undefined;
       let detachAbort = () => {};
+      // 底层会话准入的第二处 BUSY（上一轮取消终态未收口）不是会话失效：句柄已 confirm，
+      // 删除会让「断线后立即续聊」永久丢失入口；保留并让调用方稍后重试。
+      let admissionBusy = false;
       const release = (): Promise<void> =>
         (releasePromise ??= (async () => {
           detachAbort();
@@ -65,7 +68,7 @@ export function createOpenaiChatRoutes(deps: AgentRuntimeAuthDependencies) {
           } finally {
             // prompt 已发出后的中断（断连/取消/超时/流中错误）保留句柄供续聊恢复；
             // 握手、session/load 失败或 prompt 发送本身失败（relay 已不可用）时句柄照旧失效。
-            const outcome = succeeded ? "completed" : prompted ? "interrupted" : "failed";
+            const outcome = succeeded ? "completed" : prompted || admissionBusy ? "interrupted" : "failed";
             if (lease) apiChatSessions.release(lease, outcome);
           }
         })());
@@ -184,6 +187,7 @@ export function createOpenaiChatRoutes(deps: AgentRuntimeAuthDependencies) {
         await release();
         return response;
       } catch (error) {
+        admissionBusy = error instanceof AppError && error.code === "AGENT_SESSION_BUSY";
         await release();
         if (timeout.signal.aborted) throw new AppError("Agent execution timeout", "AGENT_TIMEOUT", 504);
         throw error;

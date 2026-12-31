@@ -1,9 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
 import { extractJsonRpc } from "@fenix/chat-channel";
+import Elysia from "elysia";
 import { createOpenaiChatRoutes, setOpenAIChatRouteDeps } from "../routes/api/openai-chat";
 import { createAgentSession, startPromptTurn } from "../services/agent-prompt-turn";
 import { releaseAgentSessionTurns } from "../services/agent-session-admission";
 import { apiChatSessions } from "../services/api-chat-session-registry";
+import { errorPluginStub } from "./error-plugin-stub";
 import { createInMemoryAgentRelay, deferred } from "./fixtures/in-memory-agent-relay";
 import { createStubAgentRuntimeAuthGuardPlugin, resetTestAuth, setTestAuth } from "./guard-stubs";
 
@@ -417,5 +419,84 @@ test("disconnect during continuation handshake removes the handle", async () => 
   await second;
   const subject = { organizationId: "org", userId: "user", agentConfigId: agent };
   expect(() => apiChatSessions.acquire(handle, subject)).toThrow("Session unavailable");
+  await relay.physical.close();
+});
+
+// 断线后立即续聊：底层会话准入的第二处 BUSY（上一轮取消终态未收口）不能按 failed 删除
+// 已确认句柄——否则「断线后马上重试」这个最常见的时序会永久丢失接回入口。
+test("immediate continuation during unsettled cancellation stays busy and keeps the handle", async () => {
+  setTestAuth({ organizationId: "org", userId: "user" });
+  const prompts: Array<{ id: unknown; sessionId: string }> = [];
+  let sequence = 0;
+  const relay = await createInMemoryAgentRelay((message) => {
+    const rpc = extractJsonRpc(message);
+    if (!rpc) return;
+    if (rpc.method === "session/new" || rpc.method === "session/load") {
+      const requested = (rpc.params as { sessionId?: string }).sessionId;
+      relay.emit({ jsonrpc: "2.0", id: rpc.id, result: { sessionId: requested ?? `ses_${++sequence}` } });
+    }
+    if (rpc.method === "session/prompt") {
+      prompts.push({ id: rpc.id, sessionId: (rpc.params as { sessionId: string }).sessionId });
+      // 首个 prompt 悬挂等待取消；续聊 prompt 直接完成，供非流式路径收敛。
+      if (prompts.length > 1) {
+        relay.emit({
+          jsonrpc: "2.0",
+          id: rpc.id,
+          result: { stopReason: "end_turn" },
+        });
+      }
+    }
+    // session/cancel 不自动回终态：由测试用原 prompt 的 RPC ID 补发 cancelled。
+  });
+  setOpenAIChatRouteDeps({
+    openAgentSession: async (input) => {
+      input.onResolved?.({
+        organizationId: "org",
+        userId: "user",
+        agentConfigId: agent,
+        environmentId: "env",
+        instanceId: "inst_a",
+        runtimeGeneration: 1,
+      });
+      const session = createAgentSession({ relayHandle: await relay.connect(), instanceId: "inst_a" });
+      return { instanceId: "inst_a", turn: (await startPromptTurn({ session, sessionId: input.sessionId })).turn };
+    },
+  });
+  const app = new Elysia()
+    .use(errorPluginStub)
+    .use(createOpenaiChatRoutes({ authGuardPlugin: createStubAgentRuntimeAuthGuardPlugin() }));
+  const send = (handle?: string, stream = false) =>
+    app.handle(
+      new Request("http://localhost/api/v1/chat/completions", {
+        method: "POST",
+        headers: { "content-type": "application/json", ...(handle ? { "x-session-id": handle } : {}) },
+        body: JSON.stringify({
+          model: agent,
+          messages: [{ role: "user", content: handle ? "continue" : "hi" }],
+          stream,
+        }),
+      }),
+    );
+  // 首轮流式请求：读到首帧即断开，relay 收到 session/cancel 但不回终态。
+  const first = await send(undefined, true);
+  const handle = first.headers.get("x-session-id")!;
+  const reader = first.body!.getReader();
+  await reader.read();
+  await reader.cancel();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(prompts.length).toBe(1);
+  // 立即续聊：准入仍在等待上一轮取消终态，应 BUSY 且句柄保留。
+  const second = await send(handle);
+  expect(second.status).toBe(409);
+  const busy = (await second.json()) as { error?: { code?: string } };
+  expect(busy.error?.code).toBe("AGENT_SESSION_BUSY");
+  const subject = { organizationId: "org", userId: "user", agentConfigId: agent };
+  apiChatSessions.release(apiChatSessions.acquire(handle, subject), "completed");
+  // 取消终态收口后，同一句柄续聊成功。
+  relay.emit({ jsonrpc: "2.0", id: prompts[0].id, result: { stopReason: "cancelled" } });
+  const third = await send(handle);
+  expect(third.status).toBe(200);
+  expect(prompts.length).toBe(2);
+  apiChatSessions.release(apiChatSessions.acquire(handle, subject), "completed");
   await relay.physical.close();
 });
