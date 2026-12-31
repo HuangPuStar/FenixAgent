@@ -170,14 +170,17 @@ export async function remoteStat(
   envId: string,
   filePath: string,
   options?: FileReadOptions,
+  signal?: AbortSignal,
 ): Promise<{ size: number; isDirectory: boolean; modifiedAt: number; version?: string }> {
   assertFileWsAvailable(machineId);
   if (options?.includeVersion) assertContentCapability(machineId);
-  const result = await sendFileOpAndWait(machineId, "stat", {
-    path: filePath,
-    environmentId: envId,
-    ...(options?.includeVersion ? { includeVersion: true } : {}),
-  });
+  const result = await sendFileOpAndWait(
+    machineId,
+    "stat",
+    { path: filePath, environmentId: envId, ...(options?.includeVersion ? { includeVersion: true } : {}) },
+    undefined,
+    signal ? { signal } : undefined,
+  );
   if (result.status === "error") {
     if (options?.includeVersion || (options?.confirmMissingPath && result.errorCode === "not_found"))
       throwContentResponseError(result);

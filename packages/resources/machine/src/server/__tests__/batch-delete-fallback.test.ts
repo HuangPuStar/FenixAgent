@@ -63,3 +63,33 @@ test.each([false, true])("旧机器区分确认失败和回执丢失（%s）", a
   }
   expect(send.mock.calls.map(([, , params]) => params.path)).toEqual(responseLost ? paths.slice(0, 2) : paths);
 });
+
+// 即使旧节点的 stat 在取消后成功返回，也不允许接着执行任何删除。
+test("取消旧机器条件批次时不发送 delete", async () => {
+  const request = new AbortController();
+  const statStarted = Promise.withResolvers<void>();
+  const statResult = Promise.withResolvers<{ status: string; data: { size: number; modifiedAt: number } }>();
+  const send = mock(
+    (
+      _machine: string,
+      operation: string,
+      _params: Record<string, unknown>,
+      _timeout?: number,
+      _options?: { signal?: AbortSignal },
+    ) => {
+      if (operation !== "stat") throw new Error(`unexpected ${operation}`);
+      statStarted.resolve();
+      return statResult.promise;
+    },
+  );
+  useLegacyMachine(send);
+
+  const outcome = service.deleteBatch(paths, { opId: "cancel-conditional-batch", ifMatch: "*" }, request.signal);
+  await statStarted.promise;
+  request.abort();
+  statResult.resolve({ status: "ok", data: { size: 5, modifiedAt: 1000 } });
+
+  await expect(outcome).rejects.toMatchObject({ type: "delete_outcome_unknown" });
+  expect(send.mock.calls.map(([, operation]) => operation)).toEqual(["stat"]);
+  expect(send.mock.calls[0]?.[4]?.signal).toBe(request.signal);
+});

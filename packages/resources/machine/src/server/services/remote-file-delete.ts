@@ -23,7 +23,13 @@ export async function remoteDeleteFile(
     Boolean(transportOptions.opId) && getFileCapabilities(machineId).conditionalDelete === true;
   let checkAtExecution = ifMatch !== undefined && supportsConditionalDelete();
   if (ifMatch !== undefined && !checkAtExecution) {
-    const snapshot = await remoteStat(machineId, environmentId, path, { confirmMissingPath: true }).then(
+    const snapshot = await remoteStat(
+      machineId,
+      environmentId,
+      path,
+      { confirmMissingPath: true },
+      transportOptions.signal,
+    ).then(
       (current) => ({ current }),
       (error: unknown) => ({ error }),
     );
@@ -35,6 +41,7 @@ export async function remoteDeleteFile(
     }
   }
 
+  transportOptions.signal?.throwIfAborted();
   const result = await sendFileOpAndWait(
     machineId,
     "delete",

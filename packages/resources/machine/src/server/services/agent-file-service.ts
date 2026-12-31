@@ -314,8 +314,9 @@ class AgentFileServiceImpl implements AgentFileService {
         for (const { path, index } of valid) {
           if (signal?.aborted) throw batchDeleteOutcomeUnknown();
           try {
-            await backend.delete(environmentId, path, writeOptions);
+            await backend.delete(environmentId, path, writeOptions, signal);
           } catch (error) {
+            if (signal?.aborted) throw batchDeleteOutcomeUnknown();
             const failure = mapFileError(error);
             if (error instanceof DeleteResponseLostError) throw batchDeleteOutcomeUnknown();
             failures.set(index, failure.message);

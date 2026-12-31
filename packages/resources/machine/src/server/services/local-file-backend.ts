@@ -340,10 +340,11 @@ export class LocalBackend implements BackEnd {
     }
     return { files: uploaded };
   }
-  async delete(envId: string, path: string, options?: FileWriteOptions): Promise<void> {
+  async delete(envId: string, path: string, options?: FileWriteOptions, signal?: AbortSignal): Promise<void> {
     const resolved = await this.resolve(envId, path);
     await this.assertLocalIfMatch(resolved.resolved, path, options?.ifMatch);
     const info = await this.statOr404(resolved.resolved, "文件不存在");
+    signal?.throwIfAborted();
     if (info.isDirectory()) await deleteNode(resolved.resolved);
     else await deleteFile(resolved.resolved);
     this.publishLocal(envId, "delete", path, options);
