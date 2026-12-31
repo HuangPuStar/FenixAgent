@@ -58,7 +58,7 @@ export interface BackEnd {
   read(envId: string, path: string, mode: ReadMode, options?: FileReadOptions): Promise<ReadResult>;
   write(envId: string, path: string, content: string, options?: FileWriteOptions): Promise<WriteResult>;
   upload(envId: string, dir: string, files: UploadFileInput[], options?: FileUploadOptions): Promise<UploadResult>;
-  delete(envId: string, path: string, options?: FileWriteOptions): Promise<void>;
+  delete(envId: string, path: string, options?: FileWriteOptions, signal?: AbortSignal): Promise<void>;
   /** Native batch support, with a missing result indicating that callers should use single deletes. */
   deleteBatch?(
     envId: string,
@@ -219,8 +219,12 @@ class RemoteBackend implements BackEnd {
       { ...this.remoteOptions(options), overwrite: options?.overwrite, signal: options?.signal },
     );
   }
-  async delete(envId: string, path: string, options?: FileWriteOptions): Promise<void> {
-    await remoteDeleteFile(this.machineId, envId, path, { ...this.remoteOptions(options), ifMatch: options?.ifMatch });
+  async delete(envId: string, path: string, options?: FileWriteOptions, signal?: AbortSignal): Promise<void> {
+    await remoteDeleteFile(this.machineId, envId, path, {
+      ...this.remoteOptions(options),
+      ifMatch: options?.ifMatch,
+      ...(signal ? { signal } : {}),
+    });
   }
   async deleteBatch(
     envId: string,
