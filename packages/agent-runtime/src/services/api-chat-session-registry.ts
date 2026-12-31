@@ -97,19 +97,34 @@ export class ApiChatSessionRegistry {
     entry.expiresAt = entry.lastUsed + this.ttl;
     return entry;
   }
-  /** Revalidate the authoritative environment and generation after runtime readiness. */
+  /**
+   * Revalidate the authoritative context after runtime readiness. Subject, environment and agent
+   * binding still invalidate on mismatch; only instanceId/runtimeGeneration are tolerated, so a
+   * reclaimed or restarted instance can resume the archived ACP session via session/load.
+   */
   validate(lease: ApiChatSessionLease, owner: ApiChatSessionOwner): void {
     const entry = this.entries.get(lease.handle);
-    if (entry !== lease || !this.matches(entry, owner)) {
-      if (entry) this.remove(entry);
+    if (!entry || entry !== lease) throw unavailable();
+    const strict: ApiChatSessionSubject = {
+      organizationId: owner.organizationId,
+      userId: owner.userId,
+      agentConfigId: owner.agentConfigId,
+      environmentId: owner.environmentId,
+    };
+    if (!this.matches(entry, strict)) {
+      this.remove(entry);
       throw unavailable();
     }
+    // 实例重建后 instanceId/generation 可能变化；同步 owner 使 invalidateInstance 等生命周期
+    // 事件继续覆盖该句柄，且续聊请求按新实例维度校验。
+    entry.owner.instanceId = owner.instanceId;
+    entry.owner.runtimeGeneration = owner.runtimeGeneration;
   }
-  /** Failed/cancelled turns lose their handles; only confirmed successful turns become idle. */
-  release(lease: ApiChatSessionLease, success: boolean): void {
+  /** Turn outcomes driving handle retention: completed/interrupted turns with a confirmed ACP session stay resumable. */
+  release(lease: ApiChatSessionLease, outcome: "completed" | "interrupted" | "failed"): void {
     const entry = this.entries.get(lease.handle);
     if (entry !== lease) return;
-    if (!success || !entry.sessionId) {
+    if (outcome === "failed" || !entry.sessionId) {
       this.remove(entry);
       return;
     }

@@ -74,3 +74,39 @@ test("old lease release cannot delete the replacement session owner", () => {
   replacement.release();
   acquireAgentSessionTurn(instanceId, "ses-restarted").release();
 });
+
+// prompt 未发出（send 同步抛错）按未 prompt 清理：准入与 relay 监听都不残留。
+test("synchronous prompt send failure releases the admission lease and relay listener", async () => {
+  const listeners = new Set<(message: EngineRelayMessage) => void>();
+  const requests: Array<Record<string, unknown>> = [];
+  const handle: EngineRelayHandle = {
+    state: "open",
+    close() {},
+    send(message) {
+      requests.push(message as unknown as Record<string, unknown>);
+      // 握手（session/new|load）正常送达，仅 prompt 同步失败。
+      if ((message as { method?: string }).method === "session/prompt") throw new Error("relay send failed");
+    },
+    onMessage(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
+  const session = createAgentSession({ instanceId, relayHandle: handle });
+  const pending = startPromptTurn({ session, sessionId: "ses-send-fail" });
+  const loadRequest = requests.find((r) => r.method === "session/load");
+  const ack = {
+    jsonrpc: "2.0",
+    id: loadRequest!.id,
+    result: { sessionId: "ses-send-fail" },
+  } as unknown as EngineRelayMessage;
+  for (const listener of listeners) listener(ack);
+  const { turn } = await pending;
+  expect(() => turn.prompt([{ type: "text", text: "hi" }])).toThrow("relay send failed");
+  // turn.dispose（路由释放路径）不得再悬挂：prompted 未置位时 release 已收口。
+  await turn.dispose();
+  const lease = acquireAgentSessionTurn(instanceId, "ses-send-fail");
+  lease.release();
+});

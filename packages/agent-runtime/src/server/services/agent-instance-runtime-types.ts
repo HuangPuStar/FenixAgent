@@ -21,12 +21,20 @@ export interface RuntimeSnapshot {
   lastFailure: string | null;
 }
 
+/** 已确认终止的驱动原因：显式生命周期操作与会话句柄失效口径相关。 */
+export interface RuntimeStopInfo {
+  /** 用户/调用方显式 stop；restart 路径在停止前清除该标记。 */
+  manual: boolean;
+  /** 实例删除进行中。 */
+  deleting: boolean;
+}
+
 /** 仲裁器调用的进程操作与权威运行事实。 */
 export interface RuntimeAdapter {
   /** 仅用于低基数观测，不参与实例路由。 */
   getEngineType?(instanceUid: string): string | undefined;
-  /** 已确认终止后释放依赖该运行实体的执行配额。 */
-  onStopped?(instanceUid: string): void;
+  /** 已确认终止后释放依赖该运行实体的执行配额；stop 信息用于区分显式操作与回收/重启。 */
+  onStopped?(instanceUid: string, stop: RuntimeStopInfo): void;
   start(instance: AgentInstanceRecord, generation: number, signal: AbortSignal): Promise<void>;
   stop(instanceUid: string, generation: number, signal: AbortSignal): Promise<void>;
   /** 返回编排层或 core 中是否仍存在该 uid 的权威 runtime。 */

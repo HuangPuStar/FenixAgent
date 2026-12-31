@@ -164,6 +164,25 @@ describe("AOS-BUG-002 主动停止", () => {
     }
   }
 
+  // onStopped 的 stop 原因决定 v1 会话句柄失效口径：只有显式 stop 是 manual；
+  // restart 的停止阶段与自动回收都不得携带 manual，否则中断恢复会被误杀。
+  test("onStopped 区分显式 stop 与 restart/reclaim 的停止原因", async () => {
+    const stops: boolean[] = [];
+    const coordinator = new AgentInstanceRuntimeCoordinator({
+      async start() {},
+      async stop() {},
+      onStopped(_instanceUid, stop) {
+        stops.push(stop.manual);
+      },
+    });
+    await coordinator.ensureRuntime(instance);
+    await coordinator.stopRuntime(instance, "strict");
+    await coordinator.restartRuntime(instance);
+    const generation = coordinator.snapshot(instance.id).runtimeGeneration;
+    await coordinator.reclaimRuntime(instance, generation, () => true);
+    expect(stops).toEqual([true, false, false]);
+  });
+
   // 显式 restart 的启动失败不能把用户停止意图变成允许后台重试。
   test("restart 失败后仍禁止 ensure，显式重试成功才恢复", async () => {
     let failStart = false;

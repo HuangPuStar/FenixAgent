@@ -194,10 +194,12 @@ function createPromptTurnWithLease(
     prompt(content) {
       signal?.throwIfAborted();
       if (done || released) throw new Error("Prompt turn is closed");
-      prompted = true;
       const message = { jsonrpc: "2.0", id: turnId, method: "session/prompt", params: { sessionId, content } };
       try {
         const sent = session.relayHandle.send(message as unknown as EngineRelayMessage);
+        // send 同步抛错说明 prompt 未发出，按未 prompt 清理（release 会收回准入与 relay）；
+        // 置位必须在 send 成功后，否则「已发出未确认」的保守保留会漏掉这条路径。
+        prompted = true;
         if (sent)
           void sent.catch((error) => {
             logError("[agent-turn] Prompt send failed", error);

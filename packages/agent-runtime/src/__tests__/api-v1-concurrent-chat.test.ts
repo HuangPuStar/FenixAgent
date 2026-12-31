@@ -1,9 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
 import { extractJsonRpc } from "@fenix/chat-channel";
+import Elysia from "elysia";
 import { createOpenaiChatRoutes, setOpenAIChatRouteDeps } from "../routes/api/openai-chat";
 import { createAgentSession, startPromptTurn } from "../services/agent-prompt-turn";
 import { releaseAgentSessionTurns } from "../services/agent-session-admission";
 import { apiChatSessions } from "../services/api-chat-session-registry";
+import { errorPluginStub } from "./error-plugin-stub";
 import { createInMemoryAgentRelay, deferred } from "./fixtures/in-memory-agent-relay";
 import { createStubAgentRuntimeAuthGuardPlugin, resetTestAuth, setTestAuth } from "./guard-stubs";
 
@@ -219,12 +221,22 @@ for (const failure of ["cancel", "rpc-error", "stop", "timeout"] as const) {
     expect(results[2]).toContain("survivor-2");
     expect(results[3]).toContain("survivor-3");
     expect(results[0]).not.toContain("survivor-");
-    expect(() =>
-      apiChatSessions.acquire(handles[0], { organizationId: "org", userId: "user", agentConfigId: agent }),
-    ).toThrow("Session unavailable");
+    // prompt 发出后的取消/错误/超时保留句柄供续聊；显式 stop（invalidateInstance）仍立即失效。
+    if (failure === "stop") {
+      expect(() =>
+        apiChatSessions.acquire(handles[0], { organizationId: "org", userId: "user", agentConfigId: agent }),
+      ).toThrow("Session unavailable");
+    } else {
+      const lease = apiChatSessions.acquire(handles[0], {
+        organizationId: "org",
+        userId: "user",
+        agentConfigId: agent,
+      });
+      apiChatSessions.release(lease, "completed");
+    }
     for (const handle of handles.slice(2)) {
       const lease = apiChatSessions.acquire(handle, { organizationId: "org", userId: "user", agentConfigId: agent });
-      apiChatSessions.release(lease, true);
+      apiChatSessions.release(lease, "completed");
     }
     for (const relay of relays.values()) {
       expect(relay.listeners.size).toBe(0);
@@ -233,3 +245,258 @@ for (const failure of ["cancel", "rpc-error", "stop", "timeout"] as const) {
     }
   });
 }
+
+// 本 issue 核心场景的 route 级验证：实例被回收重建后 generation 变化，validate 放行并同步，
+// 续聊在新 runtime 上经 session/load ack 接回存档会话并完成新 turn。
+test("continuation across instance rebuild tolerates generation change", async () => {
+  setTestAuth({ organizationId: "org", userId: "user" });
+  const prompts: string[] = [];
+  let generation = 0;
+  let sequence = 0;
+  const relay = await createInMemoryAgentRelay((message) => {
+    const rpc = extractJsonRpc(message);
+    if (!rpc) return;
+    if (rpc.method === "session/new" || rpc.method === "session/load") {
+      const requested = (rpc.params as { sessionId?: string }).sessionId;
+      relay.emit({ jsonrpc: "2.0", id: rpc.id, result: { sessionId: requested ?? `ses_${++sequence}` } });
+    }
+    if (rpc.method === "session/prompt") {
+      prompts.push((rpc.params as { content: Array<{ text: string }> }).content[0].text);
+      relay.emit({ jsonrpc: "2.0", id: rpc.id, result: { stopReason: "end_turn" } });
+    }
+  });
+  setOpenAIChatRouteDeps({
+    openAgentSession: async (input) => {
+      input.onResolved?.({
+        organizationId: "org",
+        userId: "user",
+        agentConfigId: agent,
+        environmentId: "env",
+        // 模拟实例回收重建：同一逻辑实例，每次调用代次递增。
+        instanceId: "inst_a",
+        runtimeGeneration: ++generation,
+      });
+      const session = createAgentSession({ relayHandle: await relay.connect(), instanceId: "inst_a" });
+      return { instanceId: "inst_a", turn: (await startPromptTurn({ session, sessionId: input.sessionId })).turn };
+    },
+  });
+  const app = createOpenaiChatRoutes({ authGuardPlugin: createStubAgentRuntimeAuthGuardPlugin() });
+  const send = (handle?: string) =>
+    app.handle(
+      new Request("http://localhost/api/v1/chat/completions", {
+        method: "POST",
+        headers: { "content-type": "application/json", ...(handle ? { "x-session-id": handle } : {}) },
+        body: JSON.stringify({
+          model: agent,
+          messages: [{ role: "user", content: handle ? "continue" : "start" }],
+        }),
+      }),
+    );
+  const first = await send();
+  expect(first.status).toBe(200);
+  const handle = first.headers.get("x-session-id")!;
+  const second = await send(handle);
+  expect(second.status).toBe(200);
+  expect(prompts).toEqual(["start", "continue"]);
+  const lease = apiChatSessions.acquire(handle, { organizationId: "org", userId: "user", agentConfigId: agent });
+  apiChatSessions.release(lease, "completed");
+  await relay.physical.close();
+});
+
+// 安全链验证：实例重建后 agent 无法回放存档（session/load ack 失败）→ 句柄按 failed 删除，
+// 下一轮得到明确的 409 而不是静默错接新进程。
+test("failed session/load on rebuilt instance removes the handle", async () => {
+  setTestAuth({ organizationId: "org", userId: "user" });
+  let failLoad = false;
+  let sequence = 0;
+  const relay = await createInMemoryAgentRelay((message) => {
+    const rpc = extractJsonRpc(message);
+    if (!rpc) return;
+    if (rpc.method === "session/load") {
+      if (failLoad) {
+        relay.emit({ jsonrpc: "2.0", id: rpc.id, error: { code: -32000, message: "session not found" } });
+        return;
+      }
+      const requested = (rpc.params as { sessionId?: string }).sessionId;
+      relay.emit({ jsonrpc: "2.0", id: rpc.id, result: { sessionId: requested ?? `ses_${++sequence}` } });
+    }
+    if (rpc.method === "session/new")
+      relay.emit({ jsonrpc: "2.0", id: rpc.id, result: { sessionId: `ses_${++sequence}` } });
+    if (rpc.method === "session/prompt") relay.emit({ jsonrpc: "2.0", id: rpc.id, result: { stopReason: "end_turn" } });
+  });
+  setOpenAIChatRouteDeps({
+    openAgentSession: async (input) => {
+      input.onResolved?.({
+        organizationId: "org",
+        userId: "user",
+        agentConfigId: agent,
+        environmentId: "env",
+        instanceId: "inst_a",
+        runtimeGeneration: 1,
+      });
+      const session = createAgentSession({ relayHandle: await relay.connect(), instanceId: "inst_a" });
+      return { instanceId: "inst_a", turn: (await startPromptTurn({ session, sessionId: input.sessionId })).turn };
+    },
+  });
+  const app = createOpenaiChatRoutes({ authGuardPlugin: createStubAgentRuntimeAuthGuardPlugin() });
+  const send = (handle?: string) =>
+    app.handle(
+      new Request("http://localhost/api/v1/chat/completions", {
+        method: "POST",
+        headers: { "content-type": "application/json", ...(handle ? { "x-session-id": handle } : {}) },
+        body: JSON.stringify({ model: agent, messages: [{ role: "user", content: "hi" }] }),
+      }),
+    );
+  const first = await send();
+  expect(first.status).toBe(200);
+  const handle = first.headers.get("x-session-id")!;
+  failLoad = true;
+  const subject = { organizationId: "org", userId: "user", agentConfigId: agent };
+  const second = await send(handle);
+  expect(second.status).toBeGreaterThanOrEqual(400);
+  expect(() => apiChatSessions.acquire(handle, subject)).toThrow("Session unavailable");
+  await relay.physical.close();
+});
+
+// 握手期（prompt 发出前）断开：即使句柄此前已 confirm 过 sessionId，本次失败仍按 failed 删除，
+// 避免保留一个半途 turn 状态不明的句柄。
+test("disconnect during continuation handshake removes the handle", async () => {
+  setTestAuth({ organizationId: "org", userId: "user" });
+  let releaseOpen!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    releaseOpen = resolve;
+  });
+  let sequence = 0;
+  const relay = await createInMemoryAgentRelay((message) => {
+    const rpc = extractJsonRpc(message);
+    if (!rpc) return;
+    if (rpc.method === "session/new" || rpc.method === "session/load") {
+      const requested = (rpc.params as { sessionId?: string }).sessionId;
+      relay.emit({ jsonrpc: "2.0", id: rpc.id, result: { sessionId: requested ?? `ses_${++sequence}` } });
+    }
+    if (rpc.method === "session/prompt") relay.emit({ jsonrpc: "2.0", id: rpc.id, result: { stopReason: "end_turn" } });
+  });
+  let firstOpen = true;
+  setOpenAIChatRouteDeps({
+    openAgentSession: async (input) => {
+      input.onResolved?.({
+        organizationId: "org",
+        userId: "user",
+        agentConfigId: agent,
+        environmentId: "env",
+        instanceId: "inst_a",
+        runtimeGeneration: 1,
+      });
+      if (firstOpen) {
+        firstOpen = false;
+      } else {
+        // 续聊请求：validate 之后挂起在握手 gate 上，等待测试断开。
+        await gate;
+      }
+      const session = createAgentSession({ relayHandle: await relay.connect(), instanceId: "inst_a" });
+      return { instanceId: "inst_a", turn: (await startPromptTurn({ session, sessionId: input.sessionId })).turn };
+    },
+  });
+  const app = createOpenaiChatRoutes({ authGuardPlugin: createStubAgentRuntimeAuthGuardPlugin() });
+  const send = (handle?: string, signal?: AbortSignal) =>
+    app.handle(
+      new Request("http://localhost/api/v1/chat/completions", {
+        method: "POST",
+        headers: { "content-type": "application/json", ...(handle ? { "x-session-id": handle } : {}) },
+        signal,
+        body: JSON.stringify({ model: agent, messages: [{ role: "user", content: "hi" }] }),
+      }),
+    );
+  const first = await send();
+  expect(first.status).toBe(200);
+  await first.text();
+  const handle = first.headers.get("x-session-id")!;
+  const abort = new AbortController();
+  const second = send(handle, abort.signal);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  abort.abort();
+  releaseOpen();
+  await second;
+  const subject = { organizationId: "org", userId: "user", agentConfigId: agent };
+  expect(() => apiChatSessions.acquire(handle, subject)).toThrow("Session unavailable");
+  await relay.physical.close();
+});
+
+// 断线后立即续聊：底层会话准入的第二处 BUSY（上一轮取消终态未收口）不能按 failed 删除
+// 已确认句柄——否则「断线后马上重试」这个最常见的时序会永久丢失接回入口。
+test("immediate continuation during unsettled cancellation stays busy and keeps the handle", async () => {
+  setTestAuth({ organizationId: "org", userId: "user" });
+  const prompts: Array<{ id: unknown; sessionId: string }> = [];
+  let sequence = 0;
+  const relay = await createInMemoryAgentRelay((message) => {
+    const rpc = extractJsonRpc(message);
+    if (!rpc) return;
+    if (rpc.method === "session/new" || rpc.method === "session/load") {
+      const requested = (rpc.params as { sessionId?: string }).sessionId;
+      relay.emit({ jsonrpc: "2.0", id: rpc.id, result: { sessionId: requested ?? `ses_${++sequence}` } });
+    }
+    if (rpc.method === "session/prompt") {
+      prompts.push({ id: rpc.id, sessionId: (rpc.params as { sessionId: string }).sessionId });
+      // 首个 prompt 悬挂等待取消；续聊 prompt 直接完成，供非流式路径收敛。
+      if (prompts.length > 1) {
+        relay.emit({
+          jsonrpc: "2.0",
+          id: rpc.id,
+          result: { stopReason: "end_turn" },
+        });
+      }
+    }
+    // session/cancel 不自动回终态：由测试用原 prompt 的 RPC ID 补发 cancelled。
+  });
+  setOpenAIChatRouteDeps({
+    openAgentSession: async (input) => {
+      input.onResolved?.({
+        organizationId: "org",
+        userId: "user",
+        agentConfigId: agent,
+        environmentId: "env",
+        instanceId: "inst_a",
+        runtimeGeneration: 1,
+      });
+      const session = createAgentSession({ relayHandle: await relay.connect(), instanceId: "inst_a" });
+      return { instanceId: "inst_a", turn: (await startPromptTurn({ session, sessionId: input.sessionId })).turn };
+    },
+  });
+  const app = new Elysia()
+    .use(errorPluginStub)
+    .use(createOpenaiChatRoutes({ authGuardPlugin: createStubAgentRuntimeAuthGuardPlugin() }));
+  const send = (handle?: string, stream = false) =>
+    app.handle(
+      new Request("http://localhost/api/v1/chat/completions", {
+        method: "POST",
+        headers: { "content-type": "application/json", ...(handle ? { "x-session-id": handle } : {}) },
+        body: JSON.stringify({
+          model: agent,
+          messages: [{ role: "user", content: handle ? "continue" : "hi" }],
+          stream,
+        }),
+      }),
+    );
+  // 首轮流式请求：读到首帧即断开，relay 收到 session/cancel 但不回终态。
+  const first = await send(undefined, true);
+  const handle = first.headers.get("x-session-id")!;
+  const reader = first.body!.getReader();
+  await reader.read();
+  await reader.cancel();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(prompts.length).toBe(1);
+  // 立即续聊：准入仍在等待上一轮取消终态，应 BUSY 且句柄保留。
+  const second = await send(handle);
+  expect(second.status).toBe(409);
+  const busy = (await second.json()) as { error?: { code?: string } };
+  expect(busy.error?.code).toBe("AGENT_SESSION_BUSY");
+  const subject = { organizationId: "org", userId: "user", agentConfigId: agent };
+  apiChatSessions.release(apiChatSessions.acquire(handle, subject), "completed");
+  // 取消终态收口后，同一句柄续聊成功。
+  relay.emit({ jsonrpc: "2.0", id: prompts[0].id, result: { stopReason: "cancelled" } });
+  const third = await send(handle);
+  expect(third.status).toBe(200);
+  expect(prompts.length).toBe(2);
+  apiChatSessions.release(apiChatSessions.acquire(handle, subject), "completed");
+  await relay.physical.close();
+});
