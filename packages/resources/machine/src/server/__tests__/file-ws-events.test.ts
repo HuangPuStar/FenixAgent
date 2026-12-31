@@ -165,6 +165,49 @@ describe("file-ws 事件接收（W7，§7.5）", () => {
     unsub();
   });
 
+  // 用户/API 保留两端路径，Agent 事件继续过滤高频目录。单帧和批量帧遵循同一规则。
+  test.each(["file_changed", "file_changed_batch"])("%s 按变更来源过滤事件", async (type) => {
+    const handler = await import("../transport/file-ws-handler");
+    const envId = `evt-rename-${type}`;
+    cleanups.push(envId);
+    const ws = openRegisteredWs(handler, envId, envId, [envId]);
+    const frames: FileEventFrame[] = [];
+    const unsub = subscribe(envId, (frame) => frames.push(frame));
+    const explicit = [
+      { path: "dist/in.txt", to: "docs/in.txt", kind: "rename", source: "api" },
+      { path: "docs/out.txt", to: "dist/out.txt", kind: "rename", source: "api" },
+      { path: "dist/old.txt", to: "build/new.txt", kind: "rename", source: "user" },
+      { path: "dist/upload.txt", kind: "upload", source: "user" },
+      { path: "build/deleted.txt", kind: "delete", source: "api" },
+      { path: "dist/written.txt", kind: "write", source: "api" },
+      { path: "build/new-dir", kind: "mkdir", source: "user" },
+    ];
+    const watched = [
+      { path: "dist/watch-in.txt", to: "docs/watch-in.txt" },
+      { path: "docs/watch-out.txt", to: "dist/watch-out.txt" },
+      { path: "dist/hidden.txt", to: "build/hidden.txt" },
+      { path: "docs/old.txt", to: "docs/new.txt" },
+    ].map((change) => ({ ...change, kind: "rename", source: "agent" }));
+    const envelope = { type, environment_id: envId };
+    const changes = [...explicit, ...watched].map((change) => ({ ...change, actor_id: "actor" }));
+    if (type === "file_changed_batch") {
+      handler.handleFileWsMessage(ws, envId, { ...envelope, changes });
+    } else {
+      for (const change of changes) handler.handleFileWsMessage(ws, envId, { ...envelope, ...change });
+    }
+    await flushEvents();
+    unsub();
+
+    expect(frames.filter((frame) => frame.type === "file_changed")).toEqual(
+      [
+        ...explicit,
+        { path: "docs/watch-in.txt", kind: "write", source: "agent" },
+        { path: "docs/watch-out.txt", kind: "delete", source: "agent" },
+        watched[3]!,
+      ].map((change) => ({ ...change, type: "file_changed", environment_id: envId, actor_id: "actor" })),
+    );
+  });
+
   // 突发合并（D20 修复）：1s 窗口内连发 50 条，仅前 20 条逐条下发，
   // 其余 30 条合并为一条 file_changed_batch（增量语义），绝不允许退化为 invalidate_all
   test("连发 50 事件合并为 batch 而非全量失效", async () => {

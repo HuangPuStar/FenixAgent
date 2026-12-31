@@ -115,13 +115,15 @@ describe("handleFileOp", () => {
         },
       ],
     });
-    const result = await handleFileOp({ ...message, op_id: "save-1" });
+    const frames: unknown[] = [];
+    const result = await handleFileOp({ ...message, op_id: "save-1" }, (frame) => frames.push(frame));
     expect(result).toMatchObject({
       status: "ok",
       data: { files: [{ path: "data.txt", size: 5, version: expect.stringMatching(/^[a-f0-9]{64}$/) }] },
     });
     await writeFile(join(workspace, "data.txt"), "other");
-    expect(await handleFileOp({ ...message, op_id: "save-1" })).toEqual(result);
+    expect(await handleFileOp({ ...message, op_id: "save-1" }, (frame) => frames.push(frame))).toEqual(result);
+    expect(frames).toHaveLength(1);
     expect(await readFile(join(workspace, "data.txt"), "utf8")).toBe("other");
     expect(await handleFileOp({ ...message, op_id: "save-2" })).toMatchObject({
       status: "error",
@@ -134,12 +136,15 @@ describe("handleFileOp", () => {
   test("覆盖上传返回部分成功并在写入前拒绝重复目标", async () => {
     const { workspace, environmentId } = await createWorkspace();
     const file = (name: string, expectedVersion?: string) => ({ name, content: "", expectedVersion });
+    const frames: unknown[] = [];
     const result = await handleFileOp(
       createMessage(environmentId, "upload", {
         overwrite: true,
         files: [file("a.txt"), file("b.txt", "0".repeat(64)), file("c.txt")],
       }),
+      (frame) => frames.push(frame),
     );
+    expect(frames).toMatchObject([{ kind: "upload", path: "a.txt" }]);
     expect(result).toMatchObject({
       status: "error",
       error_code: "version_conflict",

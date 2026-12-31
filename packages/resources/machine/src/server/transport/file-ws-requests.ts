@@ -23,7 +23,7 @@ const MAX_PENDING_PER_CONNECTION = 64;
 const MAX_PENDING_GLOBAL = 1024;
 const MAX_ZIP_PENDING_PER_CONNECTION = 1;
 const MAX_ZIP_PENDING_GLOBAL = 4;
-const CANCELLABLE_OPERATIONS = new Set(["zip", "upload", "write", "import_file", "export_file"]);
+const CANCELLABLE_OPERATIONS = new Set(["zip", "upload", "write", "import_file", "export_file", "delete_batch"]);
 
 /**
  * 背压拒绝错误（P0-2）。code 恒为 "busy"。
@@ -38,6 +38,14 @@ export class BusyError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "BusyError";
+  }
+}
+
+/** A single delete was sent, but file-ws did not deliver its response. */
+export class DeleteResponseLostError extends Error {
+  constructor(cause: Error) {
+    super(cause.message, { cause });
+    this.name = "DeleteResponseLostError";
   }
 }
 
@@ -243,15 +251,16 @@ function sendFileOpOnce(
   const requestId = nextRequestId();
 
   return new Promise((resolve, reject) => {
+    const rejectPending = (error: Error) => reject(operation === "delete" ? new DeleteResponseLostError(error) : error);
     const timer = setTimeout(() => {
       removePending(requestId);
       if (CANCELLABLE_OPERATIONS.has(operation)) sendToWs(entry.ws, { type: "file_op_cancel", request_id: requestId });
-      reject(new Error(`file_op timeout: operation=${operation} requestId=${requestId}`));
+      rejectPending(new Error(`file_op timeout: operation=${operation} requestId=${requestId}`));
     }, timeoutMs);
 
     const pending: PendingRequest = {
       resolve,
-      reject,
+      reject: rejectPending,
       timer,
       wsId: entry.wsId,
       operation,

@@ -21,7 +21,9 @@ export function toFileError(err: unknown): {
     body: {
       error: {
         type: err.type,
-        ...(["path_conflict", "version_conflict"].includes(err.type) ? { code: err.type } : {}),
+        ...(["path_conflict", "version_conflict", "delete_outcome_unknown"].includes(err.type)
+          ? { code: err.type }
+          : {}),
         message: err.message,
       },
       ...(err.details ? { data: err.details } : {}),

@@ -42,6 +42,7 @@ const NON_RETRYABLE_OPERATIONS = new Set([
   "write",
   "mkdir",
   "delete",
+  "delete_batch",
   "rename",
   "upload",
   "zip",

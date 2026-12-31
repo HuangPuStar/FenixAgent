@@ -19,6 +19,8 @@
     "moveInvalidTarget": "The destination folder is unavailable",
     "moveProtectedRoot": "A fixed file section cannot be moved",
     "moveMissingSource": "The source no longer exists; refresh and retry",
+    "deleteOutcomeUnknown": "The deletion outcome is unknown. Refresh the file list, then select and confirm what to delete.",
+    "deleteBatchLimit": "Select up to {{max}} files or folders to delete at a time.",
     "operationPartialFailed": "Some items failed: {{details}}",
     "mkdirFailed": "Create folder failed",
     "newFileFailed": "Create file failed",

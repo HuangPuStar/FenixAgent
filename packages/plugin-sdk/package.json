@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     "./skill-archive": "./src/skill-archive.ts",
+    "./file-delete-contract": "./src/file-delete-contract.ts",
     "./file-transfer-contract": "./src/file-transfer-contract.ts",
     "./workspace-file-transfer": "./src/workspace-file-transfer.ts",
     ".": {

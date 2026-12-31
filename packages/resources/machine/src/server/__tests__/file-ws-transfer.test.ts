@@ -7,7 +7,12 @@ import {
   handleFileWsOpen,
   handleFileWsRegister,
 } from "../transport/file-ws-handler";
-import { pendingRequestCount, rejectPendingForWsId, sendFileOpAndWait } from "../transport/file-ws-requests";
+import {
+  DeleteResponseLostError,
+  pendingRequestCount,
+  rejectPendingForWsId,
+  sendFileOpAndWait,
+} from "../transport/file-ws-requests";
 
 beforeEach(() => initializeMachineModuleConfig());
 afterEach(closeAllFileWsConnections);
@@ -27,7 +32,7 @@ function connect(supported = true) {
 }
 
 // 搬运不能自动重发，否则丢失回执后可能再次占用流或提交文件。
-test.each(["import_file", "export_file"])("%s never retries automatically", (operation) => {
+test.each(["import_file", "export_file", "delete_batch"])("%s never retries automatically", (operation) => {
   expect(isNonRetryableOperation(operation)).toBe(true);
 });
 
@@ -39,8 +44,25 @@ test("S3 transfer capability follows the current live registration", () => {
   expect(getFileCapabilities("transfer-machine").s3Transfer).not.toBe(true);
 });
 
+// 只有当前连接声明支持时才可在机器端检查删除条件。
+test("conditional delete capability is scoped to the live registration", () => {
+  connect();
+  handleFileWsRegister("transfer-ws", {
+    machine_id: "transfer-machine",
+    capabilities: { conditionalDelete: true, batchDelete: true },
+  });
+  expect(getFileCapabilities("transfer-machine")).toMatchObject({ conditionalDelete: true, batchDelete: true });
+  handleFileWsRegister("transfer-ws", { machine_id: "transfer-machine" });
+  expect(getFileCapabilities("transfer-machine").conditionalDelete).toBeUndefined();
+  expect(getFileCapabilities("transfer-machine").batchDelete).toBeUndefined();
+});
+
 // 取消和超时必须通知执行端中止流，同时立即释放 pending 槽位。
-test.each(["import_file", "export_file"])("%s cancellation releases the stream and pending slot", async (operation) => {
+test.each([
+  "import_file",
+  "export_file",
+  "delete_batch",
+])("%s cancellation releases the stream and pending slot", async (operation) => {
   const frames = connect();
   const controller = new AbortController();
   const pending = sendFileOpAndWait("transfer-machine", operation, { environmentId: "env" }, 1000, {
@@ -65,7 +87,11 @@ test.each(["import_file", "export_file"])("%s connection rejection emits cancell
 });
 
 // 超时不得留下执行端后台传输，也不能自动重试新的 request_id。
-test.each(["import_file", "export_file"])("%s timeout cancels once without retry", async (operation) => {
+test.each([
+  "import_file",
+  "export_file",
+  "delete_batch",
+])("%s timeout cancels once without retry", async (operation) => {
   const frames = connect();
   await expect(sendFileOpAndWait("transfer-machine", operation, { environmentId: "env" }, 5)).rejects.toThrow(
     "file_op timeout",
@@ -87,5 +113,18 @@ test.each([
   closeAllFileWsConnections();
   await expect(pending).rejects.toThrow("server shutdown");
   expect(frames).toContainEqual({ type: "file_op_cancel", request_id: requestId });
+  expect(pendingRequestCount()).toBe(0);
+});
+
+// 单帧删除已发出却没有回执时，批量调用方必须能与机器明确返回的错误区分。
+test("逐条删除超时与断线均标记为回执丢失", async () => {
+  const frames = connect();
+  await expect(sendFileOpAndWait("transfer-machine", "delete", { path: "first.txt" }, 5)).rejects.toBeInstanceOf(
+    DeleteResponseLostError,
+  );
+  const second = sendFileOpAndWait("transfer-machine", "delete", { path: "second.txt" });
+  expect(frames.filter((frame) => frame.type === "file_op")).toHaveLength(2);
+  rejectPendingForWsId("transfer-ws", new Error("Connection closed"));
+  await expect(second).rejects.toBeInstanceOf(DeleteResponseLostError);
   expect(pendingRequestCount()).toBe(0);
 });
