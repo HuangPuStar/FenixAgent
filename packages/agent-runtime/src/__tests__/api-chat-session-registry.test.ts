@@ -65,6 +65,19 @@ test("interrupted turns with a confirmed session keep the handle resumable", () 
   registry.release(lease, "interrupted");
   expect(registry.acquire(lease.handle, owner)).toBe(lease);
 });
+// 中断保留的句柄与正常完成的句柄共用同一 30 分钟滑动 TTL：窗口关闭后续聊同样 409。
+test("interrupted handle expires after the same idle ttl", () => {
+  let now = 0;
+  const registry = new ApiChatSessionRegistry({ now: () => now, ttlMs: 100 });
+  const lease = registry.reserve(owner);
+  registry.confirm(lease, "ses_private");
+  now = 150;
+  registry.release(lease, "interrupted");
+  now = 249;
+  expect(registry.acquire(lease.handle, owner)).toBe(lease);
+  now = 350;
+  expect(() => registry.acquire(lease.handle, owner)).toThrow("Session unavailable");
+});
 // 未确认 ACP session 的中断条目无可恢复身份，保留只会占容量配额，必须删除。
 test("interrupted turns without a confirmed session lose their handle", () => {
   const registry = new ApiChatSessionRegistry();
