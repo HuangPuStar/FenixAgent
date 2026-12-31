@@ -97,13 +97,12 @@ test("synchronous prompt send failure releases the admission lease and relay lis
   const session = createAgentSession({ instanceId, relayHandle: handle });
   const pending = startPromptTurn({ session, sessionId: "ses-send-fail" });
   const loadRequest = requests.find((r) => r.method === "session/load");
-  listeners.forEach((listener) =>
-    listener({
-      jsonrpc: "2.0",
-      id: loadRequest!.id,
-      result: { sessionId: "ses-send-fail" },
-    } as unknown as EngineRelayMessage),
-  );
+  const ack = {
+    jsonrpc: "2.0",
+    id: loadRequest!.id,
+    result: { sessionId: "ses-send-fail" },
+  } as unknown as EngineRelayMessage;
+  for (const listener of listeners) listener(ack);
   const { turn } = await pending;
   expect(() => turn.prompt([{ type: "text", text: "hi" }])).toThrow("relay send failed");
   // turn.dispose（路由释放路径）不得再悬挂：prompted 未置位时 release 已收口。
