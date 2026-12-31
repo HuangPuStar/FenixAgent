@@ -83,17 +83,25 @@ test("批量回执达到上限仍可重试全部原目标", async () => {
     for (const path of paths) expect(await remove(`${opId}-${path}`, opId).result).toMatchObject({ status: "ok" });
   }
   const broadcastsBeforeReplay = events.length;
-  expect(await remove("extra.txt").result).toMatchObject({
-    status: "error",
-    error_code: "validation_error",
-    status_code: 400,
+  const oversized = await handleFileOp({
+    type: "file_op",
+    operation: "delete_batch",
+    request_id: "oversized-batch",
+    op_id: "batch-delete",
+    params: { environmentId, paths: [...paths, "extra.txt"] },
   });
+  expect(oversized).toMatchObject({ status: "error", error_code: "validation_error", status_code: 400 });
+  expect(await readFile(extra, "utf8")).toBe("keep");
+
+  // 升级前的主服务可能仍逐条发送超过上限的目标，机器不能执行半批后拒绝剩余单帧。
+  expect(await remove("extra.txt").result).toMatchObject({ status: "ok" });
+  expect(await Bun.file(extra).exists()).toBe(false);
   for (const path of paths) expect(await remove(path).result).toMatchObject({ status: "ok" });
 
   expect(events.slice(0, paths.length)).toEqual(paths);
-  expect(events).toHaveLength(broadcastsBeforeReplay);
+  expect(events).toHaveLength(broadcastsBeforeReplay + 1);
+  expect(events.at(-1)).toBe("extra.txt");
   expect(await readFile(rebuilt, "utf8")).toBe("replacement");
-  expect(await readFile(extra, "utf8")).toBe("keep");
 });
 
 // 条件删除重试复用首次结果，首次提交仍须检验目标版本。

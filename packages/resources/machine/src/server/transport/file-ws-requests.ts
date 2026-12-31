@@ -41,6 +41,14 @@ export class BusyError extends Error {
   }
 }
 
+/** A single delete was sent, but file-ws did not deliver its response. */
+export class DeleteResponseLostError extends Error {
+  constructor(cause: Error) {
+    super(cause.message, { cause });
+    this.name = "DeleteResponseLostError";
+  }
+}
+
 // ────────────────────────────────────────────
 // Connection maps
 // ────────────────────────────────────────────
@@ -243,15 +251,16 @@ function sendFileOpOnce(
   const requestId = nextRequestId();
 
   return new Promise((resolve, reject) => {
+    const rejectPending = (error: Error) => reject(operation === "delete" ? new DeleteResponseLostError(error) : error);
     const timer = setTimeout(() => {
       removePending(requestId);
       if (CANCELLABLE_OPERATIONS.has(operation)) sendToWs(entry.ws, { type: "file_op_cancel", request_id: requestId });
-      reject(new Error(`file_op timeout: operation=${operation} requestId=${requestId}`));
+      rejectPending(new Error(`file_op timeout: operation=${operation} requestId=${requestId}`));
     }, timeoutMs);
 
     const pending: PendingRequest = {
       resolve,
-      reject,
+      reject: rejectPending,
       timer,
       wsId: entry.wsId,
       operation,

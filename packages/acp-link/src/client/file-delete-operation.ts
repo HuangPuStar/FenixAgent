@@ -84,7 +84,7 @@ async function deleteTarget(
   ifMatch: string | undefined,
   onDeleted: (path: string) => void,
   operation?: DeleteOperation,
-  signal?: AbortSignal,
+  batch?: { signal: AbortSignal },
 ): Promise<void> {
   const target = typeof path === "string" ? resolveAndValidate(workspace, path) : null;
   const requested = target && relative(workspace, target);
@@ -100,9 +100,8 @@ async function deleteTarget(
       if (!matchesFileVersion(ifMatch, etag))
         throw new FileOpError("File version has changed", "version_conflict", 409, { etag, size, mtimeMs });
     }
-    signal?.throwIfAborted();
+    batch?.signal.throwIfAborted();
     await rm(filePath, { recursive: true, force: true });
-    if (operation) operation.committed = true;
     onDeleted(eventPath);
     if (actual !== eventPath) onDeleted(actual);
   }
@@ -122,13 +121,21 @@ async function deleteTarget(
       );
     return replay.deletion;
   }
-  if (operation.targets.size >= MAX_BATCH_DELETE_PATHS)
-    throw new FileOpError("Delete operation exceeds the maximum number of targets", "validation_error", 400);
+  if (operation.targets.size >= MAX_BATCH_DELETE_PATHS) {
+    if (batch) throw new FileOpError("Delete operation exceeds the maximum number of targets", "validation_error", 400);
+    // 旧主服务未声明批次边界，超额单帧保留原执行语义，已有回执继续有效。
+    return removeTarget(requested);
+  }
 
-  const deletion = removeTarget(requested).catch((error: unknown) => {
-    operation.targets.delete(key);
-    throw error;
-  });
+  const deletion = removeTarget(requested).then(
+    () => {
+      operation.committed = true;
+    },
+    (error: unknown) => {
+      operation.targets.delete(key);
+      throw error;
+    },
+  );
   operation.targets.set(key, { condition, deletion });
   await deletion;
 }
@@ -169,7 +176,7 @@ export async function opDeleteBatch(
       try {
         if (beforeBatchTargetForTest && typeof path === "string") await beforeBatchTargetForTest(path);
         signal.throwIfAborted();
-        await deleteTarget(workspace, path, ifMatch, onDeleted, operation, signal);
+        await deleteTarget(workspace, path, ifMatch, onDeleted, operation, { signal });
         outcomes.push("deleted");
       } catch (error) {
         if (signal.aborted) throw new FileOpError("Batch delete cancelled", "operation_timeout", 503);

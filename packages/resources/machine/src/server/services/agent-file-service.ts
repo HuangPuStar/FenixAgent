@@ -14,7 +14,7 @@
 
 import { createLogger } from "@fenix/logger";
 import { AppError, ValidationError } from "@fenix/platform-sdk";
-import { BusyError } from "../transport/file-ws-requests";
+import { BusyError, DeleteResponseLostError } from "../transport/file-ws-requests";
 import { type BackEnd, resolveExecutionBackend } from "./file-backends";
 import {
   assertSafePath as assertPathSafe,
@@ -317,7 +317,7 @@ class AgentFileServiceImpl implements AgentFileService {
             await backend.delete(environmentId, path, writeOptions);
           } catch (error) {
             const failure = mapFileError(error);
-            if (failure.type === "file_service_unavailable") throw batchDeleteOutcomeUnknown();
+            if (error instanceof DeleteResponseLostError) throw batchDeleteOutcomeUnknown();
             failures.set(index, failure.message);
           }
         }
