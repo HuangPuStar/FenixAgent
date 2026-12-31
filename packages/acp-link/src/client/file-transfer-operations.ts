@@ -12,7 +12,7 @@ export interface FileTransferChange {
   type: "file_changed";
   environment_id: string;
   path: string;
-  kind: "upload" | "rename" | "delete";
+  kind: "upload" | "rename" | "delete" | "write" | "mkdir";
   to?: string;
   source: "user" | "agent" | "api";
   actor_id?: string;

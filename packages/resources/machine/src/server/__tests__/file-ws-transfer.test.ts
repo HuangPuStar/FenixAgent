@@ -39,6 +39,18 @@ test("S3 transfer capability follows the current live registration", () => {
   expect(getFileCapabilities("transfer-machine").s3Transfer).not.toBe(true);
 });
 
+// 只有当前连接声明支持时才可在机器端检查删除条件。
+test("conditional delete capability is scoped to the live registration", () => {
+  connect();
+  handleFileWsRegister("transfer-ws", {
+    machine_id: "transfer-machine",
+    capabilities: { conditionalDelete: true },
+  });
+  expect(getFileCapabilities("transfer-machine").conditionalDelete).toBe(true);
+  handleFileWsRegister("transfer-ws", { machine_id: "transfer-machine" });
+  expect(getFileCapabilities("transfer-machine").conditionalDelete).toBeUndefined();
+});
+
 // 取消和超时必须通知执行端中止流，同时立即释放 pending 槽位。
 test.each(["import_file", "export_file"])("%s cancellation releases the stream and pending slot", async (operation) => {
   const frames = connect();

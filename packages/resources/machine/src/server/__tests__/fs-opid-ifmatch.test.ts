@@ -5,7 +5,7 @@
 // stub sendFileOpAndWait 验证 op_id 帧透传与 remoteStat 版本比对。
 
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stubDb } from "@fenix/platform-sdk/testing";
@@ -175,6 +175,33 @@ describe("X-File-Op-Id 回显（§7.2）", () => {
   });
 });
 
+// 超限请求必须在逐条删除前被拒绝，合法边界仍可执行。
+test("批量删除接受 256 个路径并在执行前拒绝 257 个路径", async () => {
+  const paths = Array.from({ length: 257 }, (_, index) => `user/limit-${index}.txt`);
+  for (const path of paths) await writeWorkspaceFile(path, "keep");
+
+  const batch = (targets: string[]) =>
+    handle("/fs/batch", {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ paths: targets }),
+    });
+
+  const oversized = await batch(paths);
+  expect(oversized.status).toBe(422);
+  for (const path of paths) {
+    const file = await resolveWorkspacePath(ENV_ID, path);
+    expect(await readFile(file!.resolved, "utf8")).toBe("keep");
+  }
+
+  const accepted = await batch(paths.slice(0, 256));
+  expect(accepted.status).toBe(200);
+  expect(await accepted.json()).toMatchObject({
+    success: true,
+    data: { deleted: paths.slice(0, 256), failed: [] },
+  });
+});
+
 describe("If-Match 条件写（§4.4）", () => {
   test("If-Match 与当前版本一致 → 正常写入", async () => {
     // 读改写闭环：消费者读到的 ETag 原样写回比对一致 → 200，内容覆盖为新值
@@ -230,6 +257,146 @@ describe("远程环境（stub file-ws）：op_id 帧透传 + remoteStat 比对",
     });
     stubFileWsTransport({ isFileWsConnected: () => true });
     stubMachineConfig({ defaultMachineId: MACHINE_ID });
+  });
+
+  // 重用原操作 ID 超出机器端目标上限时，单删接口保留参数错误及重试标识。
+  test("远程删除目标超限保留参数错误", async () => {
+    stubFileWsTransport({
+      isFileWsConnected: () => true,
+      sendFileOpAndWait: async () => ({ status: "error", errorCode: "validation_error", statusCode: 400 }),
+    });
+    const res = await handle("/fs/user/a.txt", {
+      method: "DELETE",
+      headers: { "X-File-Op-Id": "op-full" },
+    });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({
+      op_id: "op-full",
+      error: { type: "validation_error" },
+    });
+  });
+
+  // 支持机器端条件校验时，重试不能在主服务先 stat 已经删除的路径。
+  test("带条件的远程单删与批量删除只发送 delete 并透传原条件", async () => {
+    const send = mock(async (_machineId: string, operation: string) => {
+      if (operation !== "delete") throw new Error(`unexpected operation: ${operation}`);
+      return { status: "ok", data: { ok: true } };
+    });
+    stubFileWsTransport({
+      getFileCapabilities: () => ({ uploadOverwrite: true, contentVersion: true, conditionalDelete: true }),
+      sendFileOpAndWait: send,
+    });
+    const headers = { "X-File-Op-Id": "conditional-replay", "If-Match": '"5-1000"' };
+    for (const path of ["user/deleted.txt", "user/recreated.txt"]) {
+      const res = await handle(`/fs/${path}`, { method: "DELETE", headers });
+      expect(res.status).toBe(200);
+    }
+    const batch = await handle("/fs/batch", {
+      method: "DELETE",
+      headers: { ...headers, "Content-Type": "application/json" },
+      body: JSON.stringify({ paths: ["user/deleted.txt", "user/recreated.txt"] }),
+    });
+    expect(batch.status).toBe(200);
+    expect(await batch.json()).toMatchObject({
+      op_id: "conditional-replay",
+      data: { deleted: ["user/deleted.txt", "user/recreated.txt"], failed: [] },
+    });
+    expect(send).toHaveBeenCalledTimes(4);
+    expect(send).toHaveBeenLastCalledWith(
+      MACHINE_ID,
+      "delete",
+      { path: "user/recreated.txt", environmentId: ENV_ID, ifMatch: '"5-1000"' },
+      undefined,
+      expect.objectContaining({ opId: "conditional-replay" }),
+    );
+  });
+
+  // 旧机器忽略新帧参数，必须继续由主服务检查条件。
+  test("旧机器版本不匹配时只 stat，不发送 delete", async () => {
+    const send = mock(async () => ({
+      status: "ok",
+      data: { size: 5, isDirectory: false, modifiedAt: 1000 },
+    }));
+    stubFileWsTransport({
+      getFileCapabilities: () => ({ uploadOverwrite: true, contentVersion: true }),
+      sendFileOpAndWait: send,
+    });
+    const res = await handle("/fs/user/a.txt", {
+      method: "DELETE",
+      headers: { "X-File-Op-Id": "old-machine", "If-Match": '"5-999"' },
+    });
+    expect(res.status).toBe(409);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith(
+      MACHINE_ID,
+      "stat",
+      { path: "user/a.txt", environmentId: ENV_ID },
+      undefined,
+      undefined,
+    );
+  });
+
+  // stat 在换线期间可能返回重建文件的版本，或报告目标已不存在；新连接应接收原始条件。
+  test.each([
+    { status: "ok", data: { size: 8, modifiedAt: 2000 } },
+    { status: "error", error: "File not found" },
+  ])("旧机器 stat 返回 $status 前换线，delete 仍透传 If-Match", async (statResult) => {
+    let conditionalDelete = false;
+    const statStarted = Promise.withResolvers<void>();
+    const statResponse = Promise.withResolvers<typeof statResult>();
+    const send = mock(async (_machineId: string, operation: string) => {
+      if (operation === "stat") {
+        statStarted.resolve();
+        return statResponse.promise;
+      }
+      return { status: "ok" };
+    });
+    stubFileWsTransport({
+      getFileCapabilities: () => ({ uploadOverwrite: true, contentVersion: true, conditionalDelete }),
+      sendFileOpAndWait: send,
+    });
+
+    const res = handle("/fs/user/a.txt", {
+      method: "DELETE",
+      headers: { "X-File-Op-Id": "replace-connection", "If-Match": '"5-1000"' },
+    });
+    await statStarted.promise;
+    conditionalDelete = true;
+    statResponse.resolve(statResult);
+
+    expect((await res).status).toBe(200);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenLastCalledWith(
+      MACHINE_ID,
+      "delete",
+      { path: "user/a.txt", environmentId: ENV_ID, ifMatch: '"5-1000"' },
+      undefined,
+      expect.objectContaining({ opId: "replace-connection" }),
+    );
+  });
+
+  // 新机器返回的版本冲突应保留读取到的 ETag，供调用方重新确认。
+  test("机器端条件删除冲突保留 409 与当前版本", async () => {
+    const details = { etag: '"5-1000"', size: 5, mtimeMs: 1000 };
+    stubFileWsTransport({
+      getFileCapabilities: () => ({ uploadOverwrite: true, contentVersion: true, conditionalDelete: true }),
+      sendFileOpAndWait: async () => ({
+        status: "error",
+        errorCode: "version_conflict",
+        statusCode: 409,
+        details,
+      }),
+    });
+    const res = await handle("/fs/user/a.txt", {
+      method: "DELETE",
+      headers: { "X-File-Op-Id": "version-conflict", "If-Match": '"5-999"' },
+    });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({
+      error: { type: "version_conflict" },
+      currentVersion: details,
+      op_id: "version-conflict",
+    });
   });
 
   /** 记录 file_op 调用的 stub：stat 返回固定版本（size=5, modifiedAt=1000），

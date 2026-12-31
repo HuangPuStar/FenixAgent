@@ -1,4 +1,5 @@
 import { WebOkSchema } from "@fenix/platform-sdk";
+import { MAX_BATCH_DELETE_PATHS } from "@fenix/plugin-sdk/file-delete-contract";
 import * as z from "zod/v4";
 
 /** 写操作成功响应（§7.2 op_id 回显契约）：op_id 与 success/data 平级（消费者
@@ -135,7 +136,11 @@ export const DeleteFileResponseSchema = WriteOkSchema(
 
 /** 批量删除请求体 */
 export const BatchDeleteRequestSchema = z.object({
-  paths: z.array(z.string().min(1)).min(1).describe("要批量删除的路径列表。"),
+  paths: z
+    .array(z.string().min(1))
+    .min(1)
+    .max(MAX_BATCH_DELETE_PATHS)
+    .describe("要批量删除的路径列表，目录按一个目标计数。"),
 });
 
 /** 批量删除响应 */

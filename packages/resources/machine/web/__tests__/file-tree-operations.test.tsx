@@ -39,7 +39,7 @@ let changed: WorkspaceFilesChange[];
 let selected: string[];
 let refreshes: number;
 let beforeMutation: Parameters<typeof useFileTreeOperations>[0]["beforeMutation"];
-const tree = parsePathsToTree(["docs/a.md", "a.md", "b.md", "c.md", "target/a.md"]);
+let tree: ReturnType<typeof parsePathsToTree>;
 const renameSpy = spyOn(fsApi, "rename");
 const deleteSpy = spyOn(fsApi, "batchDelete");
 const successSpy = spyOn(toast, "success").mockImplementation(() => "success");
@@ -82,6 +82,7 @@ beforeEach(() => {
   selected = [];
   refreshes = 0;
   beforeMutation = undefined;
+  tree = parsePathsToTree(["docs/a.md", "a.md", "b.md", "c.md", "target/a.md"]);
   renameSpy.mockReset();
   deleteSpy.mockReset();
   successSpy.mockClear();
@@ -89,6 +90,17 @@ beforeEach(() => {
   logSpy.mockClear();
   renameSpy.mockImplementation(async (_env, oldPath, newPath) => ok({ oldPath, newPath }));
   render();
+});
+
+// 选中太多独立目标时，在打开确认框之前提示用户缩小范围。
+test("批量删除超过 256 个目标时提示且不发送请求", async () => {
+  const paths = Array.from({ length: 257 }, (_, index) => `entry-${index}.md`);
+  tree = parsePathsToTree(paths);
+  act(() => api.requestDelete(paths));
+
+  expect(errorSpy).toHaveBeenCalledWith("每次最多删除 256 个文件或目录，请减少选择后重试。");
+  expect(await api.confirmDelete()).toBe(false);
+  expect(deleteSpy).not.toHaveBeenCalled();
 });
 
 describe("已打开文件与成功操作同步", () => {

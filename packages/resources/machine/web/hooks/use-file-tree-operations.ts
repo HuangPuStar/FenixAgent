@@ -1,3 +1,4 @@
+import { MAX_BATCH_DELETE_PATHS } from "@fenix/plugin-sdk/file-delete-contract";
 import {
   findFileNode,
   getRootFileTreePaths,
@@ -113,6 +114,10 @@ export function useFileTreeOperations(options: FileTreeOperationsOptions) {
     const roots = getRootFileTreePaths(paths).filter(
       (path) => path !== "user" && findFileNode(optionsRef.current.getTree(), path),
     );
+    if (roots.length > MAX_BATCH_DELETE_PATHS) {
+      toast.error(t("fileTree.deleteBatchLimit", { max: MAX_BATCH_DELETE_PATHS }));
+      return;
+    }
     if (roots.length) setDeleteConfirm({ paths: roots, name: roots.join("、") });
   }
 

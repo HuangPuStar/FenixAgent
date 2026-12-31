@@ -123,22 +123,30 @@ export async function opReadBinary(workspace: string, params: Record<string, unk
 }
 
 /** Text writes share the upload replacement execution path and retry receipts. */
-export async function opWrite(workspace: string, params: Record<string, unknown>, opId?: string, signal?: AbortSignal) {
+export async function opWrite(
+  workspace: string,
+  params: Record<string, unknown>,
+  opId?: string,
+  signal?: AbortSignal,
+  onCommitted?: (path: string) => void,
+) {
   const path = params.path as string;
-  if (!resolveAndValidate(workspace, path) || typeof params.content !== "string")
+  const requestedTarget = resolveAndValidate(workspace, path);
+  if (!requestedTarget || typeof params.content !== "string")
     throw new FileOpError("Invalid write parameters", "validation_error", 400);
   try {
-    const result = await uploadWorkspaceFile(
-      workspace,
-      await resolveWorkspaceFileParent(workspace, path),
-      Buffer.from(params.content),
-      {
-        overwrite: !params.createOnly,
-        expectedVersion: params.expectedVersion as string | undefined,
-        opId,
-        signal,
+    const target = await resolveWorkspaceFileParent(workspace, path);
+    const result = await uploadWorkspaceFile(workspace, target, Buffer.from(params.content), {
+      overwrite: !params.createOnly,
+      expectedVersion: params.expectedVersion as string | undefined,
+      opId,
+      signal,
+      onCommitted: () => {
+        const requestedPath = relative(workspace, requestedTarget);
+        onCommitted?.(requestedPath);
+        if (target !== requestedPath) onCommitted?.(target);
       },
-    );
+    });
     return { name: basename(path), path, size: Buffer.byteLength(params.content), version: result.version };
   } catch (error) {
     throw mapContentError(error);
