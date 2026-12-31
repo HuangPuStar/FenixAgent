@@ -27,7 +27,7 @@ function connect(supported = true) {
 }
 
 // 搬运不能自动重发，否则丢失回执后可能再次占用流或提交文件。
-test.each(["import_file", "export_file"])("%s never retries automatically", (operation) => {
+test.each(["import_file", "export_file", "delete_batch"])("%s never retries automatically", (operation) => {
   expect(isNonRetryableOperation(operation)).toBe(true);
 });
 
@@ -44,11 +44,12 @@ test("conditional delete capability is scoped to the live registration", () => {
   connect();
   handleFileWsRegister("transfer-ws", {
     machine_id: "transfer-machine",
-    capabilities: { conditionalDelete: true },
+    capabilities: { conditionalDelete: true, batchDelete: true },
   });
-  expect(getFileCapabilities("transfer-machine").conditionalDelete).toBe(true);
+  expect(getFileCapabilities("transfer-machine")).toMatchObject({ conditionalDelete: true, batchDelete: true });
   handleFileWsRegister("transfer-ws", { machine_id: "transfer-machine" });
   expect(getFileCapabilities("transfer-machine").conditionalDelete).toBeUndefined();
+  expect(getFileCapabilities("transfer-machine").batchDelete).toBeUndefined();
 });
 
 // 取消和超时必须通知执行端中止流，同时立即释放 pending 槽位。

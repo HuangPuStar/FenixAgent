@@ -311,6 +311,39 @@ describe("远程环境（stub file-ws）：op_id 帧透传 + remoteStat 比对",
     );
   });
 
+  // 新机器收到整批有效路径和原条件，HTTP 仍逐项报告校验与执行失败。
+  test("支持批量删除的机器仅收到一个 delete_batch 请求", async () => {
+    const send = mock(async () => ({ status: "ok", data: ["deleted", "version_conflict"] }));
+    stubFileWsTransport({
+      getFileCapabilities: () => ({ uploadOverwrite: true, contentVersion: true, batchDelete: true }),
+      sendFileOpAndWait: send,
+    });
+    const res = await handle("/fs/batch", {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json", "X-File-Op-Id": "complete-batch", "If-Match": '"old"' },
+      body: JSON.stringify({ paths: ["user/first.txt", ".", "user/second.txt"] }),
+    });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({
+      op_id: "complete-batch",
+      data: {
+        deleted: ["user/first.txt"],
+        failed: [
+          { path: ".", error: "不能删除工作区根目录" },
+          { path: "user/second.txt", error: "文件已被修改，请刷新后重试" },
+        ],
+      },
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith(
+      MACHINE_ID,
+      "delete_batch",
+      { environmentId: ENV_ID, paths: ["user/first.txt", "user/second.txt"], ifMatch: '"old"' },
+      120_000,
+      expect.objectContaining({ opId: "complete-batch" }),
+    );
+  });
+
   // 旧机器忽略新帧参数，必须继续由主服务检查条件。
   test("旧机器版本不匹配时只 stat，不发送 delete", async () => {
     const send = mock(async () => ({

@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { computeReadFingerprint, MAX_BATCH_DELETE_PATHS } from "@fenix/plugin-sdk/file-delete-contract";
+import { setDeleteBatchBeforeTargetHookForTest } from "../client/file-delete-operation";
 import { handleFileOp } from "../client/file-operations";
 import { initRegistry, registerWorkspace } from "../client/workspace-registry";
 
@@ -19,6 +20,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  setDeleteBatchBeforeTargetHookForTest();
   await rm(root, { recursive: true, force: true });
 });
 
@@ -138,4 +140,71 @@ test("主服务升级后携带条件重放旧删除回执", async () => {
   expect(await remove(path, opId, condition).result).toMatchObject({ status: "ok" });
   expect(await readFile(target, "utf8")).toBe("after upgrade");
   expect(events).toEqual([path]);
+});
+
+// 下一目标尚未开始时，其他操作触发的淘汰也不能挤掉同批已成功的目标。
+test("批量删除跨目标持有回执，缓存受压后重试不删除重建文件", async () => {
+  const first = join(root, "first.txt");
+  const second = join(root, "second.txt");
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  await writeFile(first, "initial");
+  await writeFile(second, "second");
+  setDeleteBatchBeforeTargetHookForTest(async (path) => {
+    if (path === "second.txt") {
+      entered.resolve();
+      await release.promise;
+    }
+  });
+
+  const batch = (requestId: string) =>
+    handleFileOp(
+      {
+        type: "file_op",
+        operation: "delete_batch",
+        op_id: "protected-batch",
+        request_id: requestId,
+        params: { environmentId, paths: ["first.txt", "second.txt"] },
+      },
+      (event) => events.push(event.path),
+    );
+  const original = batch("original-batch");
+  try {
+    await entered.promise;
+    await writeFile(first, "rebuilt");
+    for (let i = 0; i < 1000; i++) {
+      const opId = `pressure-${i}`;
+      expect(await remove(`${opId}.txt`, opId).result).toMatchObject({ status: "ok" });
+    }
+  } finally {
+    release.resolve();
+  }
+
+  expect(await original).toMatchObject({ status: "ok", data: ["deleted", "deleted"] });
+  const count = events.length;
+  expect(await batch("retried-batch")).toMatchObject({ status: "ok", data: ["deleted", "deleted"] });
+  expect(await readFile(first, "utf8")).toBe("rebuilt");
+  expect(events).toHaveLength(count);
+});
+
+// 批次保留成功项回执，失败项在文件条件修正后可以继续执行。
+test("批量条件删除部分成功后只重试失败路径", async () => {
+  await writeFile(join(root, "first.txt"), "initial");
+  const batch = () =>
+    handleFileOp(
+      {
+        type: "file_op",
+        operation: "delete_batch",
+        request_id: crypto.randomUUID(),
+        op_id: "partial-batch",
+        params: { environmentId, paths: ["first.txt", "second.txt"], ifMatch: "*" },
+      },
+      (event) => events.push(event.path),
+    );
+  expect(await batch()).toMatchObject({ status: "ok", data: ["deleted", "not_found"] });
+  await writeFile(join(root, "first.txt"), "rebuilt");
+  await writeFile(join(root, "second.txt"), "available");
+  expect(await batch()).toMatchObject({ status: "ok", data: ["deleted", "deleted"] });
+  expect(await readFile(join(root, "first.txt"), "utf8")).toBe("rebuilt");
+  expect(events).toEqual(["first.txt", "second.txt"]);
 });
