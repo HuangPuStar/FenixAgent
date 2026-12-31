@@ -420,20 +420,27 @@ export function createWebFsRoutes(deps: WebMachineRouteDependencies) {
   app.delete(
     "/:id/fs/batch",
     // biome-ignore lint/suspicious/noExplicitAny: Elysia 在 response schema + 错误分支组合下类型推断不稳定
-    async ({ store, params, body, headers }: any) => {
+    async ({ store, params, body, headers, request, error }: any) => {
       const authCtx = store.authContext!;
       const options = writeOptionsFrom(headers as Record<string, string | undefined>);
       const { paths } = body as { paths: string[] };
+      let fs: Awaited<ReturnType<typeof machineFileFacade.open>>;
       try {
-        const fs = await machineFileFacade.open(authCtx, params.id);
-        const data = await fs.deleteBatch(paths, options);
+        fs = await machineFileFacade.open(authCtx, params.id);
+      } catch (e) {
+        // 环境不可见沿用逐项失败，暂时不可用则保留整个批次供重试。
+        const failure = toFileError(e);
+        if (failure && [403, 404].includes(failure.status)) {
+          const failed = paths.map((path) => ({ path, error: failure.body.error.message }));
+          return withOpId({ success: true, data: { deleted: [], failed } }, options?.opId);
+        }
+        return writeErrorResponse(e, options?.opId, error);
+      }
+      try {
+        const data = await fs.deleteBatch(paths, options, request.signal);
         return withOpId({ success: true, data }, options?.opId);
       } catch (e) {
-        // 保留环境不可见时整批逐项失败的 HTTP 契约。
-        const error = toFileError(e);
-        if (!error) throw e;
-        const failed = paths.map((path) => ({ path, error: error.body.error.message }));
-        return withOpId({ success: true, data: { deleted: [], failed } }, options?.opId);
+        return writeErrorResponse(e, options?.opId, error);
       }
     },
     {

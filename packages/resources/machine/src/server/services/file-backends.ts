@@ -64,6 +64,7 @@ export interface BackEnd {
     envId: string,
     paths: string[],
     options?: FileWriteOptions,
+    signal?: AbortSignal,
   ): Promise<Array<string | undefined> | undefined>;
   mkdir(envId: string, path: string, options?: FileWriteOptions): Promise<void>;
   rename(envId: string, oldPath: string, newPath: string, options?: FileWriteOptions): Promise<void>;
@@ -225,10 +226,12 @@ class RemoteBackend implements BackEnd {
     envId: string,
     paths: string[],
     options?: FileWriteOptions,
+    signal?: AbortSignal,
   ): Promise<Array<string | undefined> | undefined> {
     return remoteDeleteBatch(this.machineId, envId, paths, {
       ...this.remoteOptions(options),
       ifMatch: options?.ifMatch,
+      signal,
     });
   }
   async mkdir(envId: string, path: string, options?: FileWriteOptions): Promise<void> {

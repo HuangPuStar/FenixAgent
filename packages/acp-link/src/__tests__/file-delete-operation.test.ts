@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { computeReadFingerprint, MAX_BATCH_DELETE_PATHS } from "@fenix/plugin-sdk/file-delete-contract";
 import { setDeleteBatchBeforeTargetHookForTest } from "../client/file-delete-operation";
-import { handleFileOp } from "../client/file-operations";
+import { cancelFileOp, handleFileOp } from "../client/file-operations";
 import { initRegistry, registerWorkspace } from "../client/workspace-registry";
 
 let root: string;
@@ -207,4 +207,45 @@ test("批量条件删除部分成功后只重试失败路径", async () => {
   expect(await batch()).toMatchObject({ status: "ok", data: ["deleted", "deleted"] });
   expect(await readFile(join(root, "first.txt"), "utf8")).toBe("rebuilt");
   expect(events).toEqual(["first.txt", "second.txt"]);
+});
+
+// 取消保留已成功目标的回执，尚未执行的目标须等待原 ID 的重试。
+test("取消后不再开始其他删除，原批重试不会删除重建文件", async () => {
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const paths = ["first.txt", "second.txt", "third.txt"];
+  for (const path of paths) await writeFile(join(root, path), "original");
+  setDeleteBatchBeforeTargetHookForTest(async (path) => {
+    if (path === "second.txt") {
+      started.resolve();
+      await release.promise;
+    }
+  });
+  const run = (requestId: string) =>
+    handleFileOp(
+      {
+        type: "file_op",
+        request_id: requestId,
+        operation: "delete_batch",
+        op_id: "cancelled-batch",
+        params: { environmentId, paths },
+      },
+      (event) => events.push(event.path),
+    );
+  const pending = run("cancel-first-request");
+  try {
+    await started.promise;
+    cancelFileOp("cancel-first-request");
+  } finally {
+    release.resolve();
+  }
+  expect(await pending).toMatchObject({ status: "error", error_code: "operation_timeout" });
+  expect(events).toEqual(["first.txt"]);
+  expect(await readFile(join(root, "second.txt"), "utf8")).toBe("original");
+  expect(await readFile(join(root, "third.txt"), "utf8")).toBe("original");
+
+  await writeFile(join(root, "first.txt"), "recreated");
+  expect(await run("retry-cancelled-batch")).toMatchObject({ status: "ok", data: ["deleted", "deleted", "deleted"] });
+  expect(await readFile(join(root, "first.txt"), "utf8")).toBe("recreated");
+  expect(events).toEqual(paths);
 });

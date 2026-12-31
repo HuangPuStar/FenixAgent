@@ -4,13 +4,14 @@ import {
   getRootFileTreePaths,
   type ParsedFileNode,
 } from "@fenix/ui-components/components/file-tree-model";
-import { unwrap } from "@fenix/web-runtime/api/request";
+import { ApiError, unwrap } from "@fenix/web-runtime/api/request";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { fsApi } from "../api/fs";
 import { MACHINE_NS } from "../i18n/namespace";
 import { getFileOperationErrorMessage } from "../lib/file-operation-errors";
+import { randomUUID } from "../lib/random-uuid";
 import {
   planWorkspaceFileMoves,
   type WorkspaceFilesChange,
@@ -44,7 +45,7 @@ export function useFileTreeOperations(options: FileTreeOperationsOptions) {
   const localLock = useFileMutationLock(options.envId);
   const mutationLock = options.mutationLock ?? localLock;
   const [kind, setKind] = useState<"delete" | "write" | null>(null);
-  const [deleteConfirm, setDeleteConfirm] = useState<{ paths: string[]; name: string } | null>(null);
+  const [deleteConfirm, setDeleteConfirm] = useState<{ paths: string[]; name: string; opId: string } | null>(null);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: 环境切换必须清空确认态，写请求取消由共享锁负责。
   useEffect(() => {
@@ -78,7 +79,13 @@ export function useFileTreeOperations(options: FileTreeOperationsOptions) {
     } catch (error) {
       if (current(task)) {
         console.error("Workspace file operation failed:", error);
-        toast.error(getFileOperationErrorMessage(error, t, fallback));
+        const outcomeUnknown =
+          operationKind === "delete" &&
+          error instanceof ApiError &&
+          ["NETWORK_ERROR", "SERVER_ERROR", "delete_outcome_unknown"].includes(error.code);
+        toast.error(
+          outcomeUnknown ? t("fileTree.deleteOutcomeUnknown") : getFileOperationErrorMessage(error, t, fallback),
+        );
         optionsRef.current.refreshTree();
       }
       return false;
@@ -118,23 +125,27 @@ export function useFileTreeOperations(options: FileTreeOperationsOptions) {
       toast.error(t("fileTree.deleteBatchLimit", { max: MAX_BATCH_DELETE_PATHS }));
       return;
     }
-    if (roots.length) setDeleteConfirm({ paths: roots, name: roots.join("、") });
+    if (roots.length) setDeleteConfirm({ paths: roots, name: roots.join("、"), opId: randomUUID() });
   }
 
   async function confirmDelete(): Promise<boolean> {
     if (!deleteConfirm) return false;
-    const paths = [...deleteConfirm.paths];
+    const { paths, opId } = deleteConfirm;
     return run(
       "delete",
       t("fileTree.contextMenu.delete"),
       async (task) => {
-        const result = await unwrap(fsApi.batchDelete(task.envId, paths, task.controller.signal));
+        const result = await unwrap(fsApi.batchDelete(task.envId, paths, task.controller.signal, opId));
         if (!current(task)) return false;
         const failed = result.failed;
         if (result.deleted.length) optionsRef.current.onChanged({ moved: [], deleted: result.deleted });
         setDeleteConfirm(
           failed.length
-            ? { paths: failed.map((item) => item.path), name: failed.map((item) => item.path).join("、") }
+            ? {
+                paths: failed.map((item) => item.path),
+                name: failed.map((item) => item.path).join("、"),
+                opId: randomUUID(),
+              }
             : null,
         );
         return complete(task, { moved: [], deleted: result.deleted }, failed, t("fileTree.deleteSucceeded"));

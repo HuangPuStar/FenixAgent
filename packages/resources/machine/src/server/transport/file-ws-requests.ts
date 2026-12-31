@@ -23,7 +23,7 @@ const MAX_PENDING_PER_CONNECTION = 64;
 const MAX_PENDING_GLOBAL = 1024;
 const MAX_ZIP_PENDING_PER_CONNECTION = 1;
 const MAX_ZIP_PENDING_GLOBAL = 4;
-const CANCELLABLE_OPERATIONS = new Set(["zip", "upload", "write", "import_file", "export_file"]);
+const CANCELLABLE_OPERATIONS = new Set(["zip", "upload", "write", "import_file", "export_file", "delete_batch"]);
 
 /**
  * 背压拒绝错误（P0-2）。code 恒为 "busy"。
