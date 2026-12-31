@@ -450,6 +450,7 @@ export function createAcpClient(config: ServerConfig): AcpServerHandle {
                         contentVersion: true,
                         s3Transfer: true,
                         conditionalDelete: true,
+                        batchDelete: true,
                       },
                     }),
                   );

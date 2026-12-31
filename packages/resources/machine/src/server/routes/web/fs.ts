@@ -420,33 +420,20 @@ export function createWebFsRoutes(deps: WebMachineRouteDependencies) {
   app.delete(
     "/:id/fs/batch",
     // biome-ignore lint/suspicious/noExplicitAny: Elysia 在 response schema + 错误分支组合下类型推断不稳定
-    async ({ store, params, body, headers, error }: any) => {
+    async ({ store, params, body, headers }: any) => {
       const authCtx = store.authContext!;
-      // opId/ifMatch 对整批生效：单条 If-Match 不匹配的路径进 failed 列表（尽量删除
-      // + 分别报告契约），op_id 在整批成功/错误响应中回显（§7.2 幂等重试标识）
       const options = writeOptionsFrom(headers as Record<string, string | undefined>);
-      const opId = options?.opId;
       const { paths } = body as { paths: string[] };
-      const deleted: string[] = [];
-      const failed: Array<{ path: string; error: string }> = [];
-
-      // 逐条执行并收集失败：批量删除的契约是"尽量删除 + 分别报告"，单条失败不中断整批。
-      // 门面已把每条的诊断写入服务端日志，此处只透传面向用户的 message。
       try {
-        for (const p of paths) {
-          try {
-            // 逐条开面：授权粒度与迁移前一致（环境归属校验原本在每次操作内执行），因此环境不可见时
-            // 仍按批量契约落到 failed 列表，而不是把响应形状变成请求级错误。
-            const fs = await machineFileFacade.open(authCtx, params.id);
-            await fs.delete(p, options);
-            deleted.push(p);
-          } catch (e) {
-            failed.push({ path: p, error: e instanceof Error ? e.message : "Unknown error" });
-          }
-        }
-        return withOpId({ success: true, data: { deleted, failed } }, opId);
+        const fs = await machineFileFacade.open(authCtx, params.id);
+        const data = await fs.deleteBatch(paths, options);
+        return withOpId({ success: true, data }, options?.opId);
       } catch (e) {
-        return writeErrorResponse(e, opId, error);
+        // 保留环境不可见时整批逐项失败的 HTTP 契约。
+        const error = toFileError(e);
+        if (!error) throw e;
+        const failed = paths.map((path) => ({ path, error: error.body.error.message }));
+        return withOpId({ success: true, data: { deleted: [], failed } }, options?.opId);
       }
     },
     {

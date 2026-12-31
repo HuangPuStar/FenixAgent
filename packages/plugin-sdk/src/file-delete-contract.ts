@@ -11,3 +11,13 @@ export function matchesFileVersion(ifMatch: string, etag: string): boolean {
   const normalize = (value: string) => value.trim().replace(/^W\//, "").replace(/^"|"$/g, "");
   return ifMatch.trim() === "*" || normalize(ifMatch) === normalize(etag);
 }
+
+/** Ordered per-target outcomes sent by the machine after a batch delete. */
+export const DELETE_TARGET_OUTCOMES = [
+  "deleted",
+  "version_conflict",
+  "validation_error",
+  "not_found",
+  "file_service_unavailable",
+] as const;
+export type DeleteTargetOutcome = (typeof DELETE_TARGET_OUTCOMES)[number];

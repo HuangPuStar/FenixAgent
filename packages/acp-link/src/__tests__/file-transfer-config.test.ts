@@ -271,3 +271,23 @@ test("重连后发送已提交上传的通知，重试只返回回执", async ()
     handler.mockRestore();
   }
 });
+
+// 保持协议链路可用：整批只需一个机器请求，并在 HTTP 响应丢失后可重放成功项。
+test("真实 file-ws 执行批量删除并重放该批回执", async () => {
+  await connectClient();
+  const first = join(workspace, "first.txt");
+  const second = join(workspace, "second.txt");
+  await writeFile(first, "first");
+  await writeFile(second, "second");
+
+  const params = { paths: ["first.txt", "second.txt"], ifMatch: "*" };
+  const result = await fileOperation("delete_batch", "batch-request", params, "batch-operation");
+  expect(result).toMatchObject({ status: "ok", data: ["deleted", "deleted"] });
+  expect(changes.map(({ message }) => message.path)).toEqual(params.paths);
+
+  await writeFile(first, "rebuilt");
+  const retry = await fileOperation("delete_batch", "batch-retry", params, "batch-operation");
+  expect(retry).toMatchObject({ status: "ok", data: ["deleted", "deleted"] });
+  expect(await readFile(first, "utf8")).toBe("rebuilt");
+  expect(changes).toHaveLength(2);
+});

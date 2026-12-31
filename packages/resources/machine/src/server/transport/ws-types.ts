@@ -35,6 +35,8 @@ export interface FileCapabilities {
   contentVersion: boolean;
   /** Resolve delete replays before checking an If-Match condition. */
   conditionalDelete?: boolean;
+  /** Handles the full delete target list as one machine operation. */
+  batchDelete?: boolean;
   /** 单执行端支持通过签名 URL 流式搬运文件。 */
   s3Transfer?: boolean;
 }

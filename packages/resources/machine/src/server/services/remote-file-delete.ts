@@ -1,3 +1,4 @@
+import { DELETE_TARGET_OUTCOMES } from "@fenix/plugin-sdk/file-delete-contract";
 import * as z from "zod/v4";
 import { type FileOpOptions, getFileCapabilities, sendFileOpAndWait } from "../transport/file-ws-port";
 import { assertVersionMatch } from "./file-preconditions";
@@ -47,4 +48,32 @@ export async function remoteDeleteFile(
     throw new FileServiceError("文件已被修改，请刷新后重试", "version_conflict", 409, current.data);
   }
   throw new Error(result.error ?? "Remote file delete failed");
+}
+
+/** New runtimes hold one receipt group open across the entire ordered batch. */
+export async function remoteDeleteBatch(
+  machineId: string,
+  environmentId: string,
+  paths: string[],
+  options: FileOpOptions & { ifMatch?: string },
+): Promise<Array<string | undefined> | undefined> {
+  if (!options.opId || getFileCapabilities(machineId).batchDelete !== true) return;
+  const { ifMatch, ...transportOptions } = options;
+  const result = await sendFileOpAndWait(
+    machineId,
+    "delete_batch",
+    { paths, environmentId, ...(ifMatch !== undefined ? { ifMatch } : {}) },
+    120_000,
+    transportOptions,
+  );
+  if (result.status !== "ok") throw new Error(result.error ?? "Remote file batch delete failed");
+  const statuses = z.array(z.enum(DELETE_TARGET_OUTCOMES)).length(paths.length).parse(result.data);
+  const messages = {
+    deleted: undefined,
+    version_conflict: "文件已被修改，请刷新后重试",
+    validation_error: "删除参数或操作条件无效",
+    not_found: "文件不存在",
+    file_service_unavailable: "文件服务不可用，请稍后重试",
+  };
+  return statuses.map((status) => messages[status]);
 }

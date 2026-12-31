@@ -1,9 +1,10 @@
 import { spawn } from "node:child_process";
 import { link, lstat, mkdir, readdir, realpath, rename, rmdir, stat, unlink } from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
+import { resolveWorkspaceFileParent } from "@fenix/plugin-sdk/secure-workspace-upload";
 import type { WorkspaceFileTransferLimits } from "@fenix/plugin-sdk/workspace-file-transfer";
 import { opRead, opReadBinary, opStat, opUpload, opWrite } from "./file-content-operations";
-import { opDelete } from "./file-delete-operation";
+import { opDelete, opDeleteBatch } from "./file-delete-operation";
 import { FileOpError, type FileOpResult, isErrnoException } from "./file-operation-errors";
 import { isWithinRoot, resolveAndValidate, shouldHideWorkspaceEntry } from "./file-operation-paths";
 import { executeFileTransfer, type FileTransferChange } from "./file-transfer-operations";
@@ -45,26 +46,6 @@ import { getWorkspaceSync, recoverWorkspace } from "./workspace-registry.js";
 
 // 重新导出供 instance-manager 使用
 export { registerWorkspace, unregisterWorkspace } from "./workspace-registry.js";
-
-// ============================================================================
-// Path Safety
-// ============================================================================
-
-/**
- * Resolve a relative path against workspace root and validate it stays within bounds.
- * - "user/xxx" → {workspace}/user/xxx（兼容旧调用）
- * - ".claude/xxx" → {workspace}/.claude/xxx
- * - "" → {workspace}
- * Returns the absolute resolved path, or null if path escapes workspace.
- */
-
-// ============================================================================
-// Helpers
-// ============================================================================
-
-// ============================================================================
-// Operations
-// ============================================================================
 
 async function opList(workspace: string, params: Record<string, unknown>): Promise<{ entries: FileEntry[] }> {
   const rawPath = (params.path as string) || "";
@@ -110,12 +91,22 @@ async function opRename(
   params: Record<string, unknown>,
   onMoved: (oldPath: string, newPath: string) => void,
 ): Promise<{ oldPath: string; newPath: string }> {
-  const oldFilePath = resolveAndValidate(workspace, params.oldPath as string);
-  const newFilePath = resolveAndValidate(workspace, params.newPath as string);
-  if (!oldFilePath) throw new Error("Invalid oldPath: path traversal detected");
-  if (!newFilePath) throw new Error("Invalid newPath: path traversal detected");
+  const requestedOld = resolveAndValidate(workspace, params.oldPath as string);
+  const requestedNew = resolveAndValidate(workspace, params.newPath as string);
+  if (!requestedOld) throw new Error("Invalid oldPath: path traversal detected");
+  if (!requestedNew) throw new Error("Invalid newPath: path traversal detected");
 
-  if (oldFilePath === newFilePath) return { oldPath: params.oldPath as string, newPath: params.newPath as string };
+  const result = { oldPath: params.oldPath as string, newPath: params.newPath as string };
+  if (requestedOld === requestedNew) return result;
+  const oldPath = relative(workspace, requestedOld);
+  const newPath = relative(workspace, requestedNew);
+  const [actualOld, actualNew] = await Promise.all([
+    resolveWorkspaceFileParent(workspace, oldPath),
+    resolveWorkspaceFileParent(workspace, newPath),
+  ]);
+  if (actualOld === actualNew) return result;
+  const oldFilePath = join(workspace, actualOld);
+  const newFilePath = join(workspace, actualNew);
   const source = await lstat(oldFilePath);
   if (newFilePath.startsWith(`${oldFilePath}${sep}`)) throw new Error("Cannot move a directory into itself");
   await mkdir(resolve(newFilePath, ".."), { recursive: true });
@@ -141,8 +132,8 @@ async function opRename(
     }
   }
 
-  const result = { oldPath: params.oldPath as string, newPath: params.newPath as string };
-  onMoved(relative(workspace, oldFilePath), relative(workspace, newFilePath));
+  onMoved(oldPath, newPath);
+  if (actualOld !== oldPath || actualNew !== newPath) onMoved(actualOld, actualNew);
   return result;
 }
 
@@ -440,6 +431,9 @@ export async function handleFileOp(
         break;
       case "delete":
         data = await opDelete(environmentId, workspace, params, msg.op_id, (path) => notify("delete", path));
+        break;
+      case "delete_batch":
+        data = await opDeleteBatch(environmentId, workspace, params, msg.op_id, (path) => notify("delete", path));
         break;
       case "rename": {
         data = await opRename(workspace, params, (oldPath, newPath) => notify("rename", oldPath, newPath));

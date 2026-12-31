@@ -48,6 +48,11 @@ export interface FileWriteOptions {
   actorId?: string;
   source?: "user" | "agent" | "api";
 }
+/** Per-target results for the best-effort batch delete API. */
+export interface BatchDeleteResult {
+  deleted: string[];
+  failed: Array<{ path: string; error: string }>;
+}
 /** Upload replacement requires an explicit opt-in; default uploads remain exclusive. */
 export interface FileUploadOptions extends FileWriteOptions {
   /** Abort the underlying write before atomic replacement. */
