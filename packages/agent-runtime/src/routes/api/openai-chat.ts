@@ -105,31 +105,31 @@ export function createOpenaiChatRoutes(deps: AgentRuntimeAuthDependencies) {
         turn.prompt(adaptOpenAIHistory(body.messages));
         prompted = true;
         if (body.stream) {
-          const iterator = mapToSSEChunks(turn.events(), body.model, signal, () => {
-            succeeded = true;
-          })[Symbol.asyncIterator]();
+          const iterator = mapToSSEChunks(
+            turn.events(),
+            body.model,
+            signal,
+            () => {
+              succeeded = true;
+            },
+            getAgentRuntimeConfig().apiSseHeartbeatIntervalSeconds * 1000,
+          )[Symbol.asyncIterator]();
           const encoder = new TextEncoder();
           let closed = false;
-          let heartbeat: ReturnType<typeof setInterval> | undefined;
           const stream = new ReadableStream<Uint8Array>(
             {
               start(controller) {
-                heartbeat = setInterval(() => {
-                  if (!closed) controller.enqueue(encoder.encode(": heartbeat\n\n"));
-                }, getAgentRuntimeConfig().apiSseHeartbeatIntervalSeconds * 1000);
                 const abort = () => {
                   if (closed) return;
                   closed = true;
                   // 终态已确认（finish chunk 已产出）时不再覆盖 succeeded、不追加错误帧：
                   // 客户端已看到正常结束，补发失败帧只会造成帧序自相矛盾。仍要显式 close，
                   // 不依赖「消费者还会再读一次」来触发 pull 的收尾路径。
-                  if (heartbeat) clearInterval(heartbeat);
                   if (succeeded) {
                     controller.close();
                     void release().catch((error) => logError("[openai] Abort cleanup failed", error));
                     return;
                   }
-                  if (heartbeat) clearInterval(heartbeat);
                   succeeded = false;
                   controller.enqueue(
                     new TextEncoder().encode(
@@ -148,7 +148,6 @@ export function createOpenaiChatRoutes(deps: AgentRuntimeAuthDependencies) {
                   const next = await iterator.next();
                   if (next.done) {
                     closed = true;
-                    if (heartbeat) clearInterval(heartbeat);
                     controller.close();
                     await release();
                     return;
@@ -159,7 +158,6 @@ export function createOpenaiChatRoutes(deps: AgentRuntimeAuthDependencies) {
                   logError("[openai] Stream failed", error);
                   if (!closed) {
                     closed = true;
-                    if (heartbeat) clearInterval(heartbeat);
                     controller.enqueue(
                       encoder.encode(
                         `data: ${JSON.stringify(buildOpenAIError(timeout.signal.aborted ? 504 : 500, "Agent execution failed", "server_error").body)}\n\n`,
