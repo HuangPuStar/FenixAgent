@@ -170,7 +170,6 @@ export function createOpenaiChatRoutes(deps: AgentRuntimeAuthDependencies) {
               },
               async cancel() {
                 closed = true;
-                if (heartbeat) clearInterval(heartbeat);
                 succeeded = false;
                 clientCancel.abort();
                 await release();
