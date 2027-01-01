@@ -14,7 +14,7 @@
 
 import { createLogger } from "@fenix/logger";
 import { AppError, ValidationError } from "@fenix/platform-sdk";
-import { BusyError } from "../transport/file-ws-requests";
+import { BusyError, DeleteResponseLostError } from "../transport/file-ws-requests";
 import { type BackEnd, resolveExecutionBackend } from "./file-backends";
 import {
   assertSafePath as assertPathSafe,
@@ -33,6 +33,8 @@ import {
 } from "./file-transfer-types";
 import {
   type AgentFileScope,
+  type BatchDeleteResult,
+  batchDeleteOutcomeUnknown,
   type FileErrorType,
   type FileReadOptions,
   FileServiceError,
@@ -78,6 +80,12 @@ function isWorkspaceRootTarget(path: string): boolean {
     .trim()
     .split(/[\\/]+/)
     .every((segment) => segment === "" || segment === ".");
+}
+
+function assertDeleteTarget(path: string): void {
+  assertNonEmptyTargetPath(path);
+  assertSafePath(path);
+  if (isWorkspaceRootTarget(path)) throw new ValidationError("不能删除工作区根目录");
 }
 
 /** upload 入参整批校验（D16 逃逸修复，W2 语义随迁）：relativePath 与 file.name
@@ -173,6 +181,7 @@ export interface AgentFileService {
   write(path: string, content: string, options?: FileWriteOptions): Promise<WriteResult>;
   upload(dir: string, files: UploadFileInput[], options?: FileUploadOptions): Promise<UploadResult>;
   delete(path: string, options?: FileWriteOptions): Promise<void>;
+  deleteBatch(paths: string[], options?: FileWriteOptions, signal?: AbortSignal): Promise<BatchDeleteResult>;
   mkdir(path: string, options?: FileWriteOptions): Promise<void>;
   rename(oldPath: string, newPath: string, options?: FileWriteOptions): Promise<void>;
   stat(path: string, options?: FileReadOptions): Promise<StatResult>;
@@ -267,13 +276,64 @@ class AgentFileServiceImpl implements AgentFileService {
     }, validate);
   }
   async delete(path: string, options?: FileWriteOptions): Promise<void> {
-    const validate = () => {
-      assertNonEmptyTargetPath(path);
-      assertSafePath(path);
-      if (isWorkspaceRootTarget(path)) throw new ValidationError("不能删除工作区根目录");
-    };
-    return this.run((b) => b.delete(this.scope.environmentId, path, this.writeOptions(options)), validate);
+    return this.run(
+      (b) => b.delete(this.scope.environmentId, path, this.writeOptions(options)),
+      () => assertDeleteTarget(path),
+    );
   }
+
+  async deleteBatch(paths: string[], options?: FileWriteOptions, signal?: AbortSignal): Promise<BatchDeleteResult> {
+    const valid: Array<{ path: string; index: number }> = [];
+    const failures = new Map<number, string>();
+    paths.forEach((path, index) => {
+      try {
+        assertDeleteTarget(path);
+        valid.push({ path, index });
+      } catch (error) {
+        failures.set(index, mapFileError(error).message);
+      }
+    });
+    if (valid.length > 0) {
+      await this.run(async (backend) => {
+        if (signal?.aborted) throw batchDeleteOutcomeUnknown();
+        const environmentId = this.scope.environmentId;
+        const writeOptions = this.writeOptions(options);
+        const nativeResult = await backend.deleteBatch?.(
+          environmentId,
+          valid.map(({ path }) => path),
+          writeOptions,
+          signal,
+        );
+        if (nativeResult) {
+          for (const [position, target] of valid.entries()) {
+            const error = nativeResult[position];
+            if (error !== undefined) failures.set(target.index, error);
+          }
+          return;
+        }
+        for (const { path, index } of valid) {
+          if (signal?.aborted) throw batchDeleteOutcomeUnknown();
+          try {
+            await backend.delete(environmentId, path, writeOptions, signal);
+          } catch (error) {
+            if (signal?.aborted) throw batchDeleteOutcomeUnknown();
+            const failure = mapFileError(error);
+            if (error instanceof DeleteResponseLostError) throw batchDeleteOutcomeUnknown();
+            failures.set(index, failure.message);
+          }
+        }
+      });
+    }
+
+    const result: BatchDeleteResult = { deleted: [], failed: [] };
+    paths.forEach((path, index) => {
+      const error = failures.get(index);
+      if (error !== undefined) result.failed.push({ path, error });
+      else result.deleted.push(path);
+    });
+    return result;
+  }
+
   async mkdir(path: string, options?: FileWriteOptions): Promise<void> {
     const validate = () => assertSafePath(path);
     return this.run((b) => b.mkdir(this.scope.environmentId, path, this.writeOptions(options)), validate);

@@ -167,6 +167,15 @@ export const moduleManifest = {
     },
     {
       moduleId: "agent-runtime",
+      key: "RCS_SSE_PING_INTERVAL_SECONDS",
+      schema: z.coerce.number().int().positive().default(5),
+      defaultValue: 5,
+      secret: false,
+      restartRequired: true,
+      description: "API v1 SSE 心跳间隔（秒）；默认 5。",
+    },
+    {
+      moduleId: "agent-runtime",
       key: "YJS_MAX_CLIENTS",
       schema: z.coerce.number().int().positive().default(200),
       defaultValue: 200,

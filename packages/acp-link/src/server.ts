@@ -246,6 +246,7 @@ export function createAcpClient(config: ServerConfig): AcpServerHandle {
   const url = `${config.rcsUrl}/acp/ws?secret=${encodeURIComponent(config.rcsSecret ?? "")}`;
   let ws: WebSocket | null = null;
   let fileWs: WebSocket | null = null;
+  let fileWsMachineId: string | undefined;
   let fileWsHeartbeat: ReturnType<typeof setInterval> | null = null;
   let fileWsReconnectAttempt = 0;
   let fileWsReconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -410,6 +411,8 @@ export function createAcpClient(config: ServerConfig): AcpServerHandle {
               clearInterval(fileWsHeartbeat);
               fileWsHeartbeat = null;
             }
+            const fileMachineId = msg.machine_id as string | undefined;
+            fileWsMachineId = fileMachineId;
             const fileWsUrl = `${config.rcsUrl}/acp/file-ws?secret=${encodeURIComponent(config.rcsSecret ?? "")}`;
             const scheduleFileWsReconnect = () => {
               if (manualClose || fileWsReconnectTimer) return;
@@ -441,8 +444,14 @@ export function createAcpClient(config: ServerConfig): AcpServerHandle {
                   nextFileWs.send(
                     JSON.stringify({
                       type: "register",
-                      machine_id: msg.machine_id,
-                      capabilities: { uploadOverwrite: true, contentVersion: true, s3Transfer: true },
+                      machine_id: fileMachineId,
+                      capabilities: {
+                        uploadOverwrite: true,
+                        contentVersion: true,
+                        s3Transfer: true,
+                        conditionalDelete: true,
+                        batchDelete: true,
+                      },
                     }),
                   );
                 }
@@ -464,8 +473,10 @@ export function createAcpClient(config: ServerConfig): AcpServerHandle {
                     const result = await handleFileOp(
                       fmsg,
                       (change) => {
-                        if (fileWs === nextFileWs && nextFileWs.readyState === 1)
-                          nextFileWs.send(JSON.stringify(change));
+                        // 提交事件属于机器，迟到的事件可走同一机器的新连接。
+                        if (fileWsMachineId === fileMachineId && fileWs?.readyState === 1) {
+                          fileWs.send(JSON.stringify(change));
+                        }
                       },
                       fileTransferLimits,
                     );

@@ -1,8 +1,10 @@
 import { spawn } from "node:child_process";
-import { link, lstat, mkdir, readdir, realpath, rename, rm, rmdir, stat, unlink } from "node:fs/promises";
+import { link, lstat, mkdir, readdir, realpath, rename, rmdir, stat, unlink } from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
+import { resolveWorkspaceFileParent } from "@fenix/plugin-sdk/secure-workspace-upload";
 import type { WorkspaceFileTransferLimits } from "@fenix/plugin-sdk/workspace-file-transfer";
 import { opRead, opReadBinary, opStat, opUpload, opWrite } from "./file-content-operations";
+import { opDelete, opDeleteBatch } from "./file-delete-operation";
 import { FileOpError, type FileOpResult, isErrnoException } from "./file-operation-errors";
 import { isWithinRoot, resolveAndValidate, shouldHideWorkspaceEntry } from "./file-operation-paths";
 import { executeFileTransfer, type FileTransferChange } from "./file-transfer-operations";
@@ -45,26 +47,6 @@ import { getWorkspaceSync, recoverWorkspace } from "./workspace-registry.js";
 // 重新导出供 instance-manager 使用
 export { registerWorkspace, unregisterWorkspace } from "./workspace-registry.js";
 
-// ============================================================================
-// Path Safety
-// ============================================================================
-
-/**
- * Resolve a relative path against workspace root and validate it stays within bounds.
- * - "user/xxx" → {workspace}/user/xxx（兼容旧调用）
- * - ".claude/xxx" → {workspace}/.claude/xxx
- * - "" → {workspace}
- * Returns the absolute resolved path, or null if path escapes workspace.
- */
-
-// ============================================================================
-// Helpers
-// ============================================================================
-
-// ============================================================================
-// Operations
-// ============================================================================
-
 async function opList(workspace: string, params: Record<string, unknown>): Promise<{ entries: FileEntry[] }> {
   const rawPath = (params.path as string) || "";
   const dirPath = resolveAndValidate(workspace, rawPath);
@@ -97,14 +79,6 @@ async function opList(workspace: string, params: Record<string, unknown>): Promi
   return { entries };
 }
 
-async function opDelete(workspace: string, params: Record<string, unknown>): Promise<{ ok: boolean }> {
-  const filePath = resolveAndValidate(workspace, params.path as string);
-  if (!filePath) throw new Error("Invalid path: path traversal detected");
-
-  await rm(filePath, { recursive: true, force: true });
-  return { ok: true };
-}
-
 let directoryRenameBeforeMoveHook: ((destination: string) => Promise<void>) | undefined;
 
 /** 仅供目录占位后的并发冲突与清理行为测试注入变更。 */
@@ -115,13 +89,24 @@ export function setDirectoryRenameBeforeMoveHookForTest(hook?: (destination: str
 async function opRename(
   workspace: string,
   params: Record<string, unknown>,
+  onMoved: (oldPath: string, newPath: string) => void,
 ): Promise<{ oldPath: string; newPath: string }> {
-  const oldFilePath = resolveAndValidate(workspace, params.oldPath as string);
-  const newFilePath = resolveAndValidate(workspace, params.newPath as string);
-  if (!oldFilePath) throw new Error("Invalid oldPath: path traversal detected");
-  if (!newFilePath) throw new Error("Invalid newPath: path traversal detected");
+  const requestedOld = resolveAndValidate(workspace, params.oldPath as string);
+  const requestedNew = resolveAndValidate(workspace, params.newPath as string);
+  if (!requestedOld) throw new Error("Invalid oldPath: path traversal detected");
+  if (!requestedNew) throw new Error("Invalid newPath: path traversal detected");
 
-  if (oldFilePath === newFilePath) return { oldPath: params.oldPath as string, newPath: params.newPath as string };
+  const result = { oldPath: params.oldPath as string, newPath: params.newPath as string };
+  if (requestedOld === requestedNew) return result;
+  const oldPath = relative(workspace, requestedOld);
+  const newPath = relative(workspace, requestedNew);
+  const [actualOld, actualNew] = await Promise.all([
+    resolveWorkspaceFileParent(workspace, oldPath),
+    resolveWorkspaceFileParent(workspace, newPath),
+  ]);
+  if (actualOld === actualNew) return result;
+  const oldFilePath = join(workspace, actualOld);
+  const newFilePath = join(workspace, actualNew);
   const source = await lstat(oldFilePath);
   if (newFilePath.startsWith(`${oldFilePath}${sep}`)) throw new Error("Cannot move a directory into itself");
   await mkdir(resolve(newFilePath, ".."), { recursive: true });
@@ -147,14 +132,21 @@ async function opRename(
     }
   }
 
-  return { oldPath: params.oldPath as string, newPath: params.newPath as string };
+  onMoved(oldPath, newPath);
+  if (actualOld !== oldPath || actualNew !== newPath) onMoved(actualOld, actualNew);
+  return result;
 }
 
-async function opMkdir(workspace: string, params: Record<string, unknown>): Promise<{ path: string }> {
+async function opMkdir(
+  workspace: string,
+  params: Record<string, unknown>,
+  onCreated: (path: string) => void,
+): Promise<{ path: string }> {
   const dirPath = resolveAndValidate(workspace, params.path as string);
   if (!dirPath) throw new Error("Invalid path: path traversal detected");
 
-  await mkdir(dirPath, { recursive: true });
+  const created = await mkdir(dirPath, { recursive: true });
+  if (created !== undefined) onCreated(relative(workspace, dirPath));
   return { path: params.path as string };
 }
 
@@ -355,6 +347,23 @@ export async function handleFileOp(
 ): Promise<FileOpResult> {
   const { request_id, operation, params } = msg;
   const environmentId = params.environmentId as string;
+  function notify(kind: FileTransferChange["kind"], path: string, to?: string) {
+    try {
+      onCommitted?.({
+        type: "file_changed",
+        environment_id: environmentId,
+        path,
+        kind,
+        source: msg.source === "agent" || msg.source === "api" ? msg.source : "user",
+        ...(msg.actor_id ? { actor_id: msg.actor_id } : {}),
+        ...(to !== undefined ? { to } : {}),
+      });
+    } catch (error) {
+      // 事件投递失败不能把已提交的文件操作报告为失败。
+      console.error("[file-op] event delivery failed", { kind, requestId: request_id, error });
+    }
+  }
+
   const controller = new AbortController();
 
   if (
@@ -399,15 +408,7 @@ export async function handleFileOp(
           opId: msg.op_id,
           signal: controller.signal,
           limits,
-          onCommitted: () =>
-            onCommitted?.({
-              type: "file_changed",
-              environment_id: environmentId,
-              path: params.path as string,
-              kind: "upload",
-              source: msg.source === "agent" || msg.source === "api" ? msg.source : "user",
-              ...(msg.actor_id ? { actor_id: msg.actor_id } : {}),
-            }),
+          onCommitted: () => notify("upload", params.path as string),
         });
         break;
       case "list":
@@ -423,19 +424,25 @@ export async function handleFileOp(
         data = await opReadBinary(workspace, params);
         break;
       case "write":
-        data = await opWrite(workspace, params, msg.op_id, controller.signal);
+        data = await opWrite(workspace, params, msg.op_id, controller.signal, (path) => notify("write", path));
         break;
       case "upload":
-        data = await opUpload(workspace, params, msg.op_id, controller.signal);
+        data = await opUpload(workspace, params, msg.op_id, controller.signal, (path) => notify("upload", path));
         break;
       case "delete":
-        data = await opDelete(workspace, params);
+        data = await opDelete(environmentId, workspace, params, msg.op_id, (path) => notify("delete", path));
         break;
-      case "rename":
-        data = await opRename(workspace, params);
+      case "delete_batch":
+        data = await opDeleteBatch(environmentId, workspace, params, msg.op_id, controller.signal, (path) =>
+          notify("delete", path),
+        );
         break;
+      case "rename": {
+        data = await opRename(workspace, params, (oldPath, newPath) => notify("rename", oldPath, newPath));
+        break;
+      }
       case "mkdir":
-        data = await opMkdir(workspace, params);
+        data = await opMkdir(workspace, params, (path) => notify("mkdir", path));
         break;
       case "tree":
         data = await opTree(workspace, params);

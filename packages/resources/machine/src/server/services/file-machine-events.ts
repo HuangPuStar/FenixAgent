@@ -78,7 +78,7 @@ const CHANGE_KINDS = new Set<FileChangeKind>(["write", "delete", "mkdir", "renam
 const CHANGE_SOURCES = new Set<FileChangeSource>(["user", "agent", "api"]);
 
 /**
- * 不应驱动工作区文件树刷新的生成/依赖目录。
+ * 后台事件应过滤的生成或依赖目录。
  *
  * 机器端 watcher 尚未过滤这些路径时，服务端在事件接收边界兜底丢弃，避免依赖安装、
  * 构建或测试产物造成事件风暴及前端全量刷新。按路径段匹配，确保 `my-node_modules`
@@ -233,17 +233,30 @@ function publishMachineFileChanged(
     writeEventWarning(machineId, "invalid_file_changed", { environment_id: envId, reason: "invalid path or kind" });
     return;
   }
-  if (isIgnoredPath(rawPath)) {
-    return;
+  const source = isChangeSource(rawSource) ? rawSource : "agent";
+  let path = rawPath;
+  let kind = rawKind;
+  let to = typeof rawTo === "string" && rawTo !== "" ? rawTo : undefined;
+  // 用户和 API 可直接访问被文件树过滤的路径，预览也依赖这些变更通知。
+  if (source === "agent") {
+    if (isIgnoredPath(path)) {
+      if (kind !== "rename" || to === undefined || isIgnoredPath(to)) return;
+      path = to;
+      kind = "write";
+      to = undefined;
+    } else if (kind === "rename" && to !== undefined && isIgnoredPath(to)) {
+      kind = "delete";
+      to = undefined;
+    }
   }
   publishFileChanged(
     envId,
     {
-      path: rawPath,
-      kind: rawKind,
-      source: isChangeSource(rawSource) ? rawSource : "agent",
+      path,
+      kind,
+      source,
       ...(typeof rawActorId === "string" && rawActorId !== "" ? { actorId: rawActorId } : {}),
-      ...(typeof rawTo === "string" && rawTo !== "" ? { to: rawTo } : {}),
+      ...(to !== undefined ? { to } : {}),
     },
     { machineId },
   );
@@ -291,7 +304,7 @@ export function handleFileChangedBatchFrame(entry: FileWsConnectionEntry, msg: R
       });
       continue;
     }
-    publishMachineFileChanged(machineId, envId, change.path, change.kind, change.source, change.actor_id);
+    publishMachineFileChanged(machineId, envId, change.path, change.kind, change.source, change.actor_id, change.to);
   }
 }
 

@@ -48,6 +48,11 @@ export interface FileWriteOptions {
   actorId?: string;
   source?: "user" | "agent" | "api";
 }
+/** Per-target results for the best-effort batch delete API. */
+export interface BatchDeleteResult {
+  deleted: string[];
+  failed: Array<{ path: string; error: string }>;
+}
 /** Upload replacement requires an explicit opt-in; default uploads remain exclusive. */
 export interface FileUploadOptions extends FileWriteOptions {
   /** Abort the underlying write before atomic replacement. */
@@ -131,6 +136,7 @@ export type FileErrorType =
   | "config_error"
   | "busy"
   | "file_service_unavailable"
+  | "delete_outcome_unknown"
   | "path_conflict"
   | "version_conflict";
 
@@ -148,4 +154,9 @@ export class FileServiceError extends Error {
     super(message);
     this.name = "FileServiceError";
   }
+}
+
+/** The machine may already have committed some targets; callers must refresh before a new delete. */
+export function batchDeleteOutcomeUnknown(): FileServiceError {
+  return new FileServiceError("删除结果未确认，请刷新文件列表后重新选择并确认", "delete_outcome_unknown", 503);
 }

@@ -126,6 +126,7 @@ export function createAgentRuntimeModuleConfig(
     acpIdleSweepIntervalSeconds: 300,
     acpActivityTimeoutSeconds: 1200,
     wsKeepaliveInterval: 20,
+    apiSseHeartbeatIntervalSeconds: 5,
     disableLocalExecution: false,
     workspaceRoot: join(process.cwd(), "workspaces"),
     baseUrl: "http://stub.invalid",

@@ -1,9 +1,10 @@
+import { MAX_BATCH_DELETE_PATHS } from "@fenix/plugin-sdk/file-delete-contract";
 import {
   findFileNode,
   getRootFileTreePaths,
   type ParsedFileNode,
 } from "@fenix/ui-components/components/file-tree-model";
-import { unwrap } from "@fenix/web-runtime/api/request";
+import { ApiError, unwrap } from "@fenix/web-runtime/api/request";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -24,7 +25,7 @@ interface FileTreeOperationsOptions {
   getTree: () => ParsedFileNode[];
   onChanged: (change: WorkspaceFilesChange) => void;
   onSelectionChange: (paths: string[]) => void;
-  refreshTree: () => void;
+  refreshTree: (markStale?: boolean) => void;
   beforeMutation?: (paths: readonly string[], kind: "move" | "delete") => Promise<boolean>;
 }
 
@@ -77,8 +78,18 @@ export function useFileTreeOperations(options: FileTreeOperationsOptions) {
     } catch (error) {
       if (current(task)) {
         console.error("Workspace file operation failed:", error);
-        toast.error(getFileOperationErrorMessage(error, t, fallback));
-        optionsRef.current.refreshTree();
+        const outcomeUnknown =
+          operationKind === "delete" &&
+          error instanceof ApiError &&
+          ["NETWORK_ERROR", "SERVER_ERROR", "delete_outcome_unknown"].includes(error.code);
+        toast.error(
+          outcomeUnknown ? t("fileTree.deleteOutcomeUnknown") : getFileOperationErrorMessage(error, t, fallback),
+        );
+        if (outcomeUnknown) {
+          setDeleteConfirm(null);
+          optionsRef.current.onSelectionChange([]);
+        }
+        optionsRef.current.refreshTree(outcomeUnknown);
       }
       return false;
     } finally {
@@ -113,12 +124,16 @@ export function useFileTreeOperations(options: FileTreeOperationsOptions) {
     const roots = getRootFileTreePaths(paths).filter(
       (path) => path !== "user" && findFileNode(optionsRef.current.getTree(), path),
     );
+    if (roots.length > MAX_BATCH_DELETE_PATHS) {
+      toast.error(t("fileTree.deleteBatchLimit", { max: MAX_BATCH_DELETE_PATHS }));
+      return;
+    }
     if (roots.length) setDeleteConfirm({ paths: roots, name: roots.join("、") });
   }
 
   async function confirmDelete(): Promise<boolean> {
     if (!deleteConfirm) return false;
-    const paths = [...deleteConfirm.paths];
+    const { paths } = deleteConfirm;
     return run(
       "delete",
       t("fileTree.contextMenu.delete"),
@@ -126,12 +141,15 @@ export function useFileTreeOperations(options: FileTreeOperationsOptions) {
         const result = await unwrap(fsApi.batchDelete(task.envId, paths, task.controller.signal));
         if (!current(task)) return false;
         const failed = result.failed;
-        if (result.deleted.length) optionsRef.current.onChanged({ moved: [], deleted: result.deleted });
         setDeleteConfirm(
           failed.length
-            ? { paths: failed.map((item) => item.path), name: failed.map((item) => item.path).join("、") }
+            ? {
+                paths: failed.map((item) => item.path),
+                name: failed.map((item) => item.path).join("、"),
+              }
             : null,
         );
+        if (result.deleted.length) optionsRef.current.onChanged({ moved: [], deleted: result.deleted });
         return complete(task, { moved: [], deleted: result.deleted }, failed, t("fileTree.deleteSucceeded"));
       },
       paths,

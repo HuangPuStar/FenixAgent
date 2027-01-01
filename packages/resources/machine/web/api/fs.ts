@@ -252,8 +252,7 @@ export const fsApi = {
     }),
 
   /**
-   * 批量删除 workspace 中的文件。
-   * 写操作超时与后端对齐（120s），并携带自动生成的 opId 供断网重试幂等去重。
+   * 批量删除 workspace 中的文件。结果未确认时应刷新文件树，再重新确认。
    * @param id - 环境 ID
    * @param paths - 待删除的文件路径数组
    */

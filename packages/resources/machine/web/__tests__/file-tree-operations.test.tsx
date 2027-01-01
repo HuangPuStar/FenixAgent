@@ -3,7 +3,7 @@ import { parsePathsToTree } from "@fenix/ui-components/components/file-tree-mode
 import { initializeHappyDomWindow } from "@fenix/ui-components/testing";
 import { Window } from "happy-dom";
 import { createInstance } from "i18next";
-import { act } from "react";
+import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import { toast } from "sonner";
@@ -38,8 +38,9 @@ let api: ReturnType<typeof useFileTreeOperations>;
 let changed: WorkspaceFilesChange[];
 let selected: string[];
 let refreshes: number;
+let applyRefreshedTree: () => void;
 let beforeMutation: Parameters<typeof useFileTreeOperations>[0]["beforeMutation"];
-const tree = parsePathsToTree(["docs/a.md", "a.md", "b.md", "c.md", "target/a.md"]);
+let tree: ReturnType<typeof parsePathsToTree>;
 const renameSpy = spyOn(fsApi, "rename");
 const deleteSpy = spyOn(fsApi, "batchDelete");
 const successSpy = spyOn(toast, "success").mockImplementation(() => "success");
@@ -47,16 +48,19 @@ const errorSpy = spyOn(toast, "error").mockImplementation(() => "error");
 const logSpy = spyOn(console, "error").mockImplementation(() => {});
 const ok = <T,>(data: T) => ({ success: true as const, data });
 function Harness({ envId }: { envId: string }) {
+  const [stale, setStale] = useState(false);
+  applyRefreshedTree = () => setStale(false);
   api = useFileTreeOperations({
     envId,
-    enabled: true,
+    enabled: !stale,
     beforeMutation,
     getTree: () => tree,
     onChanged: (change) => changed.push(change),
     onSelectionChange: (paths) => {
       selected = paths;
     },
-    refreshTree: () => {
+    refreshTree: (markStale) => {
+      if (markStale) setStale(true);
       refreshes++;
     },
   });
@@ -82,6 +86,7 @@ beforeEach(() => {
   selected = [];
   refreshes = 0;
   beforeMutation = undefined;
+  tree = parsePathsToTree(["docs/a.md", "a.md", "b.md", "c.md", "target/a.md"]);
   renameSpy.mockReset();
   deleteSpy.mockReset();
   successSpy.mockClear();
@@ -89,6 +94,17 @@ beforeEach(() => {
   logSpy.mockClear();
   renameSpy.mockImplementation(async (_env, oldPath, newPath) => ok({ oldPath, newPath }));
   render();
+});
+
+// 选中太多独立目标时，在打开确认框之前提示用户缩小范围。
+test("批量删除超过 256 个目标时提示且不发送请求", async () => {
+  const paths = Array.from({ length: 257 }, (_, index) => `entry-${index}.md`);
+  tree = parsePathsToTree(paths);
+  act(() => api.requestDelete(paths));
+
+  expect(errorSpy).toHaveBeenCalledWith("每次最多删除 256 个文件或目录，请减少选择后重试。");
+  expect(await api.confirmDelete()).toBe(false);
+  expect(deleteSpy).not.toHaveBeenCalled();
 });
 
 describe("已打开文件与成功操作同步", () => {
@@ -247,6 +263,34 @@ describe("文件写操作编排", () => {
     expect(api.deleteConfirm?.paths).toEqual(["b.md"]);
     expect(refreshes).toBe(1);
     expect(errorSpy.mock.calls[0]?.[0]).toContain("b.md");
+  });
+
+  // 响应未知不能继续旧确认；新删除只能基于刷新后的目录和重新选择。
+  test.each(["delete_outcome_unknown", "NETWORK_ERROR"])("删除结果未确认（%s）时关闭确认框并等待刷新", async (code) => {
+    const paths = ["a.md", "b.md"];
+    selected = paths;
+    deleteSpy.mockResolvedValueOnce({ success: false, error: { code, message: "unconfirmed" } });
+    act(() => api.requestDelete(paths));
+    await act(async () => {
+      await api.confirmDelete();
+    });
+
+    expect(api.deleteConfirm).toBeNull();
+    expect(selected).toEqual([]);
+    expect(changed).toEqual([]);
+    expect(refreshes).toBe(1);
+    expect(errorSpy).toHaveBeenCalledWith(machineResources.zh.fileTree.deleteOutcomeUnknown);
+    act(() => api.requestDelete(paths));
+    expect(api.deleteConfirm).toBeNull();
+    expect(await api.confirmDelete()).toBe(false);
+    expect(deleteSpy).toHaveBeenCalledTimes(1);
+
+    tree = parsePathsToTree(["b.md"]);
+    act(() => applyRefreshedTree());
+    expect(api.deleteConfirm).toBeNull();
+    act(() => api.requestDelete(["b.md"]));
+    expect(api.deleteConfirm?.paths).toEqual(["b.md"]);
+    expect(deleteSpy).toHaveBeenCalledTimes(1);
   });
 
   // 同名冲突和单项失败不能阻止独立的其他文件移动。

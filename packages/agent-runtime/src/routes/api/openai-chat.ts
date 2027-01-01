@@ -7,6 +7,7 @@ import {
   OpenAIChatHeadersSchema,
   OpenAIErrorResponseSchema,
 } from "../../schemas/openai-chat.schema";
+import { getAgentRuntimeConfig } from "../../server/config";
 import { openAgentSession } from "../../services/agent-chat-service";
 import { classifyAgentTurnEvent, iterateWithSignal, waitWithSignal } from "../../services/agent-turn-events";
 import { type ApiChatSessionLease, apiChatSessions } from "../../services/api-chat-session-registry";
@@ -104,9 +105,15 @@ export function createOpenaiChatRoutes(deps: AgentRuntimeAuthDependencies) {
         turn.prompt(adaptOpenAIHistory(body.messages));
         prompted = true;
         if (body.stream) {
-          const iterator = mapToSSEChunks(turn.events(), body.model, signal, () => {
-            succeeded = true;
-          })[Symbol.asyncIterator]();
+          const iterator = mapToSSEChunks(
+            turn.events(),
+            body.model,
+            signal,
+            () => {
+              succeeded = true;
+            },
+            getAgentRuntimeConfig().apiSseHeartbeatIntervalSeconds * 1000,
+          )[Symbol.asyncIterator]();
           const encoder = new TextEncoder();
           let closed = false;
           const stream = new ReadableStream<Uint8Array>(

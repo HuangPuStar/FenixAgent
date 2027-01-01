@@ -24,9 +24,9 @@ import {
   type WriteResult,
 } from "./file-types";
 import { LocalBackend } from "./local-file-backend";
+import { remoteDeleteBatch, remoteDeleteFile } from "./remote-file-delete";
 import {
   getRemoteMachineId,
-  remoteDeleteFile,
   remoteListDir,
   remoteMkdir,
   remoteReadBinaryFile,
@@ -58,7 +58,14 @@ export interface BackEnd {
   read(envId: string, path: string, mode: ReadMode, options?: FileReadOptions): Promise<ReadResult>;
   write(envId: string, path: string, content: string, options?: FileWriteOptions): Promise<WriteResult>;
   upload(envId: string, dir: string, files: UploadFileInput[], options?: FileUploadOptions): Promise<UploadResult>;
-  delete(envId: string, path: string, options?: FileWriteOptions): Promise<void>;
+  delete(envId: string, path: string, options?: FileWriteOptions, signal?: AbortSignal): Promise<void>;
+  /** Native batch support, with a missing result indicating that callers should use single deletes. */
+  deleteBatch?(
+    envId: string,
+    paths: string[],
+    options?: FileWriteOptions,
+    signal?: AbortSignal,
+  ): Promise<Array<string | undefined> | undefined>;
   mkdir(envId: string, path: string, options?: FileWriteOptions): Promise<void>;
   rename(envId: string, oldPath: string, newPath: string, options?: FileWriteOptions): Promise<void>;
   stat(envId: string, path: string, options?: FileReadOptions): Promise<StatResult>;
@@ -212,9 +219,24 @@ class RemoteBackend implements BackEnd {
       { ...this.remoteOptions(options), overwrite: options?.overwrite, signal: options?.signal },
     );
   }
-  async delete(envId: string, path: string, options?: FileWriteOptions): Promise<void> {
-    await this.assertRemoteIfMatch(envId, path, options?.ifMatch);
-    await remoteDeleteFile(this.machineId, envId, path, this.remoteOptions(options));
+  async delete(envId: string, path: string, options?: FileWriteOptions, signal?: AbortSignal): Promise<void> {
+    await remoteDeleteFile(this.machineId, envId, path, {
+      ...this.remoteOptions(options),
+      ifMatch: options?.ifMatch,
+      ...(signal ? { signal } : {}),
+    });
+  }
+  async deleteBatch(
+    envId: string,
+    paths: string[],
+    options?: FileWriteOptions,
+    signal?: AbortSignal,
+  ): Promise<Array<string | undefined> | undefined> {
+    return remoteDeleteBatch(this.machineId, envId, paths, {
+      ...this.remoteOptions(options),
+      ifMatch: options?.ifMatch,
+      signal,
+    });
   }
   async mkdir(envId: string, path: string, options?: FileWriteOptions): Promise<void> {
     await this.assertRemoteIfMatch(envId, path, options?.ifMatch);

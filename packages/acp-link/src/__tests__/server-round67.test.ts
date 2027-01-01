@@ -190,7 +190,13 @@ describe("createAcpClient round 67 内存传输分支", () => {
     fileSocket?.open();
     expect(JSON.parse(fileSocket?.sent[0] ?? "")).toEqual({
       type: "register",
-      capabilities: { uploadOverwrite: true, contentVersion: true, s3Transfer: true },
+      capabilities: {
+        uploadOverwrite: true,
+        contentVersion: true,
+        s3Transfer: true,
+        conditionalDelete: true,
+        batchDelete: true,
+      },
     });
   });
 
